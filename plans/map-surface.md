@@ -20,9 +20,10 @@ For the dev server, run `scripts/build-wasm.sh`, `scripts/build-map-web.sh`, `sc
 
 The models are in `assets/tabletop/`, one folder a pack. `scripts/build-map-web.sh --stage` copies them to `app/public/map-gpu/board/`, where the page asks for them; an ordinary build deletes that folder. A model that isn't there, or hasn't arrived yet, is replaced by its 2D painting standing on the board: towns, wonders, land works and units. The woods are painted once their models have failed to load. A model that fails to load is asked for again after 2, 8, 30 and 120 seconds, and whenever the browser comes back online or the page is shown again.
 
-## Keeping 3D out of what players get
+## Which builds hold it
 
 - The table (`board`, `view`) and the rest of the renderer's 3D code sit behind the `landscape` feature of `crates/render`. Only `crates/map-web` turns it on. Test it with `cargo test -p legatum-render --features landscape`; the ordinary lint and test commands skip it.
+- The live site holds it: `LEGATUM_WEB_MAP: 1` in `.github/workflows/deploy-web.yml`. With 0 there, the next deploy has 2D alone. The page asks for nothing of 3D until the player chooses it.
 - `scripts/build-web.sh` leaves 3D out unless `LEGATUM_WEB_MAP=1`, and stops if a site built without it holds any 3D file. In such a build the setting, the saved choice and `?map3d=1` do nothing.
 - `tools/release/app-dist.sh` always builds the installed apps without it. Phones never offer it.
 - `scripts/build-map-web.sh` records digests of the engine and the 3D map together, and the web build refuses a missing or mixed pair. Vite names both renderer files by content, so an open tab keeps the pair it was built with.
