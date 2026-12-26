@@ -1486,7 +1486,7 @@ impl ScriptedBrain {
     }
 
     /// The air genes of issue 2205, Hard only.
-    pub(crate) fn front_policy(&self, view: &PlayerView) -> crate::air::FrontPolicy {
+    fn front_policy(&self, view: &PlayerView) -> crate::air::FrontPolicy {
         let hard = self.difficulty == AiDifficulty::Hard;
         // The Fighter guard (basing, holding, upgrading) runs on Normal too; Easy stays without.
         let guards = self.difficulty != AiDifficulty::Easy;

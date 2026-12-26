@@ -186,7 +186,7 @@ fn bombers_likely(
 pub(crate) const REST_BELOW_HP: i32 = 50;
 
 /// Whether a unit at `pos` stands within two tiles of one of our cities.
-pub(crate) fn besieges(view: &PlayerView, pos: legatum_core::Hex) -> bool {
+fn besieges(view: &PlayerView, pos: legatum_core::Hex) -> bool {
     view.cities
         .iter()
         .any(|c| c.owner == view.me && c.pos.distance(pos) <= 2)
@@ -228,7 +228,7 @@ fn spill_population(
 
 /// One of our melee units can walk into the city at `pos` this turn (a bombarding strike would
 /// only shrink the city it takes).
-pub(crate) fn captor_near(view: &PlayerView, pos: legatum_core::Hex) -> bool {
+fn captor_near(view: &PlayerView, pos: legatum_core::Hex) -> bool {
     view.units.iter().any(|m| {
         m.owner == view.me
             && m.military
@@ -469,39 +469,45 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
     let mut committed: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
     // Rules 147: strikes planned to carry past a fallen city's garrison, one population each.
     let mut spilled: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
-    // Cities whose Air Defence an earlier strike of ours already meets this turn: it meets one,
-    // and strikes resolve in aircraft id order, the order planned here.
-    let mut drawn: Vec<legatum_core::Hex> = Vec::new();
+    // Cities whose Air Defence an earlier strike of ours already meets this turn, keyed by the
+    // lowest aircraft ID that meets it: strikes resolve in aircraft id order, so a pre-ordered
+    // strike only marks Air Defence drawn for planes with a strictly higher ID.
+    let mut drawn_by: BTreeMap<legatum_core::Hex, legatum_core::UnitId> = BTreeMap::new();
+    let mut pre_air_strikes: Vec<(legatum_core::UnitId, legatum_core::Hex)> = ground_orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::AirStrike { plane, target } => Some((plane, target)),
+            _ => None,
+        })
+        .collect();
+    pre_air_strikes.sort_by_key(|&(plane, _)| plane);
+    for (plane, target) in pre_air_strikes {
+        if let Some(f) = legatum_core::forecast::forecast_air_strike(view, plane, target) {
+            let already_drawn = drawn_by.get(&target).is_some_and(|&drawer| drawer < plane);
+            if f.air_defence.is_some() && !already_drawn {
+                drawn_by
+                    .entry(target)
+                    .and_modify(|d| *d = (*d).min(plane))
+                    .or_insert(plane);
+            } else if marginal_strikes {
+                if let Some(b) = &f.bombard {
+                    *committed.entry(target).or_default() += b.population_lost;
+                } else {
+                    *committed.entry(target).or_default() += f.expected_damage_to_defender;
+                }
+                if f.spill.is_some() {
+                    *spilled.entry(target).or_default() += 1;
+                }
+            }
+        }
+    }
     if marginal_strikes {
         for order in ground_orders {
-            match order {
-                Order::RangedAttack { unit, target } => {
-                    if let Some(f) =
-                        forecast_attack_mode_quiet(view, *unit, *target, AttackMode::Ranged)
-                    {
-                        *committed.entry(*target).or_default() += f.expected_damage_to_defender;
-                    }
-                }
-                Order::AirStrike { plane, target } => {
-                    if let Some(f) =
-                        legatum_core::forecast::forecast_air_strike(view, *plane, *target)
-                    {
-                        if f.air_defence.is_some() && !drawn.contains(target) {
-                            drawn.push(*target);
-                        } else {
-                            if let Some(b) = &f.bombard {
-                                *committed.entry(*target).or_default() += b.population_lost;
-                            } else {
-                                *committed.entry(*target).or_default() +=
-                                    f.expected_damage_to_defender;
-                            }
-                            if f.spill.is_some() {
-                                *spilled.entry(*target).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-                _ => {}
+            if let Order::RangedAttack { unit, target } = order
+                && let Some(f) =
+                    forecast_attack_mode_quiet(view, *unit, *target, AttackMode::Ranged)
+            {
+                *committed.entry(*target).or_default() += f.expected_damage_to_defender;
             }
         }
     }
@@ -617,7 +623,7 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
         let drawing = |pos: legatum_core::Hex, value: i32| {
             let after = planes[i + 1..]
                 .iter()
-                .filter(|p| follows(view, p, pos))
+                .filter(|p| !excluded_planes.contains(&p.id) && follows(view, p, pos))
                 .count() as i32;
             value * after / (after + 1)
         };
@@ -630,7 +636,8 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
                 return;
             }
             if let Some(f) = forecast_attack_mode_quiet(view, plane.id, pos, AttackMode::Ranged) {
-                let duel = f.air_defence.as_ref().filter(|_| !drawn.contains(&pos));
+                let already_drawn = drawn_by.get(&pos).is_some_and(|&drawer| drawer < plane.id);
+                let duel = f.air_defence.as_ref().filter(|_| !already_drawn);
                 // Never give an aircraft away to draw the defence.
                 if duel.is_some_and(|d| d.loss_chance >= 100) {
                     return;
@@ -765,25 +772,17 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
             stopped,
         }) = best
         {
+            let combined_orders: Vec<Order> =
+                ground_orders.iter().chain(orders.iter()).cloned().collect();
             let guard = if defense > 0 {
-                coverage::guard_value(
-                    view,
-                    city,
-                    Some(plane.id),
-                    &ground_orders
-                        .iter()
-                        .chain(orders.iter())
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                ) * defense
-                    / 100
+                coverage::guard_value(view, city, Some(plane.id), &combined_orders) * defense / 100
             } else if bombers_likely(view, city, plane.kind) {
                 GUARD_VALUE
             } else {
                 0
             };
             let guard = guard.max(if prize_guard && data::is_fighter(plane.kind) {
-                coverage::prize_guard_value(view, city, Some(plane.id), &orders)
+                coverage::prize_guard_value(view, city, Some(plane.id), &combined_orders)
             } else {
                 0
             });
@@ -795,7 +794,10 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
                 });
                 // A stopped strike does no damage; the next one there lands.
                 if stopped {
-                    drawn.push(target);
+                    drawn_by
+                        .entry(target)
+                        .and_modify(|d| *d = (*d).min(plane.id))
+                        .or_insert(plane.id);
                     continue;
                 }
                 *committed.entry(target).or_default() += damage;
