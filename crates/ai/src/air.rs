@@ -17,7 +17,7 @@ use legatum_core::orders::Action;
 use legatum_core::{
     AttackMode, Order, PlayerView, TechId, UnitKind, VeteranPerk, data, forecast_attack_mode_quiet,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod coverage;
 pub(crate) mod front;
@@ -424,14 +424,35 @@ pub(crate) fn air_orders_with_offense_and_floor(
     // Air promotions are free actions (they never use the aircraft's one order): take each one
     // as soon as it is ready, so this turn's strike or interception already has it.
     let mut orders = promotion_orders(view);
+    let pre_ordered_planes: BTreeSet<legatum_core::UnitId> = ground_orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::AirStrike { plane, .. }
+            | Order::Rebase { plane, .. }
+            | Order::AirRecon { plane, .. }
+            | Order::UpgradeAircraft { plane, .. } => Some(plane),
+            _ => None,
+        })
+        .collect();
     let mut committed: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
     if marginal_strikes {
         for order in ground_orders {
-            if let Order::RangedAttack { unit, target } = order
-                && let Some(f) =
-                    forecast_attack_mode_quiet(view, *unit, *target, AttackMode::Ranged)
-            {
-                *committed.entry(*target).or_default() += f.expected_damage_to_defender;
+            match order {
+                Order::RangedAttack { unit, target } => {
+                    if let Some(f) =
+                        forecast_attack_mode_quiet(view, *unit, *target, AttackMode::Ranged)
+                    {
+                        *committed.entry(*target).or_default() += f.expected_damage_to_defender;
+                    }
+                }
+                Order::AirStrike { plane, target } => {
+                    if let Some(f) =
+                        legatum_core::forecast::forecast_air_strike(view, *plane, *target)
+                    {
+                        *committed.entry(*target).or_default() += f.expected_damage_to_defender;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -488,6 +509,9 @@ pub(crate) fn air_orders_with_offense_and_floor(
     // Upgrades resolve in aircraft id order, so they take spare supply in that order.
     planes.sort_by_key(|a| a.id);
     for (i, plane) in planes.iter().copied().enumerate() {
+        if pre_ordered_planes.contains(&plane.id) {
+            continue;
+        }
         let base_city = view.cities.iter().find(|c| c.id == plane.city);
         let threatened_by_air = rival_air_evidence
             || base_city.is_some_and(|c| bombers_likely(view, c, UnitKind::Fighter));
