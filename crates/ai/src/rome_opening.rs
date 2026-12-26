@@ -124,21 +124,22 @@ impl Planner<'_> {
             return None;
         }
         let options = &city.detail.as_ref()?.options;
-        // A rider can scout the frontier and convert camps without spending a
-        // melee founder. Once we have a target, build the normal assault wing.
+        // Train the first reinforcement before considering a faster explorer.
+        // A newly revealed target can still use both Spearmen immediately.
         if seeking
             && self.rome_camp_cities_on()
             && self.ctx.own_cities.len() == 1
+            && self.rome_opening_melee().len() >= 2
             && !self
                 .ctx
                 .own_units
                 .iter()
                 .any(|u| u.kind == UnitKind::Horseman)
-            && self
-                .ctx
-                .frontier
-                .iter()
-                .any(|h| city.pos.distance(*h) <= 10 && self.ctx.reachable(city.pos, *h))
+            && self.ctx.frontier.iter().any(|h| {
+                city.pos.distance(*h) <= 10
+                    && self.ctx.unexplored_near(*h) > 0
+                    && self.ctx.reachable(city.pos, *h)
+            })
             && let Some(rider) = options.iter().find(|o| {
                 o.turns > 0
                     && o.resource_blocker.is_none()
@@ -265,7 +266,7 @@ impl Planner<'_> {
         });
     }
 
-    /// Gene `sparta_opening_search`: with no rival city known, up to two melee units that are
+    /// Gene `sparta_opening_search`: with no rival city known, up to two soldiers that are
     /// not a city's only defender walk to the nearest unexplored land within the gene's radius
     /// of the capital, so the opening finds its victim.
     pub(crate) fn sparta_opening_search(&mut self, army: &[&legatum_core::view::UnitView]) {
@@ -297,20 +298,21 @@ impl Planner<'_> {
                     == 0
         };
         let mounted = self.rome_camp_cities_on();
-        let searchers: Vec<_> = self
-            .free(army)
-            .into_iter()
-            .filter(|u| {
-                (data::unit_class(u.kind) == Some(UnitClass::Melee)
-                    || (mounted && u.kind == UnitKind::Horseman))
-                    && u.hp >= 50
-                    && (self.faction != Faction::Rome || u.occupation_lock.is_none())
-                    && !alone(self, u)
-            })
-            .take(2)
-            .collect();
+        let mut searchers = self.free(army);
+        searchers.retain(|u| {
+            if u.hp < 50 || (self.faction == Faction::Rome && u.occupation_lock.is_some()) {
+                return false;
+            }
+            if mounted && u.kind == UnitKind::Horseman {
+                return self.roman_unit_can_leave(u) && !self.defending(u.pos);
+            }
+            data::unit_class(u.kind) == Some(UnitClass::Melee) && !alone(self, u)
+        });
+        if mounted {
+            searchers.sort_by_key(|u| u.kind != UnitKind::Horseman);
+        }
         let mut taken: Vec<Hex> = Vec::new();
-        for u in searchers {
+        for u in searchers.into_iter().take(2) {
             if self.has_acted(u.id) {
                 continue;
             }
@@ -635,16 +637,20 @@ mod tests {
     #[test]
     fn rome_trains_one_frontier_rider_only_while_seeking_a_target() {
         let home = off(4, 8);
-        for (rider, target, frontier) in [
-            (false, false, true),
-            (true, false, true),
-            (false, true, true),
-            (false, false, false),
+        for (reinforced, rider, target, frontier) in [
+            (false, false, false, true),
+            (true, false, false, true),
+            (true, true, false, true),
+            (true, false, true, true),
+            (true, false, false, false),
         ] {
             let mut b = ViewBuilder::new(28, 18)
                 .faction(Faction::Rome)
                 .city_with_detail(1, ME, home, 3)
                 .unit(1, ME, UnitKind::Spearman, off(5, 8));
+            if reinforced {
+                b = b.unit(3, ME, UnitKind::Spearman, off(5, 9));
+            }
             if rider {
                 b = b.unit(2, ME, UnitKind::Horseman, off(6, 8));
             }
@@ -667,9 +673,37 @@ mod tests {
                     == ProductionItem::Unit {
                         unit: UnitKind::Horseman
                     },
-                frontier && !rider && !target
+                reinforced && frontier && !rider && !target
             );
         }
+    }
+
+    #[test]
+    fn frontier_rider_leaves_safe_capital_ahead_of_older_spearmen() {
+        let home = off(4, 8);
+        let v = ViewBuilder::new(28, 18)
+            .faction(Faction::Rome)
+            .city(1, ME, home, 3)
+            .unit(1, ME, UnitKind::Spearman, off(5, 8))
+            .unit(2, ME, UnitKind::Spearman, off(5, 9))
+            .unit(3, ME, UnitKind::Horseman, home)
+            .unexplored_from_col(11)
+            .build();
+        let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions.rome_camp_cities = 1;
+        p.sparta_opening_search(&p.ctx.own_units.clone());
+        assert!(
+            p.orders.iter().any(|o| matches!(
+                o,
+                Order::MoveUnit {
+                    unit: UnitId(3),
+                    ..
+                }
+            )),
+            "{:?}",
+            p.orders
+        );
     }
 
     #[test]
