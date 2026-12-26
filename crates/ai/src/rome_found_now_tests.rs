@@ -782,3 +782,28 @@ fn wounded_rome_veteran_can_clear_before_resting() {
         }
     }
 }
+
+#[test]
+fn wounded_roman_recruits_and_riders_take_safe_camps_before_recovery() {
+    let camp = Hex::new(HOME.q + 6, HOME.r);
+    for kind in [UnitKind::Horseman, UnitKind::Spearman] {
+        let mut v = at_peace(
+            rome(1)
+                .unit_hp(1, ME, kind, Hex::new(camp.q - 1, camp.r), 45)
+                .build(),
+        );
+        v.barbarian_camps
+            .push(legatum_core::view::BarbarianCampView {
+                pos: camp,
+                visible: true,
+            });
+        let mut p = hard(&v, 1);
+        p.decisions.rome_camp_cities = 1;
+        p.decisions.recover_hp = 55;
+        p.plan_settlers();
+        assert!(!p.has_acted(UnitId(1)));
+        p.plan_military();
+        assert_eq!(walks(&p, 1), Some(camp), "{kind:?}: {:?}", p.orders);
+        assert!(p.settle_targets.contains(&camp));
+    }
+}

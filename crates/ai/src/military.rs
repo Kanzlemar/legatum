@@ -180,6 +180,23 @@ impl Planner<'_> {
         self.recover_city_fire(&army);
         self.pass("pillage_heal");
         self.pillage_heal(&army);
+        // Wounded recruits and riders are outside the veteran rest pass in plan_settlers.
+        if self.rome_camp_cities_on() && !self.view().barbarian_camps.is_empty() {
+            self.pass("rome_camp_before_recovery");
+            let resting: Vec<_> = army
+                .iter()
+                .copied()
+                .filter(|u| {
+                    !self.has_acted(u.id)
+                        && !self.unit_protected_by_allocation(u.id)
+                        && u.hp < self.recover_hp_for(u)
+                        && self.exposure_at(u.pos) == 0
+                })
+                .collect();
+            if !resting.is_empty() {
+                self.rome_camp_assignments(&resting, true);
+            }
+        }
         self.pass("recover_wounded");
         self.recover_wounded(&army);
         // Hard Rome (+50% vs. Barbarians, Rules 117): let level-0 melee recruits claim
@@ -800,7 +817,7 @@ impl Planner<'_> {
             .any(|p| p.id != v.me && p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id))
     }
 
-    /// The pre-rest pass only commits an otherwise idle veteran to a safe conversion now.
+    /// The pre-rest pass only commits an otherwise resting soldier to a safe conversion now.
     /// Guarded camps, remembered targets and multi-turn approaches remain military decisions.
     pub(crate) fn rome_camp_assignments(
         &mut self,
