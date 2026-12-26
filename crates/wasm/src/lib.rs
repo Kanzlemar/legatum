@@ -1800,8 +1800,9 @@ impl Game {
 
     /// Override the `SearchConfig` used by every non-training `Hard` AI seat (opt-in challenger
     /// benchmarking; returns canonical `SearchConfig::label()`). Invalid specs leave the game
-    /// untouched. Not persisted by `save` / `from_save` (reloaded saves run shipped Hard and
-    /// safely refuse mismatched `adopt_planned_turn`).
+    /// untouched. Not persisted by `save` / `from_save` (reloaded saves always run
+    /// `SearchConfig::live_hard()` — even if the session was overridden to `fast_hard()` before
+    /// saving — and safely refuse mismatched `adopt_planned_turn`).
     pub fn set_hard_search_spec(&mut self, spec: &str) -> Result<String, BindErr> {
         js(guard(|| self.set_hard_search_spec_inner(spec)))
     }
