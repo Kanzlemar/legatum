@@ -397,7 +397,7 @@ impl Planner<'_> {
 
     /// An upgrade order reaches the most advanced researched form its supply allows in one turn
     /// and pays every step.
-    fn refit(&self, u: &UnitView) -> Option<(i32, i32, i32)> {
+    pub(crate) fn refit(&self, u: &UnitView) -> Option<(i32, i32, i32)> {
         if !composition::is_combat(u.kind)
             || u.upgrade_supply_blocker.is_some()
             || self.view().actions.retire.as_ref().is_some_and(|r| {
@@ -525,6 +525,7 @@ impl Planner<'_> {
                 if self.has_acted(u.id)
                     || self.unit_protected_by_allocation(u.id)
                     || self.gold_left < cost
+                    || self.gold_left - cost < self.defend_protected_gold_min()
                     || !self.gold_floor_allows(cost)
                 {
                     continue;
@@ -586,7 +587,10 @@ impl Planner<'_> {
             if self.has_acted(u.id)
                 || self.unit_protected_by_allocation(u.id)
                 || self.bomber_oil_blocks_upgrade(u)
-                || (byz_cap && (self.gold_left < immediate || !self.gold_floor_allows(immediate)))
+                || (byz_cap
+                    && (self.gold_left < immediate
+                        || self.gold_left - immediate < self.defend_protected_gold_min()
+                        || !self.gold_floor_allows(immediate)))
                 || (!byz_cap
                     && (self.gold_left - total < self.refit_reserve(u.kind)
                         || !self.affordable_beyond_runway(total)))

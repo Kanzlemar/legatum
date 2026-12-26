@@ -43,6 +43,34 @@ pub(crate) const DEFEND_AUTO_TURNS: u32 = 12;
 pub(crate) const DEFEND_RESTART_COOLDOWN: u32 = 6;
 /// Visible at-war enemy radius that triggers and retains an auto-started Hard `Defend` operation.
 const DEFEND_TRIGGER_RADIUS: i32 = 5;
+/// Visible at-war enemy radius that retains a ranker/bench dynamic `Defend` operation (matches
+/// `op_ranker::enumerate_candidates`'s `d <= 7` threat window before releasing once cleared).
+pub(crate) const DEFEND_RANKER_KEEP_RADIUS: i32 = 7;
+/// Maximum frontline units upgraded per turn by `defend_city_buys` (matches upgrade budget cap).
+const MAX_DEFEND_FRONTLINE_UPGRADES: usize = 3;
+
+/// Fog-safe `PlayerView` check matching `defend_visible_foes` (minus reachability): true when
+/// at least one visible non-barbarian at-war combat unit outside its own city stands within
+/// `radius` of `city`. `op_ranker::enumerate_candidates` filters on this predicate (so
+/// `op_opportunity_bench` skips obviously empty cities), while runtime `start_ranked_operation`
+/// additionally applies the full `Planner::defend_survives_review` reachability/pivot veto.
+pub(crate) fn defend_has_viable_foes_view(
+    view: &legatum_core::PlayerView,
+    city: &CityView,
+    radius: i32,
+) -> bool {
+    view.units.iter().any(|e| {
+        e.military
+            && composition::is_combat(e.kind)
+            && !e.owner.is_barbarian()
+            && view.at_war(view.me, e.owner)
+            && e.pos.distance(city.pos) <= radius
+            && !view
+                .cities
+                .iter()
+                .any(|c| c.pos == e.pos && view.same_team(e.owner, c.owner))
+    })
+}
 /// Radius around the defended city within which visible at-war foes are counter-targeted.
 const DEFEND_ENGAGE_RADIUS: i32 = 4;
 /// Defensive ring radius around the defended city.
@@ -285,33 +313,30 @@ impl<'a> Planner<'a> {
         self.campaigns.operation = Some(op);
     }
 
-    /// Review a running `Defend` operation before plan selection: abort if the city is lost,
-    /// and release an auto-started `Defend` once the rush clears or a different city is falling.
-    pub(crate) fn defend_city_review(&mut self, city_id: CityId, auto: bool) {
+    /// Single shared predicate for whether a dynamic `Defend` on `city_id` would survive
+    /// `defend_city_review` this turn. Used by BOTH `defend_city_review` and `op_ranker`
+    /// selection (`start_ranked_operation`) so unviable `Defend` candidates are vetoed BEFORE
+    /// committing and never immediately abort or burn `DEFAULT_OP_COOLDOWN`.
+    pub(crate) fn defend_survives_review(&self, city_id: CityId, from_ranker: bool) -> bool {
         let v = self.view();
         let Some(city) = v.cities.iter().find(|c| c.id == city_id) else {
-            self.end_operation(OperationOutcome::TargetGone);
-            return;
+            return false;
         };
         if city.owner != v.me && !v.same_team(v.me, city.owner) {
-            self.end_operation(OperationOutcome::TargetTaken);
-            return;
+            return false;
         }
-        if !auto {
-            return;
-        }
-        let foes = self.defend_visible_foes(city, DEFEND_TRIGGER_RADIUS);
+        let keep_radius = if from_ranker {
+            DEFEND_RANKER_KEEP_RADIUS
+        } else {
+            DEFEND_TRIGGER_RADIUS
+        };
+        let foes = self.defend_visible_foes(city, keep_radius);
         let risk = self.defense_risk(city, None);
-        // Release immediately once the threat clears — never stay sticky just because a healed
-        // or freshly captured city is still below max HP (that would freeze the roster and block
-        // counter-attacks for 10+ turns after the rush is gone).
         if foes.is_empty() && !risk.threatened {
-            self.end_operation(OperationOutcome::PlanEnded);
-            return;
+            return false;
         }
-        // If this city is not falling while another own city is forecast to fall AND
-        // `defend_auto_target` would actually pivot to it (consistent major-civ filter),
-        // release immediately so `start_defend_operation` can pivot cleanly.
+        // Pivot check: if this city is not falling and >= 50% HP while another own city is
+        // forecast to fall, dynamic Defend releases so Hard defense / op_ranker can pivot.
         if !risk.falls
             && city.hp * 2 >= city.max_hp.max(1)
             && let Some(other_id) = self.defend_auto_target()
@@ -323,23 +348,248 @@ impl<'a> Planner<'a> {
                 .find(|other| other.id == other_id)
                 .is_some_and(|other| self.defense_risk(other, None).falls)
         {
+            return false;
+        }
+        true
+    }
+
+    /// Review a running `Defend` operation before plan selection: abort if the city is lost,
+    /// and release an auto-started or ranker-started `Defend` once the rush clears or a different
+    /// city is falling.
+    pub(crate) fn defend_city_review(
+        &mut self,
+        city_id: CityId,
+        dynamic_release: bool,
+        from_ranker: bool,
+    ) {
+        let v = self.view();
+        let Some(city) = v.cities.iter().find(|c| c.id == city_id) else {
+            self.end_operation(OperationOutcome::TargetGone);
+            return;
+        };
+        if city.owner != v.me && !v.same_team(v.me, city.owner) {
+            self.end_operation(OperationOutcome::TargetTaken);
+            return;
+        }
+        if !dynamic_release {
+            return;
+        }
+        if !self.defend_survives_review(city_id, from_ranker) {
             self.end_operation(OperationOutcome::PlanEnded);
         }
     }
 
-    /// Bounded outstanding emergency Gold reserve for a running `Defend` operation so routine
-    /// economic buys and post-plan air upgrades do not drain the treasury needed for an
-    /// emergency defender purchase, deducting the cost of surviving emergency defense `BuyItem`
-    /// orders (`defend_buy_cities`) so already-made purchases are never double-reserved and
-    /// post-buy mutations (`enforce_purchase_generation`, `enforce_gold_floor`) stay exact.
-    pub(crate) fn defend_city_reserve_for(
+    /// True when `city` currently has intact (unbreached) Walls.
+    fn defend_city_walled(city: &CityView) -> bool {
+        city.walls && !city.walls_breached
+    }
+
+    /// True when an unwalled (or wall-breached) defended city faces immediate rush threat and
+    /// needs an emergency defender purchase prioritized BEFORE upgrading existing units.
+    pub(crate) fn defend_unwalled_needs_emergency_buy(
         &self,
-        city_id: CityId,
-        explicit_reserve: i32,
-        orders: &[Order],
-        remaining_gold: i32,
+        city: &CityView,
+        foes: &[&UnitView],
+        risk: crate::purchase_defense::DefenseRisk,
+    ) -> bool {
+        if Self::defend_city_walled(city) || (foes.is_empty() && !risk.threatened) {
+            return false;
+        }
+        let has_garrison = self
+            .ctx
+            .own_units
+            .iter()
+            .any(|u| u.military && u.kind != UnitKind::Scout && u.pos == city.pos);
+        if risk.falls || risk.garrison_lost || !has_garrison {
+            return true;
+        }
+        let min_dist = foes
+            .iter()
+            .map(|e| e.pos.distance(city.pos))
+            .min()
+            .unwrap_or(99);
+        if min_dist > 4 {
+            return false;
+        }
+        let near_defenders = self
+            .ctx
+            .own_units
+            .iter()
+            .filter(|u| {
+                u.military
+                    && composition::is_combat(u.kind)
+                    && u.pos.distance(city.pos) <= DEFEND_RING_RADIUS
+            })
+            .count();
+        let (enemy_power, own_power) = self.defend_balance(city, foes);
+        near_defenders < 2 || enemy_power * 4 >= own_power * 3
+    }
+
+    /// Total Gold spent by `OperationKind::Defend` orders that survive in `orders`:
+    /// surviving `BuyItem` orders in `defend_buy_cities` plus surviving `UpgradeUnit` orders in
+    /// `defend_upgrade_units`. Deriving spend from surviving orders guarantees post-buy mutations
+    /// (`enforce_purchase_generation`, `enforce_gold_floor`) can never leave the reserve stale.
+    fn defend_spent_for_orders(&self, orders: &[Order]) -> i32 {
+        orders
+            .iter()
+            .filter(|o| match o {
+                Order::BuyItem { city, .. } => self.defend_buy_cities.contains(city),
+                Order::UpgradeUnit { unit } => self.defend_upgrade_units.contains(unit),
+                _ => false,
+            })
+            .map(|o| crate::OperationAllocation::order_gold_cost(self.view(), o))
+            .sum()
+    }
+
+    /// True when the currently active `OperationKind::Defend` targets an unwalled city that
+    /// still needs an emergency defender purchase this turn (not yet spent).
+    pub(crate) fn defend_unwalled_needs_emergency_buy_active(&self) -> bool {
+        if self.defend_spent_for_orders(&self.orders) > 0 {
+            return false;
+        }
+        let Some((city_id, _, _)) = self.active_defend_operation() else {
+            return false;
+        };
+        let Some(city) = self
+            .ctx
+            .own_cities
+            .iter()
+            .copied()
+            .find(|c| c.id == city_id)
+        else {
+            return false;
+        };
+        let foes = self.defend_visible_foes(city, DEFEND_TRIGGER_RADIUS);
+        let risk = self.defense_risk(city, None);
+        self.defend_unwalled_needs_emergency_buy(city, &foes, risk)
+    }
+
+    /// Floor applied to `defend_city_buys` purchases for `city`.
+    fn defend_buy_keep(
+        &self,
+        foes: &[&UnitView],
+        city: &CityView,
+        risk: crate::purchase_defense::DefenseRisk,
+        has_garrison: bool,
+        unwalled_emergency: bool,
     ) -> i32 {
-        if self.no_gold() || remaining_gold <= 0 {
+        let v = self.view();
+        let min_foe_dist = foes
+            .iter()
+            .map(|e| e.pos.distance(city.pos))
+            .min()
+            .unwrap_or(99);
+        if risk.falls {
+            (self.marginal_military_upkeep() - v.economy.gold_per_turn.total).max(0)
+        } else if unwalled_emergency && (!has_garrison || min_foe_dist <= 3) {
+            let deficit = (-self.planned_net_gold(0)).max(0);
+            let hoard = if self.hoard_held() {
+                legatum_core::goals::SWISS_HOARD_GOLD + deficit
+            } else {
+                0
+            };
+            (self.marginal_military_upkeep() - v.economy.gold_per_turn.total)
+                .max(0)
+                .max(hoard)
+                .max(self.live_goal_floor())
+        } else {
+            self.door_gold_floor()
+        }
+    }
+
+    /// True when `u` is a ranged unit that currently has a worthwhile shot at a visible foe
+    /// threatening `city` (so upgrading `u` now would forfeit an active volley).
+    fn defend_ranged_has_worthwhile_shot(&self, u: &UnitView, foes: &[&UnitView]) -> bool {
+        if u.ranged <= 0 || u.range <= 0 {
+            return false;
+        }
+        foes.iter().any(|e| {
+            (1..=u.range).contains(&u.pos.distance(e.pos))
+                && self.ranged_unit_clear(u, u.pos, e.pos)
+                && !self
+                    .ctx
+                    .enemy_cities
+                    .iter()
+                    .any(|ec| ec.hp > 0 && ec.pos == e.pos)
+                && forecast_attack_mode_quiet(&self.attack_view(), u.id, e.pos, AttackMode::Ranged)
+                    .is_some_and(|f| {
+                        !f.garrison.as_ref().is_some_and(|g| g.shielded)
+                            && f.expected_damage_to_defender > 0
+                    })
+        })
+    }
+
+    /// Single source of truth for eligible frontline defender upgrades near `city` (capped at
+    /// `MAX_DEFEND_FRONTLINE_UPGRADES` units within `DEFEND_RING_RADIUS + 1`). Shared identically
+    /// by `defend_city_reserve`, `defend_frontline_upgrade_budget`, and
+    /// `defend_upgrade_frontline_units` so budget, reserve, and execution can never skew.
+    fn defend_eligible_frontline_upgrades(
+        &self,
+        city: &CityView,
+        foes: &[&UnitView],
+        upgrade_keep: i32,
+    ) -> Vec<(UnitId, i32, Hex)> {
+        let mut candidates: Vec<(i64, i32, UnitId, Hex)> = self
+            .ctx
+            .own_units
+            .iter()
+            .copied()
+            .filter(|u| {
+                u.military
+                    && composition::is_combat(u.kind)
+                    && u.kind != UnitKind::Scout
+                    && !data::is_aircraft(u.kind)
+                    && u.pos.distance(city.pos) <= DEFEND_RING_RADIUS + 1
+                    && !self.has_acted(u.id)
+                    && !self.allocation.protected_units.contains(&u.id)
+                    && u.upgrade_supply_blocker.is_none()
+                    && !self.bomber_oil_blocks_upgrade(u)
+                    && self.upgrade_gains(u)
+                    && self.upgrade_supply_worth(u)
+                    && !self.defend_ranged_has_worthwhile_shot(u, foes)
+            })
+            .filter_map(|u| {
+                let immediate = u.upgrade_cost.filter(|&c| c > 0)?;
+                let (gain, total, _) = self.refit(u)?;
+                let roi = i64::from(gain) * 1000 / i64::from(total.max(1));
+                Some((roi, immediate, u.id, u.pos))
+            })
+            .collect();
+        candidates.sort_by_key(|&(roi, cost, id, _)| (Reverse(roi), cost, id));
+
+        let mut chosen = Vec::new();
+        let mut rem_gold = self.gold_left;
+        let mut probe_orders = self.orders.clone();
+        for (_, cost, uid, pos) in candidates {
+            if chosen.len() >= MAX_DEFEND_FRONTLINE_UPGRADES {
+                break;
+            }
+            if (!self.no_gold() && !self.allocation.allows_spend(rem_gold, cost))
+                || rem_gold - cost < upgrade_keep
+                || !self.affordable_beyond_runway(cost)
+            {
+                continue;
+            }
+            let order = Order::UpgradeUnit { unit: uid };
+            let mut next_probe = probe_orders.clone();
+            next_probe.push(order.clone());
+            if !crate::supply::within_budget(self.view(), next_probe).contains(&order) {
+                continue;
+            }
+            rem_gold -= cost;
+            probe_orders.push(order);
+            chosen.push((uid, cost, pos));
+        }
+        chosen
+    }
+
+    /// Compute the un-capped initial turn-scoped emergency Gold reserve target for
+    /// `OperationKind::Defend` BEFORE `defend_city_buys` runs (locked once into
+    /// `self.defend_reserve_initial` so spending on frontline upgrades can never flip the reserve
+    /// target upward). `defend_city_reserve_for` deducts surviving `Defend` spend and caps the
+    /// result at `remaining_gold`.
+    fn compute_defend_city_reserve_target(&self, city_id: CityId, explicit_reserve: i32) -> i32 {
+        if self.no_gold() {
             return 0;
         }
         let Some(city) = self
@@ -351,41 +601,51 @@ impl<'a> Planner<'a> {
         else {
             return 0;
         };
-        let spent: i32 = orders
-            .iter()
-            .filter(|o| {
-                matches!(
-                    o,
-                    Order::BuyItem { city, .. } if self.defend_buy_cities.contains(city)
-                )
-            })
-            .map(|o| crate::OperationAllocation::order_gold_cost(self.view(), o))
-            .sum();
         if explicit_reserve > 0 {
-            return (explicit_reserve - spent).max(0).min(remaining_gold);
+            return explicit_reserve;
         }
         let foes = self.defend_visible_foes(city, DEFEND_TRIGGER_RADIUS);
         let risk = self.defense_risk(city, None);
         if self.saving_for_goal() && !risk.falls {
             return 0;
         }
+        let unwalled_emergency = self.defend_unwalled_needs_emergency_buy(city, &foes, risk);
         let (enemy_power, own_power) = self.defend_balance(city, &foes);
         let has_garrison = self
             .ctx
             .own_units
             .iter()
             .any(|u| u.military && u.kind != UnitKind::Scout && u.pos == city.pos);
-        if foes.is_empty() && !risk.threatened && has_garrison {
-            return 0;
-        }
-        if has_garrison && own_power >= enemy_power && !risk.threatened {
-            return 0;
+        if !unwalled_emergency {
+            if foes.is_empty() && !risk.threatened && has_garrison {
+                return 0;
+            }
+            if has_garrison && own_power >= enemy_power && !risk.threatened {
+                return 0;
+            }
+            // At a walled garrisoned city (not falling, garrison safe) where eligible frontline
+            // upgrades WILL actually execute this turn, do not lock treasury Gold behind a
+            // fresh-unit reserve. Keep the reserve intact when `military_upgrade_hold` is merely
+            // deferring buys for an upcoming tech so routine economy passes do not drain it.
+            let walled_prefer_upgrades = Self::defend_city_walled(city)
+                && !risk.falls
+                && !risk.garrison_lost
+                && has_garrison;
+            if walled_prefer_upgrades && !self.military_upgrade_hold(city) {
+                let keep = self.defend_buy_keep(&foes, city, risk, has_garrison, false);
+                let upgrade_keep = keep.max(self.gold_reserve_without_operation());
+                if !self
+                    .defend_eligible_frontline_upgrades(city, &foes, upgrade_keep)
+                    .is_empty()
+                {
+                    return 0;
+                }
+            }
         }
         let Some(d) = city.detail.as_ref() else {
             return 0;
         };
-        let cheapest_defender = d
-            .options
+        d.options
             .iter()
             .filter_map(|o| {
                 let ProductionItem::Unit { unit } = o.item else {
@@ -406,8 +666,42 @@ impl<'a> Planner<'a> {
                 o.buy_cost.filter(|c| *c > 0)
             })
             .min()
-            .unwrap_or(0);
-        (cheapest_defender - spent).max(0).min(remaining_gold)
+            .unwrap_or(0)
+    }
+
+    /// Bounded outstanding emergency Gold reserve for a running `Defend` operation so routine
+    /// economic buys, premature unwalled-city upgrades, and post-plan air upgrades do not drain
+    /// the treasury needed for an emergency defender purchase. Locked before `defend_city_buys`
+    /// so upgrades never flip the target upward, reduced by surviving `Defend` spend (`BuyItem`
+    /// in `defend_buy_cities` + `UpgradeUnit` in `defend_upgrade_units`) so post-buy mutations
+    /// (`enforce_purchase_generation`, `enforce_gold_floor`) stay exact, and capped at
+    /// `remaining_gold` so `Defend` never breaches its own `OperationAllocation::gold_floor`.
+    pub(crate) fn defend_city_reserve_for(
+        &self,
+        city_id: CityId,
+        explicit_reserve: i32,
+        orders: &[Order],
+        remaining_gold: i32,
+    ) -> i32 {
+        if self.no_gold() || remaining_gold <= 0 {
+            return 0;
+        }
+        let base = self
+            .defend_reserve_initial
+            .unwrap_or_else(|| self.compute_defend_city_reserve_target(city_id, explicit_reserve));
+        let spent = self.defend_spent_for_orders(orders);
+        (base - spent).max(0).min(remaining_gold)
+    }
+
+    /// Protected Gold minimum that non-buy upgrade shortcuts (such as Mongol Keshig upgrades or
+    /// Byzantium capital upgrades) must never spend below while an active `OperationKind::Defend`
+    /// is protecting an emergency defender reserve or explicit `Defend { reserve }`. Returns `0`
+    /// outside an active `Defend` operation so ordinary non-`Defend` play is unchanged.
+    pub(crate) fn defend_protected_gold_min(&self) -> i32 {
+        let Some((_, explicit_reserve, _)) = self.active_defend_operation() else {
+            return 0;
+        };
+        self.operation_reserve().max(explicit_reserve)
     }
 
     /// Populate and refresh the defensive roster for `OperationKind::Defend`.
@@ -517,12 +811,46 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Upgrade eligible on-station/frontline defenders around `city` directly during
+    /// `defend_city_buys` using the shared `defend_eligible_frontline_upgrades` selector.
+    fn defend_upgrade_frontline_units(
+        &mut self,
+        city: &CityView,
+        foes: &[&UnitView],
+        upgrade_keep: i32,
+    ) -> (u32, i32) {
+        let chosen = self.defend_eligible_frontline_upgrades(city, foes, upgrade_keep);
+        let mut upgraded = 0u32;
+        let mut spent = 0i32;
+        for (uid, cost, pos) in chosen {
+            self.gold_left -= cost;
+            self.mil_dest.insert(pos);
+            self.unit_order(uid, Order::UpgradeUnit { unit: uid });
+            self.defend_upgrade_units.insert(uid);
+            upgraded += 1;
+            spent += cost;
+        }
+        (upgraded, spent)
+    }
+
     /// Emergency Gold buys for `OperationKind::Defend` (runs before routine/goal/victory buys):
-    /// 1. Buy the best era-legal defender in the defended city when empty or outnumbered.
+    /// 0. At a walled garrisoned threatened city (not falling, garrison safe),
+    ///    upgrade existing frontline defenders FIRST before buying redundant fresh units.
+    /// 1. Buy the best era-legal defender in the defended city when empty or outnumbered
+    ///    (for an unwalled or empty city, runs BEFORE upgrades).
     /// 2. Otherwise, buy `UpgradeWalls` / `WallsOfConstantinople` while `!walls_blocked` when
     ///    besieged and already garrisoned.
     /// 3. If the defended city cannot buy and is heavily outnumbered, buy 1 nearby reinforcer.
     pub(crate) fn defend_city_buys(&mut self, city_id: CityId) {
+        let explicit_reserve = self
+            .active_defend_operation()
+            .map_or(0, |(_, reserve, _)| reserve);
+        // Lock the turn's initial reserve target ONCE before spending anything so later reserve
+        // queries stay monotone and never flip upward after upgrades execute.
+        if self.defend_reserve_initial.is_none() {
+            self.defend_reserve_initial =
+                Some(self.compute_defend_city_reserve_target(city_id, explicit_reserve));
+        }
         if self.no_gold() {
             return;
         }
@@ -560,20 +888,42 @@ impl<'a> Planner<'a> {
             .own_units
             .iter()
             .any(|u| u.military && u.kind != UnitKind::Scout && u.pos == city.pos);
-        let needs_unit = risk.falls
+        let unwalled_emergency = self.defend_unwalled_needs_emergency_buy(city, &foes, risk);
+        let needs_unit = unwalled_emergency
+            || risk.falls
             || risk.garrison_lost
             || !has_garrison
-            || enemy_power > own_power
-            || (!city.walls && foes.len() >= 2 && enemy_power * 4 >= own_power * 3);
+            || enemy_power > own_power;
 
-        let keep = if risk.falls {
-            (self.marginal_military_upkeep() - v.economy.gold_per_turn.total).max(0)
-        } else {
-            self.door_gold_floor()
-        };
+        let keep = self.defend_buy_keep(&foes, city, risk, has_garrison, unwalled_emergency);
+        let upgrade_keep = keep
+            .max(self.gold_reserve_without_operation())
+            .max(explicit_reserve);
 
+        // At a walled garrisoned city (not falling, garrison safe), upgrade existing frontline
+        // defenders FIRST before buying redundant fresh units (and before `buy_ready_defenders` /
+        // `plan_door_defense` spend that Gold). An empty walled city or one losing its garrison
+        // buys/fills its garrison first.
+        let walled_prefer_upgrades =
+            Self::defend_city_walled(city) && !risk.falls && !risk.garrison_lost && has_garrison;
         let mut bought = 0u32;
         let mut spent = 0i32;
+
+        if walled_prefer_upgrades {
+            let (_, upg_spent) = self.defend_upgrade_frontline_units(city, &foes, upgrade_keep);
+            spent += upg_spent;
+        }
+
+        let defer_for_upgrade_hold = walled_prefer_upgrades && self.military_upgrade_hold(city);
+        let remaining_upgrade_budget: i32 = if walled_prefer_upgrades {
+            self.defend_eligible_frontline_upgrades(city, &foes, upgrade_keep)
+                .iter()
+                .map(|&(_, cost, _)| cost)
+                .sum()
+        } else {
+            0
+        };
+        let buy_keep = keep + remaining_upgrade_budget;
 
         // 1. Emergency defender buy in the defended city.
         let city_bought_already = self
@@ -581,9 +931,11 @@ impl<'a> Planner<'a> {
             .iter()
             .any(|o| matches!(o, Order::BuyItem { city: cid, .. } if *cid == city.id));
         if needs_unit
+            && !defer_for_upgrade_hold
             && !city_bought_already
             && city.detail.as_ref().is_some_and(|d| d.resistance == 0)
-            && let Some((cost, item)) = self.defend_pick_unit_buy(city, keep, has_garrison, risk)
+            && let Some((cost, item)) =
+                self.defend_pick_unit_buy(city, buy_keep, has_garrison, risk)
         {
             self.gold_left -= cost;
             self.orders.push(Order::BuyItem {
@@ -645,7 +997,7 @@ impl<'a> Planner<'a> {
         }
 
         // 3. Support city buy when the defended city couldn't buy and is still outnumbered.
-        if bought == 0 && needs_unit && enemy_power > own_power * 5 / 4 {
+        if bought == 0 && needs_unit && !defer_for_upgrade_hold && enemy_power > own_power * 5 / 4 {
             let mut helpers: Vec<&CityView> =
                 self.ctx
                     .own_cities
@@ -663,7 +1015,8 @@ impl<'a> Planner<'a> {
                     .collect();
             helpers.sort_by_key(|c| (c.pos.distance(city.pos), c.id));
             for helper in helpers {
-                if let Some((cost, item)) = self.defend_pick_unit_buy(helper, keep, true, risk) {
+                if let Some((cost, item)) = self.defend_pick_unit_buy(helper, buy_keep, true, risk)
+                {
                     self.gold_left -= cost;
                     self.orders.push(Order::BuyItem {
                         city: helper.id,
@@ -677,7 +1030,14 @@ impl<'a> Planner<'a> {
             }
         }
 
-        if bought > 0
+        // For unwalled or empty cities (or walled cities that were falling), upgrade frontline
+        // defenders ONLY AFTER the emergency defender buy has succeeded (or when no emergency buy
+        // is needed).
+        if !walled_prefer_upgrades && !risk.falls && (!unwalled_emergency || bought > 0) {
+            let (_, upg_spent) = self.defend_upgrade_frontline_units(city, &foes, upgrade_keep);
+            spent += upg_spent;
+        }
+        if (bought > 0 || spent > 0)
             && let Some(op) = self.campaigns.operation.as_mut()
         {
             op.log.bought += bought;
@@ -1056,7 +1416,7 @@ impl<'a> Planner<'a> {
             } else {
                 // Melee garrison fortifies/upgrades in place rather than vacating the city.
                 self.mil_dest.insert(pos);
-                self.hold_or_upgrade(guard);
+                self.hold_or_upgrade_for_operation(guard);
             }
         } else if !garrison_present && !self.mil_dest.contains(&pos) {
             let prefer_ranged =
@@ -1279,7 +1639,7 @@ impl<'a> Planner<'a> {
             |h: Hex| -> i32 { foes.iter().map(|e| h.distance(e.pos)).min().unwrap_or(0) };
         for u in self.free(&units) {
             if u.pos == pos {
-                self.hold_or_upgrade(u);
+                self.hold_or_upgrade_for_operation(u);
                 continue;
             }
             // Critically wounded defender steps back to a safer ring tile rather than dying.
@@ -1289,7 +1649,7 @@ impl<'a> Planner<'a> {
                 if let Some(to) = self.safer_tile(u) {
                     self.go_to(u, to);
                 } else {
-                    self.hold_or_upgrade(u);
+                    self.hold_or_upgrade_for_operation(u);
                 }
                 continue;
             }
@@ -1374,10 +1734,10 @@ impl<'a> Planner<'a> {
                             });
                         match safe_ring {
                             Some(to) => self.go_to(u, to),
-                            None => self.hold_or_upgrade(u),
+                            None => self.hold_or_upgrade_for_operation(u),
                         }
                     }
-                    None => self.hold_or_upgrade(u),
+                    None => self.hold_or_upgrade_for_operation(u),
                 }
             } else if dist == DEFEND_RING_RADIUS {
                 // Melee on ring 2: tighten onto ring 1 cover screening the enemy approach.
@@ -1401,7 +1761,7 @@ impl<'a> Planner<'a> {
                     });
                 match ring1_spot {
                     Some(to) => self.go_to(u, to),
-                    None => self.hold_or_upgrade(u),
+                    None => self.hold_or_upgrade_for_operation(u),
                 }
             } else if !self.can_defend_at(u, u.pos) {
                 // Exposed ring-1 melee unit: step to a safe ring-1 tile around the same city
@@ -1419,11 +1779,11 @@ impl<'a> Planner<'a> {
                     .min_by_key(|h| (-self.defend_tile_cover(*h), h.distance(u.pos), *h));
                 match safe_ring {
                     Some(to) => self.go_to(u, to),
-                    None => self.hold_or_upgrade(u),
+                    None => self.hold_or_upgrade_for_operation(u),
                 }
             } else {
                 // Already on safe ring 1: fortify / upgrade in place (or support city after dedupe).
-                self.hold_or_upgrade(u);
+                self.hold_or_upgrade_for_operation(u);
             }
         }
 
@@ -3138,6 +3498,712 @@ mod tests {
     }
 
     #[test]
+    fn defend_unwalled_prioritizes_emergency_buy_and_reserves_gold_before_upgrades() {
+        let home = off(8, 6);
+        let make_view = |gold: i32| {
+            let mut v = at_war_view(
+                ViewBuilder::new(24, 16)
+                    .faction(Faction::Athens)
+                    .known_techs(&[TechId::IronWorking])
+                    .gold(gold)
+                    .city(1, ME, home, 3)
+                    // Single ring-1 Spearman eligible for an upgrade while unwalled city has no garrison.
+                    .unit(1, ME, UnitKind::Spearman, off(7, 6))
+                    .unit(10, ENEMY, UnitKind::Pikeman, off(10, 6))
+                    .unit(11, ENEMY, UnitKind::Pikeman, off(10, 7))
+                    .unit(12, ENEMY, UnitKind::Archer, off(11, 6))
+                    .build(),
+            );
+            v.economy.gold_per_turn.total = 20;
+            for opt in &mut v.cities[0].detail.as_mut().unwrap().options {
+                if let ProductionItem::Unit { unit } = opt.item
+                    && composition::is_combat(unit)
+                {
+                    opt.buy_cost = Some(100);
+                }
+            }
+            if let Some(u) = v.units.iter_mut().find(|u| u.id == UnitId(1)) {
+                u.upgrade_cost = Some(50);
+                u.upgrade_to = Some(UnitKind::Pikeman);
+                u.upgrade_breakdown = Some(
+                    legatum_core::Breakdown {
+                        total: 50,
+                        parts: vec![("upgrade".into(), 50)],
+                    }
+                    .into(),
+                );
+            }
+            v
+        };
+
+        // Case 1: Unwalled city with 110g (enough for a 100g defender, not enough for both a
+        // 50g upgrade and a 100g buy) MUST buy the emergency defender FIRST instead of upgrading.
+        let v_buy = make_view(110);
+        let mut p_buy = defend_planner(&v_buy, CityId(1), 0, 6);
+        p_buy.operation_buys();
+        assert!(
+            p_buy.orders.iter().any(|o| matches!(
+                o,
+                Order::BuyItem {
+                    city: CityId(1),
+                    item: ProductionItem::Unit { unit }
+                } if composition::is_combat(*unit)
+            )),
+            "unwalled rushed city must buy emergency defender first: {:?}",
+            p_buy.orders
+        );
+        assert!(
+            !p_buy
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "unwalled rushed city must not spend scarce gold on upgrades before buying defender: {:?}",
+            p_buy.orders
+        );
+        // Once the emergency defender has been bought, reserve drops to 0 (no double-lock).
+        assert_eq!(p_buy.operation_reserve(), 0);
+
+        // Case 2: Unwalled city with 80g (below 100g defender cost, above 50g upgrade cost)
+        // MUST reserve the 80g so neither modernization nor hold_or_upgrade_for_operation drains
+        // it on an upgrade instead of saving for next turn's emergency defender.
+        let v_save = make_view(80);
+        let mut p_save = defend_planner(&v_save, CityId(1), 0, 6);
+        assert_eq!(
+            p_save.operation_reserve(),
+            80,
+            "unwalled city short of buy cost must reserve scarce gold"
+        );
+        p_save.operation_buys();
+        p_save.plan_modernization();
+        p_save.execute_operation();
+        assert!(
+            !p_save
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "unwalled city saving for emergency buy must not spend scarce gold on upgrades: {:?}",
+            p_save.orders
+        );
+
+        // Case 3: Hard Mongols (`mongol_horde >= 2`) lone melee Horseman holding an unwalled city
+        // with available Iron, a 50g Keshig upgrade, a 100g emergency buy, and 80g treasury MUST
+        // NOT bypass the Defend emergency buy reserve via the Keshig shortcut in `execute_operation`
+        // (`hold_or_upgrade_for_operation`) or `plan_modernization`.
+        let make_mongol_view = |gold: i32| {
+            let mut v = at_war_view(
+                ViewBuilder::new(24, 16)
+                    .faction(Faction::Mongols)
+                    .known_techs(&[TechId::IronWorking])
+                    .gold(gold)
+                    .city(1, ME, home, 3)
+                    .unit(1, ME, UnitKind::Horseman, home)
+                    .unit(10, ENEMY, UnitKind::Spearman, off(10, 6))
+                    .unit(11, ENEMY, UnitKind::Spearman, off(10, 7))
+                    .unit(12, ENEMY, UnitKind::Archer, off(11, 6))
+                    .build(),
+            );
+            v.economy.gold_per_turn.total = 20;
+            v.supply = vec![legatum_core::resources::SupplyView {
+                resource: legatum_core::resources::Resource::Iron,
+                revealed_by: None,
+                revealed: true,
+                supplied: Default::default(),
+                deposits: vec![],
+                used: Default::default(),
+                idle: vec![],
+                held: vec![],
+                spare: 4,
+            }]
+            .into();
+            for opt in &mut v.cities[0].detail.as_mut().unwrap().options {
+                if let ProductionItem::Unit { unit } = opt.item
+                    && composition::is_combat(unit)
+                {
+                    opt.buy_cost = Some(100);
+                }
+            }
+            if let Some(u) = v.units.iter_mut().find(|u| u.id == UnitId(1)) {
+                u.upgrade_cost = Some(50);
+                u.upgrade_to = Some(UnitKind::Cataphract);
+                u.upgrade_need = Some(legatum_core::resources::Resource::Iron);
+                u.upgrade_breakdown = Some(
+                    legatum_core::Breakdown {
+                        total: 50,
+                        parts: vec![("upgrade".into(), 50)],
+                    }
+                    .into(),
+                );
+            }
+            v
+        };
+
+        fn make_mongol_defend_planner(v: &PlayerView, reserve: i32) -> Planner<'_> {
+            let mut p = Planner::new(v, Knobs::for_faction(Faction::Mongols), Faction::Mongols, 7);
+            p.difficulty = AiDifficulty::Hard;
+            p.plan_routing = true;
+            p.decisions =
+                crate::DecisionParams::builtin_for_difficulty(Faction::Mongols, AiDifficulty::Hard);
+            p.decisions.operations = 1;
+            p.campaigns.operation = Some(Operation::new(
+                OperationKind::Defend {
+                    city: CityId(1),
+                    reserve,
+                },
+                v.turn,
+                15,
+                6,
+            ));
+            p.review_operation();
+            p.update_roster();
+            p.reconcile_campaign();
+            p.choose_plan();
+            p.note_operation_took();
+            p
+        }
+
+        let v_mongol_save = make_mongol_view(80);
+        let mut p_mongol = make_mongol_defend_planner(&v_mongol_save, 0);
+        assert!(p_mongol.decisions.mongol_horde >= 2);
+        assert!(p_mongol.mongol_keshig_upgrade(p_mongol.ctx.own_units[0]));
+        assert_eq!(p_mongol.operation_reserve(), 80);
+        p_mongol.operation_buys();
+        p_mongol.plan_modernization();
+        p_mongol.execute_operation();
+        assert!(
+            !p_mongol
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "Mongol Keshig shortcut must not drain unwalled Defend 80g emergency savings: {:?}",
+            p_mongol.orders
+        );
+        assert_eq!(p_mongol.gold_left, 80);
+        assert_eq!(p_mongol.operation_reserve(), 80);
+
+        // Case 4: Explicit `Defend { reserve: 150 }` with 160g treasury and 50g Keshig upgrade
+        // MUST also block the Keshig shortcut.
+        let v_mongol_exp = make_mongol_view(160);
+        let mut p_mongol_exp = make_mongol_defend_planner(&v_mongol_exp, 150);
+        p_mongol_exp.plan_modernization();
+        p_mongol_exp.execute_operation();
+        assert!(
+            !p_mongol_exp
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "Mongol Keshig shortcut must honor explicit Defend reserve: {:?}",
+            p_mongol_exp.orders
+        );
+        assert_eq!(p_mongol_exp.gold_left, 160);
+
+        // Control: Outside an active Defend operation, the same Hard Mongols Horseman with 80g
+        // treasury and a 50g Keshig upgrade STILL takes its Keshig shortcut normally.
+        let mut p_ctrl = Planner::new(
+            &v_mongol_save,
+            Knobs::for_faction(Faction::Mongols),
+            Faction::Mongols,
+            1,
+        );
+        p_ctrl.difficulty = AiDifficulty::Hard;
+        p_ctrl.decisions =
+            crate::DecisionParams::builtin_for_difficulty(Faction::Mongols, AiDifficulty::Hard);
+        assert!(p_ctrl.mongol_keshig_upgrade(p_ctrl.ctx.own_units[0]));
+        p_ctrl.hold_or_upgrade(p_ctrl.ctx.own_units[0]);
+        assert!(
+            p_ctrl
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { unit: UnitId(1) })),
+            "outside Defend, Mongol Keshig shortcut must still upgrade normally: {:?}",
+            p_ctrl.orders
+        );
+    }
+
+    #[test]
+    fn defend_walled_upgrades_frontline_defenders_before_redundant_fresh_buy() {
+        let home = off(8, 6);
+        let make_view = |gold: i32| {
+            let mut v = at_war_view(
+                ViewBuilder::new(24, 16)
+                    .faction(Faction::Athens)
+                    .known_techs(&[TechId::IronWorking, TechId::Masonry])
+                    .gold(gold)
+                    .city(1, ME, home, 4)
+                    .unit(1, ME, UnitKind::Spearman, home)
+                    .unit(2, ME, UnitKind::Spearman, off(7, 6))
+                    .unit(10, ENEMY, UnitKind::Pikeman, off(12, 6))
+                    .unit(11, ENEMY, UnitKind::Pikeman, off(12, 7))
+                    .unit(12, ENEMY, UnitKind::Pikeman, off(13, 6))
+                    .unit(13, ENEMY, UnitKind::Archer, off(13, 7))
+                    .build(),
+            );
+            v.economy.gold_per_turn.total = 30;
+            v.cities[0].walls = true;
+            v.cities[0].walls_hp = 100;
+            v.cities[0].walls_max_hp = 100;
+            for opt in &mut v.cities[0].detail.as_mut().unwrap().options {
+                if let ProductionItem::Unit { unit } = opt.item
+                    && composition::is_combat(unit)
+                {
+                    opt.buy_cost = Some(120);
+                }
+            }
+            for uid in [UnitId(1), UnitId(2)] {
+                if let Some(u) = v.units.iter_mut().find(|u| u.id == uid) {
+                    u.upgrade_cost = Some(60);
+                    u.upgrade_to = Some(UnitKind::Pikeman);
+                    u.upgrade_breakdown = Some(
+                        legatum_core::Breakdown {
+                            total: 60,
+                            parts: vec![("upgrade".into(), 60)],
+                        }
+                        .into(),
+                    );
+                }
+            }
+            v
+        };
+
+        // With 160g (enough for two 60g upgrades OR one 120g fresh unit, not both), a walled
+        // garrisoned city must upgrade its frontline defenders first rather than buying a fresh unit.
+        let v_tight = make_view(160);
+        let mut p_tight = defend_planner(&v_tight, CityId(1), 0, 6);
+        assert_eq!(
+            p_tight.operation_reserve(),
+            0,
+            "walled city with upgradeable defenders must not lock gold behind a fresh-unit reserve"
+        );
+        p_tight.operation_buys();
+        let upgrades: Vec<UnitId> = p_tight
+            .orders
+            .iter()
+            .filter_map(|o| match *o {
+                Order::UpgradeUnit { unit } => Some(unit),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !upgrades.is_empty(),
+            "walled city must upgrade frontline defenders first: {:?}",
+            p_tight.orders
+        );
+        assert!(
+            !p_tight
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::BuyItem { .. })),
+            "walled city must not buy a redundant fresh unit ahead of frontline upgrades: {:?}",
+            p_tight.orders
+        );
+
+        // With 320g (surplus after upgrading both frontline defenders), it upgrades BOTH frontline
+        // defenders AND still buys a reinforcing defender from the genuine surplus.
+        let v_surplus = make_view(320);
+        let mut p_surplus = defend_planner(&v_surplus, CityId(1), 0, 6);
+        p_surplus.operation_buys();
+        let upg_count = p_surplus
+            .orders
+            .iter()
+            .filter(|o| matches!(o, Order::UpgradeUnit { .. }))
+            .count();
+        let buy_count = p_surplus
+            .orders
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    Order::BuyItem {
+                        city: CityId(1),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(
+            upg_count, 2,
+            "both frontline defenders should upgrade: {:?}",
+            p_surplus.orders
+        );
+        assert_eq!(
+            buy_count, 1,
+            "surplus gold after frontline upgrades should buy a reinforcing defender: {:?}",
+            p_surplus.orders
+        );
+    }
+
+    #[test]
+    fn live_defend_registers_operation_allocation_gold_floor_roster_and_production() {
+        let home = off(8, 6);
+        let mut v = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::Masonry])
+                .gold(80)
+                .city(1, ME, home, 3)
+                .unit(1, ME, UnitKind::Spearman, off(7, 6))
+                .unit(10, ENEMY, UnitKind::Spearman, off(10, 6))
+                .unit(11, ENEMY, UnitKind::Spearman, off(10, 7))
+                .unit(12, ENEMY, UnitKind::Archer, off(11, 6))
+                .build(),
+        );
+        v.economy.gold_per_turn.total = 15;
+        for opt in &mut v.cities[0].detail.as_mut().unwrap().options {
+            if let ProductionItem::Unit { unit } = opt.item
+                && composition::is_combat(unit)
+            {
+                opt.buy_cost = Some(100);
+            }
+        }
+        // Case 1: Live Hard (decisions.operations == 0) on unwalled city saving 80g toward a
+        // 100g defender registers gold_floor == 80, roster protected_units, and defended city
+        // production reservation, with zero ownership audit violations.
+        let mut brain = crate::ScriptedBrain::with_difficulty(
+            Faction::Athens,
+            7,
+            ME,
+            legatum_core::AiDifficulty::Hard,
+        )
+        .with_search(crate::search::SearchConfig::experimental_full());
+        assert_eq!(brain.decisions.operations, 0);
+        let orders = crate::Brain::orders(&mut brain, &v);
+        let op = brain
+            .opponent_memory()
+            .and_then(|m| m.campaigns.operation)
+            .expect("live Hard should auto-start Defend");
+        assert!(matches!(
+            op.kind,
+            OperationKind::Defend {
+                city: CityId(1),
+                ..
+            }
+        ));
+        let turn_alloc = brain.effective_turn_allocation(&v);
+        assert_eq!(
+            turn_alloc.gold_floor, 80,
+            "unwalled city saving for emergency buy must register gold_floor=80"
+        );
+        assert!(
+            turn_alloc.protected_units.contains(&UnitId(1)),
+            "live Defend must register its roster in protected_units: {:?}",
+            turn_alloc.protected_units
+        );
+        assert!(
+            turn_alloc
+                .reserved_production_cities
+                .contains_key(&CityId(1)),
+            "live Defend must reserve defended city production: {:?}",
+            turn_alloc.reserved_production_cities
+        );
+        // Audit gold_floor + reserved_production_cities (excluding operation's own roster moves).
+        let mut floor_and_prod = turn_alloc.clone();
+        floor_and_prod.protected_units.clear();
+        let violations =
+            crate::allocation::tests::audit_final_order_ownership(&v, &orders, &floor_and_prod);
+        assert!(
+            violations.is_empty(),
+            "unwalled Defend must not breach its own allocation: {violations:?}\norders={orders:?}"
+        );
+
+        // Case 2 (Opus MUST FIX 1): Walled garrisoned city with 160g upgrades 2 frontline units
+        // (120g spent, 40g left) -> Defend must NOT flip gold_floor back to 120g after upgrading!
+        let mut v_walled = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::IronWorking, TechId::Masonry])
+                .gold(160)
+                .city(1, ME, home, 4)
+                .unit(1, ME, UnitKind::Spearman, home)
+                .unit(2, ME, UnitKind::Spearman, off(7, 6))
+                .unit(10, ENEMY, UnitKind::Pikeman, off(12, 6))
+                .unit(11, ENEMY, UnitKind::Pikeman, off(12, 7))
+                .unit(12, ENEMY, UnitKind::Pikeman, off(13, 6))
+                .unit(13, ENEMY, UnitKind::Archer, off(13, 7))
+                .build(),
+        );
+        v_walled.economy.gold_per_turn.total = 30;
+        v_walled.cities[0].walls = true;
+        v_walled.cities[0].walls_hp = 100;
+        v_walled.cities[0].walls_max_hp = 100;
+        for opt in &mut v_walled.cities[0].detail.as_mut().unwrap().options {
+            if let ProductionItem::Unit { unit } = opt.item
+                && composition::is_combat(unit)
+            {
+                opt.buy_cost = Some(120);
+            }
+        }
+        for uid in [UnitId(1), UnitId(2)] {
+            if let Some(u) = v_walled.units.iter_mut().find(|u| u.id == uid) {
+                u.upgrade_cost = Some(60);
+                u.upgrade_to = Some(UnitKind::Pikeman);
+                u.upgrade_breakdown = Some(
+                    legatum_core::Breakdown {
+                        total: 60,
+                        parts: vec![("upgrade".into(), 60)],
+                    }
+                    .into(),
+                );
+            }
+        }
+        let mut brain_w = crate::ScriptedBrain::with_difficulty(
+            Faction::Athens,
+            7,
+            ME,
+            legatum_core::AiDifficulty::Hard,
+        )
+        .with_search(crate::search::SearchConfig::experimental_full());
+        let orders_w = crate::Brain::orders(&mut brain_w, &v_walled);
+        assert!(
+            orders_w
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "walled live Defend should upgrade frontline defenders: {orders_w:?}"
+        );
+        let alloc_w = brain_w.effective_turn_allocation(&v_walled);
+        assert_eq!(
+            alloc_w.gold_floor, 0,
+            "Defend must not flip gold_floor back up after upgrading frontline defenders: {alloc_w:?}"
+        );
+        assert!(alloc_w.reserved_production_cities.contains_key(&CityId(1)));
+        let mut floor_and_prod_w = alloc_w.clone();
+        floor_and_prod_w.protected_units.clear();
+        let violations_w = crate::allocation::tests::audit_final_order_ownership(
+            &v_walled,
+            &orders_w,
+            &floor_and_prod_w,
+        );
+        assert!(
+            violations_w.is_empty(),
+            "walled Defend upgrades must pass audit_final_order_ownership: {violations_w:?}\norders={orders_w:?}"
+        );
+    }
+
+    #[test]
+    fn defend_explicit_reserve_and_economy_savings_block_own_upgrades() {
+        let home = off(8, 6);
+        let mut v = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::IronWorking, TechId::Masonry])
+                .gold(160)
+                .city(1, ME, home, 4)
+                .unit(1, ME, UnitKind::Spearman, home)
+                .unit(10, ENEMY, UnitKind::Pikeman, off(12, 6))
+                .unit(11, ENEMY, UnitKind::Pikeman, off(12, 7))
+                .unit(12, ENEMY, UnitKind::Pikeman, off(13, 6))
+                .build(),
+        );
+        v.economy.gold_per_turn.total = 30;
+        v.cities[0].walls = true;
+        v.cities[0].walls_hp = 100;
+        v.cities[0].walls_max_hp = 100;
+        if let Some(u) = v.units.iter_mut().find(|u| u.id == UnitId(1)) {
+            u.upgrade_cost = Some(50);
+            u.upgrade_to = Some(UnitKind::Pikeman);
+            u.upgrade_breakdown = Some(
+                legatum_core::Breakdown {
+                    total: 50,
+                    parts: vec![("upgrade".into(), 50)],
+                }
+                .into(),
+            );
+        }
+
+        // Case 1: Explicit Defend { reserve: 150 } with 160g must NOT upgrade below 150g in
+        // either `operation_buys` or `execute_operation` (`hold_or_upgrade_for_operation`).
+        let mut p_res = defend_planner(&v, CityId(1), 150, 6);
+        p_res.operation_buys();
+        p_res.execute_operation();
+        assert!(
+            !p_res
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "Defend {{ reserve: 150 }} with 160g must not upgrade below 150g: {:?}",
+            p_res.orders
+        );
+
+        // Case 2: Economy savings (`city_buy_savings`, `siege_savings`, `age_card_savings`) of
+        // 150g with 160g must NOT be breached by own upgrades even when explicit reserve is 0.
+        for kind in 0..3 {
+            let mut p_sav = defend_planner(&v, CityId(1), 0, 6);
+            match kind {
+                0 => p_sav.city_buy_savings = 150,
+                1 => p_sav.siege_savings = 150,
+                _ => p_sav.age_card_savings = 150,
+            }
+            p_sav.operation_buys();
+            p_sav.execute_operation();
+            assert!(
+                !p_sav
+                    .orders
+                    .iter()
+                    .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+                "economy savings kind={kind} (150g) must block own upgrades at 160g: {:?}",
+                p_sav.orders
+            );
+        }
+    }
+
+    #[test]
+    fn defend_walled_firing_ranged_empty_garrison_and_upgrade_hold_unified() {
+        let home = off(8, 6);
+        // Case 1: Walled garrisoned city whose ONLY upgradeable unit is a ranged defender with a
+        // clear shot at an adjacent enemy (even while undamaged!). Unified eligibility must skip
+        // upgrading the firing shooter, keep fresh-unit buy unblocked, and NOT zero the reserve.
+        let mut v_shot = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::Machinery, TechId::Masonry])
+                .gold(130)
+                .city(1, ME, home, 4)
+                .unit(1, ME, UnitKind::Archer, home)
+                .unit(10, ENEMY, UnitKind::Pikeman, off(9, 6))
+                .unit(11, ENEMY, UnitKind::Pikeman, off(9, 7))
+                .unit(12, ENEMY, UnitKind::Pikeman, off(10, 6))
+                .build(),
+        );
+        v_shot.economy.gold_per_turn.total = 30;
+        v_shot.cities[0].walls = true;
+        v_shot.cities[0].walls_hp = 100;
+        v_shot.cities[0].walls_max_hp = 100;
+        for opt in &mut v_shot.cities[0].detail.as_mut().unwrap().options {
+            if let ProductionItem::Unit { unit } = opt.item
+                && composition::is_combat(unit)
+            {
+                opt.buy_cost = Some(120);
+            }
+        }
+        if let Some(u) = v_shot.units.iter_mut().find(|u| u.id == UnitId(1)) {
+            u.upgrade_cost = Some(60);
+            u.upgrade_to = Some(UnitKind::Crossbowman);
+            u.upgrade_breakdown = Some(
+                legatum_core::Breakdown {
+                    total: 60,
+                    parts: vec![("upgrade".into(), 60)],
+                }
+                .into(),
+            );
+        }
+        let mut p_shot = defend_planner(&v_shot, CityId(1), 0, 6);
+        assert!(
+            p_shot.operation_reserve() > 0,
+            "firing ranged shooter is ineligible for upgrade, so reserve must NOT be zeroed"
+        );
+        p_shot.operation_buys();
+        assert!(
+            !p_shot
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { unit: UnitId(1) })),
+            "ranged defender with a worthwhile shot must not be upgraded away from firing: {:?}",
+            p_shot.orders
+        );
+        assert!(
+            p_shot.orders.iter().any(|o| matches!(
+                o,
+                Order::BuyItem {
+                    city: CityId(1),
+                    item: ProductionItem::Unit { .. }
+                }
+            )),
+            "ineligible firing ranged unit must not block buying a fresh defender: {:?}",
+            p_shot.orders
+        );
+
+        // Case 2: Empty walled city (!has_garrison) with an upgradeable ring-1 unit must buy a
+        // garrison FIRST rather than spending scarce gold upgrading the outside unit.
+        let mut v_empty = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::IronWorking, TechId::Masonry])
+                .gold(130)
+                .city(1, ME, home, 4)
+                .unit(1, ME, UnitKind::Spearman, off(7, 6))
+                .unit(10, ENEMY, UnitKind::Pikeman, off(11, 6))
+                .unit(11, ENEMY, UnitKind::Pikeman, off(11, 7))
+                .unit(12, ENEMY, UnitKind::Pikeman, off(12, 6))
+                .build(),
+        );
+        v_empty.economy.gold_per_turn.total = 30;
+        v_empty.cities[0].walls = true;
+        v_empty.cities[0].walls_hp = 100;
+        v_empty.cities[0].walls_max_hp = 100;
+        for opt in &mut v_empty.cities[0].detail.as_mut().unwrap().options {
+            if let ProductionItem::Unit { unit } = opt.item
+                && composition::is_combat(unit)
+            {
+                opt.buy_cost = Some(120);
+            }
+        }
+        if let Some(u) = v_empty.units.iter_mut().find(|u| u.id == UnitId(1)) {
+            u.upgrade_cost = Some(60);
+            u.upgrade_to = Some(UnitKind::Pikeman);
+            u.upgrade_breakdown = Some(
+                legatum_core::Breakdown {
+                    total: 60,
+                    parts: vec![("upgrade".into(), 60)],
+                }
+                .into(),
+            );
+        }
+        let mut p_empty = defend_planner(&v_empty, CityId(1), 0, 6);
+        p_empty.operation_buys();
+        assert!(
+            p_empty.orders.iter().any(|o| matches!(
+                o,
+                Order::BuyItem {
+                    city: CityId(1),
+                    item: ProductionItem::Unit { .. }
+                }
+            )),
+            "empty walled city must buy a garrison first instead of upgrading ring unit: {:?}",
+            p_empty.orders
+        );
+        assert!(
+            !p_empty
+                .orders
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { .. })),
+            "empty walled city must not starve its garrison buy with an upgrade: {:?}",
+            p_empty.orders
+        );
+
+        // Case 3: When `military_upgrade_hold` defers a walled city's buy for an imminent tech
+        // (<=3 turns away), `defend_city_reserve` must stay > 0 so economy passes don't drain it.
+        let mut v_hold = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .known_techs(&[TechId::Masonry])
+                .gold(130)
+                .city(1, ME, home, 4)
+                .unit(1, ME, UnitKind::Spearman, home)
+                .unit(10, ENEMY, UnitKind::Pikeman, off(12, 6))
+                .unit(11, ENEMY, UnitKind::Pikeman, off(12, 7))
+                .unit(12, ENEMY, UnitKind::Pikeman, off(13, 6))
+                .build(),
+        );
+        v_hold.economy.gold_per_turn.total = 30;
+        v_hold.cities[0].walls = true;
+        v_hold.cities[0].walls_hp = 100;
+        v_hold.cities[0].walls_max_hp = 100;
+        v_hold.research.current = Some(TechId::Mathematics);
+        v_hold.research.turns_left = Some(2);
+        for opt in &mut v_hold.cities[0].detail.as_mut().unwrap().options {
+            if let ProductionItem::Unit { unit } = opt.item
+                && composition::is_combat(unit)
+            {
+                opt.buy_cost = Some(120);
+            }
+        }
+        let p_hold = defend_planner(&v_hold, CityId(1), 0, 6);
+        assert!(p_hold.military_upgrade_hold(p_hold.ctx.own_cities[0]));
+        assert!(
+            p_hold.operation_reserve() > 0,
+            "military_upgrade_hold must preserve the Gold reserve instead of zeroing it"
+        );
+    }
+
+    #[test]
     fn defend_default_genes_carry_outstanding_reserve_through_air_and_release_frees_savings() {
         use crate::{Brain, ScriptedBrain};
         use legatum_core::economy::BuyBlock;
@@ -3584,6 +4650,93 @@ mod tests {
                 }
             )),
             "Bomber whose upgrade was blocked by gold_floor must still fly its AirStrike instead of sitting idle: {orders:?}"
+        );
+    }
+
+    #[test]
+    fn defend_surviving_order_reserve_accounts_for_frontline_upgrades_buys_and_generation_pruning()
+    {
+        use legatum_core::economy::BuyBlock;
+
+        let home = off(8, 6);
+        let mut v = at_war_view(
+            ViewBuilder::new(24, 16)
+                .faction(Faction::Athens)
+                .gold(340)
+                .city(1, ME, home, 3)
+                .unit(1, ME, UnitKind::Spearman, off(9, 6))
+                .unit(10, ENEMY, UnitKind::Spearman, off(11, 6))
+                .unit(11, ENEMY, UnitKind::Spearman, off(11, 7))
+                .build(),
+        );
+        v.turn = 20;
+        v.economy.gold_per_turn.total = 35;
+        let opts = &mut v.cities[0].detail.as_mut().unwrap().options;
+        let template = opts
+            .iter()
+            .find(
+                |o| matches!(o.item, ProductionItem::Unit { unit } if composition::is_combat(unit)),
+            )
+            .expect("combat unit option template")
+            .clone();
+        opts.retain(
+            |o| !matches!(o.item, ProductionItem::Unit { unit } if composition::is_combat(unit)),
+        );
+        let mut old_opt = template.clone();
+        old_opt.item = ProductionItem::Unit {
+            unit: UnitKind::Spearman,
+        };
+        old_opt.cost = 50;
+        old_opt.buy_cost = Some(100);
+        old_opt.buy_block = None;
+        let mut cur_opt = template;
+        cur_opt.item = ProductionItem::Unit {
+            unit: UnitKind::Phalangite,
+        };
+        cur_opt.cost = 150;
+        cur_opt.buy_cost = Some(260);
+        cur_opt.buy_block = Some(BuyBlock::NotEnoughGold);
+        opts.push(old_opt);
+        opts.push(cur_opt);
+        let u1 = v.units.iter_mut().find(|u| u.id == UnitId(1)).unwrap();
+        u1.upgrade_to = Some(UnitKind::Phalangite);
+        u1.upgrade_cost = Some(90);
+
+        // Explicit 250g Defend budget: frontline upgrade (90g) + obsolete Spearman buy (100g)
+        // leaves 150g gold and 60g outstanding reserve (250 - 90 - 100).
+        let mut p = defend_planner(&v, CityId(1), 250, 6);
+        p.defend_reserve_initial = Some(250);
+        p.orders.push(Order::UpgradeUnit { unit: UnitId(1) });
+        p.gold_left -= 90;
+        p.defend_upgrade_units.insert(UnitId(1));
+        p.orders.push(Order::BuyItem {
+            city: CityId(1),
+            item: ProductionItem::Unit {
+                unit: UnitKind::Spearman,
+            },
+        });
+        p.gold_left -= 100;
+        p.defend_buy_cities.insert(CityId(1));
+        assert_eq!(p.operation_reserve(), 60);
+        assert_eq!(p.operation_reserve_for(&p.orders), 60);
+
+        // `enforce_purchase_generation` drops the obsolete 100g Spearman (260g Phalangite is
+        // unaffordable with 250g left after the 90g upgrade). Surviving spend is now 90g only,
+        // so outstanding reserve recomputes cleanly to 250 - 90 = 160g (<= 250g remaining).
+        p.enforce_purchase_generation();
+        assert_eq!(p.gold_left, 250);
+        assert_eq!(p.operation_reserve(), 160);
+        assert_eq!(p.operation_reserve_for(&p.orders), 160);
+
+        let alloc = crate::OperationAllocation {
+            gold_floor: p.operation_reserve_for(&p.orders),
+            ..Default::default()
+        };
+        let violations =
+            crate::allocation::tests::audit_final_order_ownership(&v, &p.orders, &alloc);
+        assert!(
+            violations.is_empty(),
+            "surviving-order reserve must never trigger a gold_floor breach: {violations:?}"
         );
     }
 }
