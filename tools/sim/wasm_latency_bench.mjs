@@ -168,7 +168,7 @@ export function phaseForTurn(turn) {
 
 /**
  * Honest baseline & challenger labeling.
- * - Shipped Hard (no `--search-spec`) runs `SearchBrain` with `SearchConfig::experimental_full()`.
+ * - Shipped Hard (no `--search-spec`) runs `SearchBrain` with `SearchConfig::live_hard()`.
  * - Opt-in `--search-spec <spec>` applies a live `SearchConfig` override via
  *   `Game.set_hard_search_spec(spec)` before Turn 1.
  */
@@ -1485,7 +1485,7 @@ export function formatSummaryTable(report) {
     );
   } else if (config.difficulty === 'Hard') {
     lines.push(
-      `Baseline: ${profileLabel} (profileKind=${profileKind}; shipped Hard SearchConfig::experimental_full())`,
+      `Baseline: ${profileLabel} (profileKind=${profileKind}; shipped Hard SearchConfig::live_hard())`,
     );
   } else {
     lines.push(

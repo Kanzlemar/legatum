@@ -3399,11 +3399,22 @@ mod bicycle_two_tests {
         assert!(g1.set_hard_search_spec_inner("bogus=1").is_err());
         assert!(g1.set_hard_search_spec_inner("omniscient").is_err());
 
-        let spec = "k=0,jt,jtd=2,vf,wp";
+        let spec = "fast";
         let label1 = g1.set_hard_search_spec_inner(spec).unwrap();
         let label2 = g2.set_hard_search_spec_inner(spec).unwrap();
         assert_eq!(label1, label2);
-        assert!(label1.contains("jtd2"));
+        assert_eq!(
+            label1,
+            legatum_ai::search::SearchConfig::fast_hard().label()
+        );
+
+        let live_label = g1.set_hard_search_spec_inner("live").unwrap();
+        assert_eq!(
+            live_label,
+            legatum_ai::search::SearchConfig::live_hard().label()
+        );
+        assert!(live_label.contains("jtd2"));
+        g2.set_hard_search_spec_inner("live").unwrap();
 
         for turn in 0..3 {
             while g1.session.plan_ahead() > 0 {}

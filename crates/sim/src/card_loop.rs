@@ -336,7 +336,11 @@ fn play(file: &ScenarioFile, line: &Line, index: u32, keep: Keep) -> Result<Roll
         )),
         _ => None,
     };
-    let mut session = Session::from_state(start, |_| BrainKind::Scripted);
+    let mut session = Session::from_state_with_hard_search(
+        start,
+        |_| BrainKind::Scripted,
+        legatum_ai::search::SearchConfig::fast_hard(),
+    );
     session.history = None;
     let mut status = active.status(&session.state);
     let (mut trace, mut refused, mut in_sync) = (Vec::new(), 0, true);
@@ -1112,7 +1116,11 @@ mod tests {
         };
         let file = card();
         let start = start_state(&file, 1).unwrap();
-        let mut session = Session::from_state(start.clone(), |_| BrainKind::Scripted);
+        let mut session = Session::from_state_with_hard_search(
+            start.clone(),
+            |_| BrainKind::Scripted,
+            legatum_ai::search::SearchConfig::fast_hard(),
+        );
         let hard = session.ai_orders().remove(&file.seat).unwrap_or_default();
         let (same, refused) = seat_orders(&start, file.seat, &hard, &Line::default());
         assert_eq!(refused, 0);

@@ -271,6 +271,23 @@ impl SearchConfig {
         }
     }
 
+    /// Fast Hard profile (`jtd=0`, bit-identical to `experimental_full()`) for headless
+    /// simulations (`legatum-sim`), CI tape pins, and training sweeps under the Asymmetric
+    /// Compute Budget (RFC #3236 / PR #3264).
+    pub fn fast_hard() -> Self {
+        Self::experimental_full()
+    }
+
+    /// Live Hard default for human-facing games (browser WASM `Session`, online `Host`, native
+    /// desktop/iOS client): deeper fixed-rollout tactical search (`jtd=2`) on top of
+    /// `fast_hard()`.
+    pub fn live_hard() -> Self {
+        Self {
+            joint_tactics_depth: 2,
+            ..Self::experimental_full()
+        }
+    }
+
     /// The Hard+Search difficulty in the app, whose engine runs on one thread (WASM): the plan
     /// layer priced by the win-chance weights fitted for this player count, and a budget that
     /// keeps a search turn near a second (pillar 7). The budget depends on the player count
@@ -294,11 +311,18 @@ impl SearchConfig {
         }
     }
 
-    /// Parse `k=3,h=20,d=2,v=2,t,e,p,w,g,omniscient` (`k=0`: no plan rollouts) (any subset; unknown keys are errors).
+    /// Parse `k=3,h=20,d=2,v=2,t,e,p,w,g,omniscient` (`k=0`: no plan rollouts) (any subset;
+    /// unknown keys are errors). Supports leading preset shorthands `fast` (`SearchConfig::fast_hard()`)
+    /// and `live` (`SearchConfig::live_hard()`), optionally followed by overrides (e.g. `live,opr`).
     /// `h=end` rolls to the end of the game.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let mut c = Self::default();
-        for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        for (idx, part) in spec
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .enumerate()
+        {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             let num = || {
                 if value == "end" {
@@ -308,6 +332,19 @@ impl SearchConfig {
                 }
             };
             match key {
+                "fast" | "live" => {
+                    if part.contains('=') {
+                        return Err(format!("preset '{key}' takes no value"));
+                    }
+                    if idx != 0 {
+                        return Err(format!("preset '{key}' must be the first token"));
+                    }
+                    c = if key == "live" {
+                        Self::live_hard()
+                    } else {
+                        Self::fast_hard()
+                    };
+                }
                 "k" => c.candidates = num()?.min(16) as u8,
                 "h" => c.horizon = num()?.min(END_CAP),
                 "d" => c.samples = num()?.clamp(1, 16) as u8,
@@ -346,7 +383,7 @@ impl SearchConfig {
                 "omniscient" => c.omniscient = true,
                 _ => {
                     return Err(format!(
-                        "unknown search option '{part}' (k, h, d, v, t, e, p, w, g, f, s, sh, z, r, a, c, y, jt, jtb, jtd, vf, wp, opr, rc, omniscient)"
+                        "unknown search option '{part}' (fast, live, k, h, d, v, t, e, p, w, g, f, s, sh, z, r, a, c, y, jt, jtb, jtd, vf, wp, opr, rc, omniscient)"
                     ));
                 }
             }

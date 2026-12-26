@@ -392,7 +392,8 @@ fn system_load_avg() -> Option<[f64; 3]> {
 
 fn parse_search_spec(spec: &str, players: usize) -> Result<SearchConfig, String> {
     match spec.trim().to_ascii_lowercase().as_str() {
-        "shipped" | "fast" => Ok(SearchConfig::experimental_full()),
+        "shipped" | "fast" => Ok(SearchConfig::fast_hard()),
+        "live" => Ok(SearchConfig::live_hard()),
         "in-app" | "in_app" => Ok(SearchConfig::in_app(players)),
         _ => SearchConfig::parse(spec.trim()),
     }
@@ -1043,6 +1044,10 @@ mod tests {
         let shipped = SearchConfig::experimental_full();
         assert_eq!(parse_search_spec("shipped", 6).unwrap(), shipped);
         assert_eq!(parse_search_spec("fast", 8).unwrap(), shipped);
+        assert_eq!(
+            parse_search_spec("live", 6).unwrap(),
+            SearchConfig::live_hard()
+        );
         assert_eq!(parse_search_spec("k=0,jt,vf,wp", 6).unwrap(), shipped);
         assert_eq!(
             parse_search_spec("in-app", 6).unwrap(),

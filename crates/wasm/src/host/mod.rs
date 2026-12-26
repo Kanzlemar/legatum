@@ -4329,6 +4329,115 @@ mod tests {
     }
 
     #[test]
+    fn host_live_hard_incremental_preplanning_is_fog_safe_and_matches_sync() {
+        // Path 5 determinism check: online `Host::plan_ahead()` with Hard AI seats defaulting to
+        // `SearchConfig::live_hard()` (`jtd=2`) must match synchronous resolution bit-for-bit.
+        let mut setup = GameSetup::standard(19, [Faction::India, Faction::Byzantium]);
+        setup.players.truncate(5);
+        setup.width = 44;
+        setup.height = 28;
+        for (i, p) in setup.players.iter_mut().enumerate() {
+            p.team = legatum_core::TeamId(i as u8);
+            if !p.is_human {
+                p.difficulty = legatum_core::AiDifficulty::Hard;
+            }
+        }
+        let mut sync_host = Host::new(None, 5).unwrap();
+        sync_host.new_game(setup).unwrap();
+        let initial_save = sync_host.save_game().unwrap();
+        let mut preplan_host = Host::new(Some(&initial_save), 5).unwrap();
+        preplan_host.open_guest_seats();
+
+        let ai_ids: Vec<PlayerId> = sync_host
+            .game
+            .as_ref()
+            .unwrap()
+            .session
+            .state
+            .players
+            .iter()
+            .filter(|p| !p.is_human)
+            .map(|p| p.id)
+            .collect();
+        assert!(ai_ids.len() >= 3);
+        for &id in &ai_ids {
+            assert_eq!(
+                sync_host
+                    .game
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .brain(id)
+                    .unwrap()
+                    .plan_profile()
+                    .unwrap()
+                    .search,
+                Some(legatum_ai::search::SearchConfig::live_hard())
+            );
+            assert_eq!(
+                preplan_host
+                    .game
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .brain(id)
+                    .unwrap()
+                    .plan_profile()
+                    .unwrap()
+                    .search,
+                Some(legatum_ai::search::SearchConfig::live_hard())
+            );
+        }
+
+        let (sa, rsa) = peer(&mut sync_host);
+        let (sb, rsb) = peer(&mut sync_host);
+        join(&mut sync_host, sa, 0);
+        join(&mut sync_host, sb, 1);
+        drain(&rsa);
+        drain(&rsb);
+
+        let (pa, rpa) = peer(&mut preplan_host);
+        let (pb, rpb) = peer(&mut preplan_host);
+        join(&mut preplan_host, pa, 0);
+        join(&mut preplan_host, pb, 1);
+        drain(&rpa);
+        drain(&rpb);
+
+        for turn in 0..6 {
+            match turn % 3 {
+                0 => while preplan_host.plan_ahead() > 0 {},
+                1 => {
+                    let left = preplan_host.plan_ahead();
+                    assert_eq!(left, ai_ids.len() - 1);
+                }
+                _ => {}
+            }
+            sync_host.message(sa, ready(&sync_host, true)).unwrap();
+            sync_host.message(sb, ready(&sync_host, true)).unwrap();
+            preplan_host
+                .message(pa, ready(&preplan_host, true))
+                .unwrap();
+            preplan_host
+                .message(pb, ready(&preplan_host, true))
+                .unwrap();
+            assert_eq!(
+                preplan_host.game.as_ref().unwrap().session.state_hash(),
+                sync_host.game.as_ref().unwrap().session.state_hash(),
+                "live Hard host state hash mismatch on turn {turn}"
+            );
+            assert_eq!(
+                preplan_host.game.as_ref().unwrap().session.last_orders(),
+                sync_host.game.as_ref().unwrap().session.last_orders(),
+                "live Hard host resolved orders mismatch on turn {turn}"
+            );
+            drain(&rsa);
+            drain(&rsb);
+            drain(&rpa);
+            drain(&rpb);
+        }
+    }
+
+    #[test]
     fn seat_state_open_guest_seats_and_game_release_clear_away_stand_in_and_join_history() {
         let mut host = two_seat_host();
         let (a, _ra) = peer(&mut host);
