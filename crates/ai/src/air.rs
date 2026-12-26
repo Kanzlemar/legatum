@@ -471,8 +471,13 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
     let mut spilled: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
     // Cities whose Air Defence an earlier strike of ours already meets this turn, keyed by the
     // lowest aircraft ID that meets it: strikes resolve in aircraft id order, so a pre-ordered
-    // strike only marks Air Defence drawn for planes with a strictly higher ID.
+    // strike only marks Air Defence drawn for planes with a strictly higher ID. When a pre-ordered
+    // strike is initially marked as the Air Defence drawer, remember its unopposed landing damage
+    // and spill in `pending_intercepted` so that if a lower-ID free plane later draws that defence
+    // in the main loop, the displaced pre-ordered strike's landed damage/spill is credited once.
     let mut drawn_by: BTreeMap<legatum_core::Hex, legatum_core::UnitId> = BTreeMap::new();
+    let mut pending_intercepted: BTreeMap<legatum_core::Hex, (legatum_core::UnitId, i32, bool)> =
+        BTreeMap::new();
     let mut pre_air_strikes: Vec<(legatum_core::UnitId, legatum_core::Hex)> = ground_orders
         .iter()
         .filter_map(|o| match *o {
@@ -484,18 +489,22 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
     for (plane, target) in pre_air_strikes {
         if let Some(f) = legatum_core::forecast::forecast_air_strike(view, plane, target) {
             let already_drawn = drawn_by.get(&target).is_some_and(|&drawer| drawer < plane);
+            let strike_damage = f
+                .bombard
+                .as_ref()
+                .map_or(f.expected_damage_to_defender, |b| b.population_lost);
+            let strike_spills = f.spill.is_some();
             if f.air_defence.is_some() && !already_drawn {
                 drawn_by
                     .entry(target)
                     .and_modify(|d| *d = (*d).min(plane))
                     .or_insert(plane);
-            } else if marginal_strikes {
-                if let Some(b) = &f.bombard {
-                    *committed.entry(target).or_default() += b.population_lost;
-                } else {
-                    *committed.entry(target).or_default() += f.expected_damage_to_defender;
+                if marginal_strikes {
+                    pending_intercepted.insert(target, (plane, strike_damage, strike_spills));
                 }
-                if f.spill.is_some() {
+            } else if marginal_strikes {
+                *committed.entry(target).or_default() += strike_damage;
+                if strike_spills {
                     *spilled.entry(target).or_default() += 1;
                 }
             }
@@ -798,6 +807,22 @@ pub(crate) fn air_orders_with_offense_floor_and_held(
                         .entry(target)
                         .and_modify(|d| *d = (*d).min(plane.id))
                         .or_insert(plane.id);
+                    // If a higher-ID pre-ordered strike was previously marked as the Air Defence
+                    // drawer on `target`, this lower-ID free plane now absorbs the defence instead
+                    // (ascending aircraft-ID resolution in core), so credit that displaced
+                    // pre-ordered strike's unopposed landing damage/spill at most once.
+                    if pending_intercepted
+                        .get(&target)
+                        .is_some_and(|&(prev_plane, _, _)| prev_plane > plane.id)
+                        && let Some((_, prev_dmg, prev_spills)) =
+                            pending_intercepted.remove(&target)
+                        && marginal_strikes
+                    {
+                        *committed.entry(target).or_default() += prev_dmg;
+                        if prev_spills {
+                            *spilled.entry(target).or_default() += 1;
+                        }
+                    }
                     continue;
                 }
                 *committed.entry(target).or_default() += damage;
