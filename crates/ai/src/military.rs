@@ -77,6 +77,15 @@ impl Planner<'_> {
         // Gene `operations`: a committed operation orders its roster before any other pass.
         self.pass("execute_operation");
         self.execute_operation();
+        // Exclude explicitly protected allocation units from unrelated non-operation passes
+        // so they cannot be silently reassigned after `execute_operation`.
+        let army: Vec<&UnitView> = if self.allocation.protected_units.is_empty() {
+            army
+        } else {
+            army.into_iter()
+                .filter(|u| !self.allocation.protected_units.contains(&u.id))
+                .collect()
+        };
         // The capitals victory: a rival in reach of our capital keeps its garrison home.
         self.pass("secure_capital");
         self.secure_capital(&army);
@@ -728,9 +737,9 @@ impl Planner<'_> {
                         .find(|c| Some(c.pos) == best.as_ref().map(|(k, _)| k.3))
                         .map(|c| c.id)
                 });
-            let mut scores: Vec<i32> = capture_rows
+            let mut scores: Vec<i64> = capture_rows
                 .iter()
-                .filter_map(|(_, score, _)| *score)
+                .filter_map(|(_, score, _)| score.map(i64::from))
                 .collect();
             scores.sort_unstable_by(|a, b| b.cmp(a));
             for (id, score, gate) in capture_rows {
@@ -745,7 +754,7 @@ impl Planner<'_> {
                         "considered_rejected"
                     },
                 );
-                row.score = score;
+                row.score = score.map(i64::from);
                 row.winner_score = scores.first().copied();
                 row.runner_up_score = scores.get(1).copied();
                 row.gate = gate.map(str::to_owned);
@@ -1751,7 +1760,7 @@ impl Planner<'_> {
     /// least exposed first; failing that, a step away from `city` (rough terrain can make
     /// leaving the whole ring impossible in one turn: step toward its edge instead of dying
     /// in place).
-    fn out_of_city_range(&self, u: &UnitView, city: Option<&CityView>) -> Option<Hex> {
+    pub(crate) fn out_of_city_range(&self, u: &UnitView, city: Option<&CityView>) -> Option<Hex> {
         u.pos
             .within_iter(u.max_moves)
             .filter(|h| {
@@ -1901,6 +1910,8 @@ impl Planner<'_> {
         self.mil_dest.insert(u.pos);
         let reserve = self.gold_reserve();
         if let Some(cost) = u.upgrade_cost
+            && !self.unit_protected_by_allocation(u.id)
+            && self.gold_floor_allows(cost)
             && (self.mongol_keshig_upgrade(u) && self.gold_left >= cost
                 || self.gold_left - cost >= reserve)
             && (self.mongol_keshig_upgrade(u) || self.affordable_beyond_runway(cost))
@@ -2200,6 +2211,9 @@ impl Planner<'_> {
             let Order::SkipUnit { unit } = self.orders[i] else {
                 continue;
             };
+            if self.allocation.protected_units.contains(&unit) {
+                continue;
+            }
             let Some(u) = self.ctx.own_units.iter().copied().find(|u| u.id == unit) else {
                 continue;
             };
@@ -2726,17 +2740,13 @@ impl Planner<'_> {
         }
     }
 
-    /// Gene `held_shot_stepin`: closing in on a city under siege never steps a unit into the
-    /// fallen city itself when it cannot survive there. At 0 HP the unit meets the charge and
-    /// the city's attackers' fire; under the held-shot rule of PR #4 (rules 47, not yet landed)
-    /// the volley kills the unit before the charge lands. Either way the
+    /// Closing in on a city under siege never steps a unit into a fallen city itself when it
+    /// cannot survive there. At 0 HP the unit meets the charge and the city's attackers' fire;
+    /// under held shots the volley kills the unit before the charge lands. Either way the
     /// city falls (trace: the Swiss Horseman stepped into Geneva on T67 with `can_defend_at`
     /// false, M51-geneva, 4 of 4 salts).
     pub(crate) fn may_close_into(&self, u: &UnitView, city: &CityView, to: Hex) -> bool {
-        self.decisions.held_shot_stepin == 0
-            || city.hp > 0
-            || to != city.pos
-            || self.can_defend_at(u, to)
+        city.hp > 0 || to != city.pos || self.can_defend_at(u, to)
     }
 
     /// Keep an eligible defender on each city, without undoing a tactical retreat.

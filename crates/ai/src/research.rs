@@ -100,6 +100,18 @@ struct Signals {
 
 impl Planner<'_> {
     pub fn plan_research(&mut self) {
+        if let Some(priority) = self.allocation.research_priority {
+            let r = &self.view().research;
+            if r.available.iter().any(|o| o.tech == priority) {
+                let mut order = self.research_order();
+                order.retain(|t| *t != priority);
+                order.insert(0, priority);
+                if order != r.queue || r.current != Some(priority) {
+                    self.orders.push(Order::SetResearchQueue { techs: order });
+                }
+                return;
+            }
+        }
         if self.threat_research() {
             return;
         }
@@ -210,9 +222,7 @@ impl Planner<'_> {
                 Row {
                     tech: o.tech,
                     military_first: signals.urgent
-                        && (military
-                            || air_urgent
-                            || self.decisions.reveal_tech_first == 1 && reveals_resource(o.tech)),
+                        && (military || air_urgent || reveals_resource(o.tech)),
                     cost: o.cost.total,
                     score,
                 }
@@ -1121,7 +1131,7 @@ mod tests {
         p.plan_research();
         let queue = queue_of(&p);
         // A threatened empire's first tier is the unit and defence technologies plus the one
-        // that reveals the era's resource (gene `reveal_tech_first`): units need the deposits.
+        // that reveals the era's resource: units need the deposits.
         let first_tier = |t: &TechId| is_military_tech(*t) || reveals_resource(*t);
         let military_first = queue.iter().take_while(|t| first_tier(t)).count();
         let quiet_first = quiet.iter().take_while(|t| first_tier(t)).count();

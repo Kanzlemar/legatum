@@ -448,6 +448,15 @@ impl Game {
         PlanSource(self.session.plan_source())
     }
 
+    /// Opt-in override for the `SearchConfig` used by non-training `Hard` AI seats (for real-WASM
+    /// challenger benchmarking). Parses `spec` with `SearchConfig::parse` and returns its canonical
+    /// label on success; invalid specs leave the game unchanged. Not persisted by `save_json` /
+    /// `from_save_json` (reloaded saves run shipped Hard and safely refuse mismatched
+    /// `adopt_planned`).
+    pub fn set_hard_search_spec_inner(&mut self, spec: &str) -> Result<String, String> {
+        self.session.set_hard_search_spec(spec)
+    }
+
     fn invalidate_view(&mut self) {
         self.state_change = self.state_change.wrapping_add(1);
         self.view_cache.get_mut().take();
@@ -841,7 +850,6 @@ impl Game {
             }
         }
         let events = self.session.step(&orders);
-        self.session.training_run = None;
         outcome_lines.extend(
             self.session
                 .outcomes
@@ -897,28 +905,7 @@ impl Game {
     /// studying the training seats' battles. Returns the progress, or `null` when this game
     /// has no training seat. Idempotent within a turn.
     pub fn training_begin_json(&mut self, cap_ms: f64) -> Result<String, String> {
-        if !self.session.has_training() || self.session.state.finished {
-            return Ok("null".into());
-        }
-        let turn = self.session.state.turn;
-        if self
-            .session
-            .training_run
-            .as_ref()
-            .is_none_or(|r| r.turn() != turn)
-        {
-            let hard = self.session.training_hard_orders();
-            let cfg = legatum_ai::training::TrainingConfig {
-                cap_ms: cap_ms.max(0.0) as u64,
-                ..Default::default()
-            };
-            self.session.training_run = Some(legatum_ai::training::TrainingRun::new(
-                &self.session.state,
-                hard,
-                &cfg,
-            ));
-        }
-        to_json(&self.session.training_run.as_ref().map(|r| r.progress()))
+        to_json(&self.session.begin_training_run(cap_ms.max(0.0) as u64))
     }
 
     /// Run up to `max_rollouts` rollouts. `elapsed_ms` since the turn began.
@@ -927,28 +914,22 @@ impl Game {
         max_rollouts: u32,
         elapsed_ms: f64,
     ) -> Result<String, String> {
-        let Some(run) = self.session.training_run.as_mut() else {
-            return Ok("null".into());
-        };
-        run.step(max_rollouts as usize, elapsed_ms.max(0.0) as u64);
-        to_json(&run.progress())
+        to_json(
+            &self
+                .session
+                .step_training_run(max_rollouts as usize, elapsed_ms.max(0.0) as u64),
+        )
     }
 
     /// Stop, play the best orders found and return the result (log lines
     /// as JSON strings in `lines`).
     pub fn training_finish_json(&mut self, elapsed_ms: f64) -> Result<String, String> {
-        let Some(run) = self.session.training_run.take() else {
+        let Some(result) = self
+            .session
+            .finish_training_run(elapsed_ms.max(0.0) as u64)?
+        else {
             return Ok("null".into());
         };
-        let result = run.finish(elapsed_ms.max(0.0) as u64);
-        self.apply_training(result)
-    }
-
-    fn apply_training(
-        &mut self,
-        result: legatum_ai::training::TrainingResult,
-    ) -> Result<String, String> {
-        self.session.apply_training(&result)?;
         let lines: Vec<String> = result
             .records
             .iter()
@@ -1695,6 +1676,14 @@ impl Game {
     /// the rest, so calling this any number of times, or never, plays the same game.
     pub fn plan_ahead(&mut self) -> Result<u32, BindErr> {
         js(guard(|| Ok(self.session.plan_ahead() as u32)))
+    }
+
+    /// Override the `SearchConfig` used by every non-training `Hard` AI seat (opt-in challenger
+    /// benchmarking; returns canonical `SearchConfig::label()`). Invalid specs leave the game
+    /// untouched. Not persisted by `save` / `from_save` (reloaded saves run shipped Hard and
+    /// safely refuse mismatched `adopt_planned_turn`).
+    pub fn set_hard_search_spec(&mut self, spec: &str) -> Result<String, BindErr> {
+        js(guard(|| self.set_hard_search_spec_inner(spec)))
     }
 
     /// The id training log lines are filed under: the archive's game id.
@@ -3390,6 +3379,38 @@ mod bicycle_two_tests {
                 .is_none_or(|o| !team0.contains(&o))),
             "team 0 private event leaked into enemy seat {enemy_seat}'s fogged events: {enemy_events:?}"
         );
+    }
+
+    #[test]
+    fn game_set_hard_search_spec_validates_and_replays_deterministically() {
+        let mut setup = legatum_core::GameSetup::all_ai(7_100_044);
+        setup.players.truncate(4);
+        setup.width = 40;
+        setup.height = 26;
+        for p in &mut setup.players {
+            p.difficulty = legatum_core::AiDifficulty::Hard;
+        }
+        let setup_json = json::setup_to_value(&setup).to_string();
+
+        let mut g1 = Game::from_setup_json(&setup_json).unwrap();
+        let mut g2 = Game::from_setup_json(&setup_json).unwrap();
+
+        assert!(g1.set_hard_search_spec_inner("").is_err());
+        assert!(g1.set_hard_search_spec_inner("bogus=1").is_err());
+        assert!(g1.set_hard_search_spec_inner("omniscient").is_err());
+
+        let spec = "k=0,jt,jtd=2,vf,wp";
+        let label1 = g1.set_hard_search_spec_inner(spec).unwrap();
+        let label2 = g2.set_hard_search_spec_inner(spec).unwrap();
+        assert_eq!(label1, label2);
+        assert!(label1.contains("jtd2"));
+
+        for turn in 0..3 {
+            while g1.session.plan_ahead() > 0 {}
+            let r1 = g1.end_turn_json("{}").unwrap();
+            let r2 = g2.end_turn_json("{}").unwrap();
+            assert_eq!(r1, r2, "turn {turn}");
+        }
     }
 }
 

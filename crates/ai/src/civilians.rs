@@ -472,7 +472,7 @@ impl Planner<'_> {
             .own_units
             .iter()
             .copied()
-            .filter(|u| u.kind == UnitKind::Settler)
+            .filter(|u| u.kind == UnitKind::Settler && !self.unit_protected_by_allocation(u.id))
             .collect();
         for s in settlers {
             self.plan_settler(s);
@@ -550,6 +550,7 @@ impl Planner<'_> {
                     wounded(u)
                         && legatum_core::data::unit_class(u.kind) == Some(UnitClass::Melee)
                         && !self.has_acted(u.id)
+                        && !self.unit_protected_by_allocation(u.id)
                         && self.exposure_at(u.pos) == 0
                         && !self.defending(u.pos)
                         && !in_siege(u)
@@ -570,6 +571,7 @@ impl Planner<'_> {
                     wounded(u)
                         && legatum_core::data::unit_class(u.kind) == Some(UnitClass::Melee)
                         && !self.has_acted(u.id)
+                        && !self.unit_protected_by_allocation(u.id)
                         && self.exposure_at(u.pos) > 0
                         && self.roman_unit_can_leave(u)
                         && !in_siege(u)
@@ -608,6 +610,7 @@ impl Planner<'_> {
                         && u.level >= 1
                         && legatum_core::data::unit_class(u.kind) == Some(UnitClass::Melee)
                         && !self.has_acted(u.id)
+                        && !self.unit_protected_by_allocation(u.id)
                         && self.roman_unit_can_leave(u)
                         && siege.as_ref().is_none_or(|(city, ids)| {
                             !ids.contains(&u.id) || {
@@ -702,12 +705,9 @@ impl Planner<'_> {
             || self.grind_forecast(city, force).is_some()
     }
 
-    /// Gene `roman_soldier_route`: a Roman military founder routes and is priced as a soldier.
+    /// A Roman military founder routes and is priced as a soldier on Hard.
     pub(crate) fn roman_soldier_founder(&self, s: &UnitView) -> bool {
-        s.military
-            && self.faction == Faction::Rome
-            && self.hard_defense()
-            && self.decisions.roman_soldier_route > 0
+        s.military && self.faction == Faction::Rome && self.hard_defense()
     }
 
     /// A veteran is worth a new city only after the threatened city's last field defender
@@ -1618,8 +1618,8 @@ impl Planner<'_> {
         // Shared, fog-safe suitability; Hard also values initial productivity. The AI additionally
         // requires a route around remembered hazards, which only the planner tracks.
         let at_war = self.at_war();
-        // Gene `roman_soldier_route`: a Roman veteran is a soldier, not a civilian to be
-        // captured on the road, so the Settler's danger detours do not apply to it.
+        // A Roman veteran is a soldier, not a civilian to be captured on the road, so the
+        // Settler's danger detours do not apply to it.
         let spearman = self.roman_soldier_founder(s);
         let field = if spearman {
             ctx.distance_field(s.pos, true)
@@ -1881,7 +1881,7 @@ impl Planner<'_> {
                     site_option(),
                     "considered_rejected",
                 );
-                row.score = Some(value);
+                row.score = Some(i64::from(value));
                 self.note_option(row);
             }
         }
@@ -1950,7 +1950,7 @@ impl Planner<'_> {
         if let Some(trace) = &self.decision_trace {
             let mut trace = trace.borrow_mut();
             let prefix = format!("unit={:?} site=", s.id);
-            let mut scores: Vec<i32> = trace
+            let mut scores: Vec<i64> = trace
                 .iter()
                 .filter(|r| r.domain == "settler_site" && r.option.starts_with(&prefix))
                 .filter_map(|r| r.score)
@@ -2115,7 +2115,7 @@ impl Planner<'_> {
             .own_units
             .iter()
             .copied()
-            .filter(|u| u.kind == UnitKind::Scout)
+            .filter(|u| u.kind == UnitKind::Scout && !self.unit_protected_by_allocation(u.id))
             .collect();
         if scouts.is_empty() {
             return;
@@ -2145,7 +2145,7 @@ impl Planner<'_> {
         }
         // An empire that knows nowhere to settle needs its Scouts' eyes on the land, not on
         // a neighbour: sentry duty from the first turns kept a one-city empire from ever
-        // seeing a site (gene `sentry_needs_sites`).
+        // seeing a site.
         let need_sites = self.scouts_needed_for_sites();
         if !need_sites {
             self.post_sentry(&scouts);
@@ -2175,11 +2175,10 @@ impl Planner<'_> {
         }
     }
 
-    /// Gene `sentry_needs_sites`: a small Hard empire with no known good city site and an
-    /// unexplored frontier sends its Scouts exploring before any sentry or watch post.
+    /// A small Hard empire with no known good city site and an unexplored frontier sends its
+    /// Scouts exploring before any sentry or watch post.
     fn scouts_needed_for_sites(&self) -> bool {
         self.hard_defense()
-            && self.decisions.sentry_needs_sites > 0
             && self.ctx.own_cities.len() < 4
             && !self.ctx.frontier.is_empty()
             && self.count_good_sites(1) == 0

@@ -2049,11 +2049,7 @@ impl Planner<'_> {
         let horizon = self.plan_horizon();
         let truce = legatum_core::diplomacy::PEACE_TRUCE_TURNS as i32;
         let dead = self.dead_war(other);
-        let danger_from_party = if self.decisions.peace_pair_scope > 0 {
-            self.endangered_by(other)
-        } else {
-            self.endangered()
-        };
+        let danger_from_party = self.endangered_by(other);
         let reversal = !danger_from_party && self.severe_war_reversal(other);
         let mut terms = vec![
             ("base", 10),
@@ -2119,13 +2115,11 @@ impl Planner<'_> {
         ];
         // A separate Peace removes one army from a coalition without ending the remaining war.
         // Keep the value small: the surviving ally still threatens us.
-        if self.decisions.peace_pair_scope > 0
-            && v.diplomacy.relations.iter().any(|r| {
-                r.state == RelationState::Alliance
-                    && (r.a == other || r.b == other)
-                    && v.teams_at_war(v.team, if r.a == other { r.b } else { r.a })
-            })
-        {
+        if v.diplomacy.relations.iter().any(|r| {
+            r.state == RelationState::Alliance
+                && (r.a == other || r.b == other)
+                && v.teams_at_war(v.team, if r.a == other { r.b } else { r.a })
+        }) {
             terms.push(("separate alliance peace", 15));
         }
         // Gene `dead_war_peace`: a war nobody fights is worth ending, the more so while a
@@ -2619,11 +2613,7 @@ impl Planner<'_> {
 
     /// `wants_peace` with the gate that decided it (diagnostics: `peace_diagnosis`).
     pub(crate) fn wants_peace_why(&self, against: TeamId) -> (bool, &'static str) {
-        let danger_from_party = if self.decisions.peace_pair_scope > 0 {
-            self.endangered_by(against)
-        } else {
-            self.endangered()
-        };
+        let danger_from_party = self.endangered_by(against);
         let reversal = self.severe_war_reversal(against);
         let acute_danger = danger_from_party || reversal;
         if self.rome_walled_peace(against) || self.rome_walled_no_siege_peace(against) {
@@ -2928,52 +2918,67 @@ impl Planner<'_> {
     }
 
     /// Units in newly closed borders take a legal step toward an exit before other planning.
+    /// Reads `attack_view()` so units inside a rival's borders on a `DeclareWar` turn stay
+    /// available for the assault instead of stepping back out.
     pub fn plan_egress(&mut self) {
-        let v = self.view();
-        let trapped: Vec<_> = self
-            .ctx
-            .own_units
-            .iter()
-            .copied()
-            .filter(|u| !v.passage_allowed(u.owner, u.kind, v.tile(u.pos).and_then(|t| t.owner)))
-            .collect();
-        if trapped.is_empty() {
-            return;
-        }
-        let mut map =
-            legatum_core::state::Map::new(v.width, v.height, legatum_core::Terrain::Mountains);
-        for (i, t) in v.tiles.iter().enumerate() {
-            if let Some(terrain) = t.terrain {
-                map.tiles[i].terrain = terrain;
-            }
-        }
-        for u in trapped {
-            let open = |h| {
-                v.tile(h)
-                    .is_some_and(|t| v.passage_allowed(v.me, u.kind, t.owner))
-            };
-            let exits = v.exit_distances(&map, open);
-            let destination = u
-                .pos
-                .neighbors()
-                .into_iter()
-                .filter(|h| map.move_cost(*h).is_some())
-                .filter(|h| legatum_core::path::border_step(&map, u.pos, *h, open, Some(&exits)))
-                .filter(|h| {
-                    !v.units.iter().any(|other| {
-                        other.pos == *h
-                            && other.id != u.id
-                            && (!v.same_team(u.owner, other.owner) || other.military == u.military)
-                    })
+        let egress_orders: Vec<(legatum_core::UnitId, Order)> = {
+            let v = self.attack_view();
+            let trapped: Vec<_> = self
+                .ctx
+                .own_units
+                .iter()
+                .copied()
+                .filter(|u| {
+                    !v.passage_allowed(u.owner, u.kind, v.tile(u.pos).and_then(|t| t.owner))
                 })
-                .min_by_key(|h| (exits[map.index(*h).expect("on map")], *h));
-            self.unit_order(
-                u.id,
-                destination.map_or(Order::SkipUnit { unit: u.id }, |to| Order::MoveUnit {
-                    unit: u.id,
-                    to,
-                }),
-            );
+                .collect();
+            if trapped.is_empty() {
+                return;
+            }
+            let mut map =
+                legatum_core::state::Map::new(v.width, v.height, legatum_core::Terrain::Mountains);
+            for (i, t) in v.tiles.iter().enumerate() {
+                if let Some(terrain) = t.terrain {
+                    map.tiles[i].terrain = terrain;
+                }
+            }
+            trapped
+                .into_iter()
+                .map(|u| {
+                    let open = |h| {
+                        v.tile(h)
+                            .is_some_and(|t| v.passage_allowed(v.me, u.kind, t.owner))
+                    };
+                    let exits = v.exit_distances(&map, open);
+                    let destination = u
+                        .pos
+                        .neighbors()
+                        .into_iter()
+                        .filter(|h| map.move_cost(*h).is_some())
+                        .filter(|h| {
+                            legatum_core::path::border_step(&map, u.pos, *h, open, Some(&exits))
+                        })
+                        .filter(|h| {
+                            !v.units.iter().any(|other| {
+                                other.pos == *h
+                                    && other.id != u.id
+                                    && (!v.same_team(u.owner, other.owner)
+                                        || other.military == u.military)
+                            })
+                        })
+                        .min_by_key(|h| (exits[map.index(*h).expect("on map")], *h));
+                    (
+                        u.id,
+                        destination.map_or(Order::SkipUnit { unit: u.id }, |to| Order::MoveUnit {
+                            unit: u.id,
+                            to,
+                        }),
+                    )
+                })
+                .collect()
+        };
+        for (id, order) in egress_orders {
+            self.unit_order(id, order);
         }
     }
 }
@@ -3061,6 +3066,7 @@ mod tests {
                 deadline: None,
                 expected_value: 100,
                 target_was_unwalled: true,
+                target_owner: None,
             });
             p.campaigns.plan.active = Some(Plan {
                 kind: PlanKind::Peace { with: rival },
@@ -3605,21 +3611,21 @@ mod tests {
 
     #[test]
     fn separate_peace_prices_only_the_named_enemy_alliance_member() {
-        let mut v = coalition_view(500, &[(0, 2), (0, 3)]);
+        let unallied = coalition_view(500, &[(0, 2), (0, 3)]);
+        let unallied_terms = planner_for(&unallied).peace_terms(TeamId(2), 10, 0, false);
+        assert!(
+            !unallied_terms
+                .iter()
+                .any(|(name, _)| *name == "separate alliance peace")
+        );
+
+        let mut v = unallied;
         let mut alliance = war(2, 3);
         alliance.state = RelationState::Alliance;
         alliance.war_id = None;
         v.diplomacy.relations.push(alliance);
-        let mut planner = planner_for(&v);
-        let terms = planner.peace_terms(TeamId(2), 10, 0, false);
+        let terms = planner_for(&v).peace_terms(TeamId(2), 10, 0, false);
         assert!(terms.contains(&("separate alliance peace", 15)));
-        planner.decisions.peace_pair_scope = 0;
-        let legacy_terms = planner.peace_terms(TeamId(2), 10, 0, false);
-        assert!(
-            !legacy_terms
-                .iter()
-                .any(|(name, _)| *name == "separate alliance peace")
-        );
     }
 
     /// An ally's help in our war counts for what it can reach: all of it within 8 hexes of the
@@ -3730,6 +3736,7 @@ mod tests {
                     deadline: None,
                     expected_value: 100,
                     target_was_unwalled: true,
+                    target_owner: None,
                 });
             }
             p.inherited_front_cost(TeamId(2))

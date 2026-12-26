@@ -45,13 +45,15 @@ function disbandFreesSpawn(city: CityView, view: PlayerView, item: ProductionIte
   });
 }
 
-/** How a purchase is priced: "The price is 200% of 54 Production: listed cost 60, −6 (Military Science: land units −10%)." */
-function priceSentence(rate: string, production: Breakdown, pendingSettlers: number): string {
+/** How a purchase is priced: "The price is 200% of 54 Production: listed cost 60, −6 (Military Science: land units −10%). Banking takes 10% off." */
+function priceSentence(percent: number, discount: number, production: Breakdown, pendingSettlers: number): string {
   const parts: [string, number][] = pendingSettlers ? [...production.parts, ['Settlers already queued to buy', pendingSettlers]] : production.parts;
-  const price = `The price is ${rate} of ${thousands(production.total + pendingSettlers)} Production`;
-  if (parts.length < 2) return `${price}.`;
+  // Banking is the only source of the discount (core `buy_discount_percent`).
+  const off = discount ? ` Banking takes ${discount}% off.` : '';
+  const price = `The price is ${percent}% of ${thousands(production.total + pendingSettlers)} Production`;
+  if (parts.length < 2) return `${price}.${off}`;
   // The first part is the listed cost; the rest add to it or take from it. "Repair (50%)" reads "Repair, 50%" inside the brackets.
-  return `${price}: ${parts.map(([why, n], i) => (i === 0 ? `${why.charAt(0).toLowerCase()}${why.slice(1)} ${thousands(n)}` : `${signedAmount(n)}${thousands(Math.abs(n))} (${why.replace(/ \((.+)\)$/, ', $1')})`)).join(', ')}.`;
+  return `${price}: ${parts.map(([why, n], i) => (i === 0 ? `${why.charAt(0).toLowerCase()}${why.slice(1)} ${thousands(n)}` : `${signedAmount(n)}${thousands(Math.abs(n))} (${why.replace(/ \((.+)\)$/, ', $1').replace(/^Your /, 'your ')})`)).join(', ')}.${off}`;
 }
 
 const earlierSettlers = (orders: Order[], errors: OrderError[], before: number) => orders.slice(0, before)
@@ -140,7 +142,10 @@ export function purchasePreviews(client: GameClient | null, city: CityView, view
   const purchase = orders.find((o) => isPurchase(o, city.id));
   const buying = purchase?.type === 'BuyItem' ? purchase : undefined;
   const local = client?.kind === 'remote' ? null : client;
-  const pendingErrors = local?.validate(view.me, orders) ?? errors;
+  let pendingErrors = errors;
+  if (local && city.detail) {
+    try { pendingErrors = local.validate(view.me, orders); } catch { pendingErrors = errors; }
+  }
   const disbanded = client?.kind === 'remote' ? validDisbands(view, orders, pendingErrors) : new Set<number>();
   const price = (option: ProductionOption, before: number) => quotedBuyCost(option, orders, pendingErrors, before);
   const spend = pendingSpend(view, orders, pendingErrors);
@@ -178,8 +183,7 @@ export function purchasePreviews(client: GameClient | null, city: CityView, view
         ?? (cost === null ? (o.item.kind === 'Building' && o.item.building === 'WallsOfConstantinople' ? "The Walls of Constantinople can't be bought." : "World wonders can't be bought.") : cost > gold ? `Costs ${thousands(cost)} Gold. You have ${thousands(gold)}.` : null);
     const quote = o.buy_quote;
     const extra = quote ? quote.additional_settler_production * earlierSettlers(orders, pendingErrors, before) : 0;
-    const rate = quote?.discount_percent ? `${quote.gold_percent}% × ${100 - quote.discount_percent}%` : `${quote?.gold_percent}%`;
-    const breakdown = quote ? priceSentence(rate, quote.production, extra) : '';
+    const breakdown = quote ? priceSentence(quote.gold_percent, quote.discount_percent ?? 0, quote.production, extra) : '';
     // `gold`: the treasury this purchase is paid from (after earlier queued purchases and upgrades).
     return [itemKey(o.item), { cost, reason, selected, breakdown, gold }] as const;
   }));

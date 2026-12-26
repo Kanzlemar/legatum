@@ -10,7 +10,7 @@ import { incomingCalls, incomingOffers, queueDiplomacy } from '../../../diplomac
 import { hiddenEmpire } from '../../../offerStatus';
 import { useGame } from '../../../store';
 import type { PlayerView } from '../../../types';
-import { usePeaceOffer } from '../../../usePeaceOffer';
+import { markPeaceOfferSeen, usePeaceOffer } from '../../../usePeaceOffer';
 import { warAction, warAttackOutcome, warPromptTerms } from '../../../warPlate';
 import { DealPage } from './DealPage';
 import { EmpirePage } from './EmpirePage';
@@ -33,19 +33,23 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
   const takeover = useGame((s) => s.diplomacyTakeover);
   const prompt = useGame((s) => (s.warPrompt && s.views?.[s.warPrompt.seat] === s.warPrompt.view && !s.warPrompt.view.finished ? s.warPrompt : null));
   const orders = useGame((s) => s.orders[s.seat]) ?? [];
+  const errors = useGame((s) => s.errors[s.seat]) ?? [];
   const client = useGame((s) => s.client);
   // An attack at Peace still shows its forecast on the plate (pillar 5): worked out once per prompt.
   const outcome = useMemo(() => (prompt && client ? warAttackOutcome(client, prompt, orders) : null), [prompt, client]); // eslint-disable-line react-hooks/exhaustive-deps
   const [tab, setTab] = useState<RaceTab>('race');
   const [answering, setAnswering] = useState<number | null>(null);
-  const met = team !== null && team !== view.team && view.standings.some((s) => s.team === team) && !hiddenEmpire(view, team, orders);
+  const met = team !== null && team !== view.team && view.standings.some((s) => s.team === team) && !hiddenEmpire(view, team, orders, errors);
   const empire = diplomacy && met;
   const race = vp || (diplomacy && !met);
   const waiting = incomingOffers(view).length + incomingCalls(view).length > 0;
   // Diplomacy opened with no empire named: the offers awaiting an answer head Quick deals.
   useEffect(() => { if (diplomacy && !met && waiting) setTab('deals'); }, [diplomacy, met, waiting]);
   useEffect(() => { if (!vp && !diplomacy) { setTab('race'); setAnswering(null); } }, [vp, diplomacy]);
-  const deal = takeover?.mode === 'deal' && !view.finished ? takeover : null;
+  // A valid incoming Peace offer opened through the phone OfferSheet counts as seen so closing the sheet
+  // and Diplomacy does not immediately auto-open PeaceTalksPlate, while deliberate reopening still works.
+  useEffect(() => { if (answering !== null) markPeaceOfferSeen(answering); }, [answering, view]);
+  const deal = takeover?.mode === 'deal' && !view.finished && !hiddenEmpire(view, takeover.team, orders, errors) ? takeover : null;
   const warTeam = takeover?.mode === 'war' && !view.finished ? takeover.team : null;
   if (!race && !empire && !deal && !prompt && warTeam === null) return null;
   const { set, editOrders } = useGame.getState();

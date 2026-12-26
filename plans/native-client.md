@@ -177,7 +177,7 @@ As built:
   the decisions with pictures, cities in danger, hurt units beside enemies, an Age card to pay, every order with its ×
   (a cancelled one keeps its row, with Put back, until the list closes), and Undo for 6 seconds after an order the map draws
   no mark for. Not yet: last turn's report as a tab beside it (a row opens it),
-  campaign and seat rows, refused builds and promotions as decisions, and Undo for moves and shots (their × is in the list).
+  campaign and seat rows, refused builds as decisions, and Undo for moves and shots (their × is in the list).
 - Your team and Age cards paid later (#2556; `crates/native/src/team.rs`, `NativeTeam.swift`; the rules in
   `crates/client/src/age_cards.rs` and `diplomacy::{gift_teammates, gift_forecast}`, parity in
   `app/src/client.wasm.test.ts`, headless in `crates/native/tests/client_team.rs` and `online.rs`): the Rivals page
@@ -247,7 +247,7 @@ for three turns), worded for taps and pointing at native controls: a gilt ring o
 the research button, the turn number, on the advised build and then its Build button, and on the
 advised technology's card on the Research page and then its Research button. The Hard AI plan it follows runs on a
 background thread. Since #2360 it teaches the tray's orders by their labels (Fortify or Sleep, Skip turn, Heal,
-Upgrade, Explore, Ranged Attack). Not ported yet: strategy tips, discovery lessons, the new-era card and the economy
+Upgrade, Explore, Ranged Attack). Not ported yet: strategy tips, discovery lessons other than promotion, the new-era card and the economy
 orders (`docs/design/advisor-discovery.md`, Native screens). The tip is spec §6's one line with
 your seal and ×. The native Guide names only controls the SwiftUI screens have: `GuideContent.tsx` takes `native`,
 and `guideExport.test.tsx` fails on any word for a control native lacks. Each lane that lands a feature natively
@@ -428,7 +428,10 @@ orders and More. Found city (when the founder can found here) or Ranged Attack (
 Upgrade and Siege with their Gold, Heal with its turns, Pillage with what it pays, Explore, Auto-fire in a city, Add a
 stop on a route, Fortify or Sleep, Skip turn, and Cancel order. Disband (asked first; with another order queued, the question names the order it replaces; once ordered it stays pressed
 in the tray) and orders that cannot be given now, with the reason, are on the unit page that More opens (below). A waiting promotion takes the tray's
-place (two perk cards, Choose bottom right; × "Decide later" puts it off for the turn, Promote brings it back). A
+place (two perk cards, Choose bottom right; × "Decide later" puts it off for the turn, Promote brings it back). It is
+also a decision (`Decision::Promotion`), before the units' orders as on the web: the turn button reads "Promote Spearman",
+and it or the row in This turn opens the choice, for a unit held in a captured city too, which a tap on the map skips. A
+unit that needs orders as well counts once. The advisor teaches it once. A
 unit that fights only at range fires on a tap at a target in range, or from its Ranged Attack orb (the strip's
 Ranged Attack confirms). Attacking an empire at Peace opens a Declare War page: the attack, its fight when War starts
 now, what else the declaration brings (`rivals::action_lines`) and what it replaces, then Keep the Peace or Declare
@@ -678,8 +681,9 @@ selected Settler (or a Roman veteran that can found) brings Settle by itself, un
 it, as `resolveLens`. Under Settle the map shows each scored site's wash in its band's green with a rim, the top three
 ringed in ink and named by badges ("Best spot", "#2", "#3"; gilt "Best Colonia site"), Rome's Colonia sites in gilt
 (`overlay.rs` `SettleMark`, the web's `drawLens` tint and labels passes, golden in `crates/render/tests/marks.rs`), and
-the key (the five bands) stays on a slip above the medallions; the unit tray and a campaign member's card carry a
-one-line key instead. Aiming an aircraft hides the sites until the aim is put away; the lens stays on.
+the key (the five bands) stays on a slip above the medallions; every foot surface that leaves the sites on screen
+(unit tray, campaign card, campaign offer, promotion chooser, forecast strip and look cards) carries a one-line key
+instead. Aiming an aircraft hides the sites until the aim is put away; the lens stays on.
 Choosing Settle keeps the sheet open; it grows to the top three as rows that move the map there, scored for the selected founder or, with none, for a stand-in Settler at
 the capital, in the web's words. The world map is the web's minimap (`minimapView.ts`) painted by the renderer on the
 CPU: terrain, fog, borders, units, cities and capitals, goal cities, your scouts, the map's view framed, and your
