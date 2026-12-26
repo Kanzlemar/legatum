@@ -186,7 +186,7 @@ fn bombers_likely(
 pub(crate) const REST_BELOW_HP: i32 = 50;
 
 /// Whether a unit at `pos` stands within two tiles of one of our cities.
-fn besieges(view: &PlayerView, pos: legatum_core::Hex) -> bool {
+pub(crate) fn besieges(view: &PlayerView, pos: legatum_core::Hex) -> bool {
     view.cities
         .iter()
         .any(|c| c.owner == view.me && c.pos.distance(pos) <= 2)
@@ -228,7 +228,7 @@ fn spill_population(
 
 /// One of our melee units can walk into the city at `pos` this turn (a bombarding strike would
 /// only shrink the city it takes).
-fn captor_near(view: &PlayerView, pos: legatum_core::Hex) -> bool {
+pub(crate) fn captor_near(view: &PlayerView, pos: legatum_core::Hex) -> bool {
     view.units.iter().any(|m| {
         m.owner == view.me
             && m.military
@@ -418,13 +418,42 @@ pub(crate) fn air_orders_with_offense_and_floor(
     policy: FrontPolicy,
     gold_floor: i32,
 ) -> Vec<Order> {
+    air_orders_with_offense_floor_and_held(
+        view,
+        fighters_strike,
+        marginal_strikes,
+        ground_orders,
+        defense,
+        rebase,
+        prize_guard,
+        forward_rebase,
+        policy,
+        gold_floor,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn air_orders_with_offense_floor_and_held(
+    view: &PlayerView,
+    fighters_strike: bool,
+    marginal_strikes: bool,
+    ground_orders: &[Order],
+    defense: i32,
+    rebase: bool,
+    prize_guard: bool,
+    forward_rebase: bool,
+    policy: FrontPolicy,
+    gold_floor: i32,
+    held_planes: Option<&BTreeSet<legatum_core::UnitId>>,
+) -> Vec<Order> {
     let front = (policy.rebase || policy.hold != 0 || policy.upgrade)
         .then(|| front::front(view, policy.by_era))
         .flatten();
     // Air promotions are free actions (they never use the aircraft's one order): take each one
     // as soon as it is ready, so this turn's strike or interception already has it.
     let mut orders = promotion_orders(view);
-    let pre_ordered_planes: BTreeSet<legatum_core::UnitId> = ground_orders
+    let mut excluded_planes: BTreeSet<legatum_core::UnitId> = ground_orders
         .iter()
         .filter_map(|o| match *o {
             Order::AirStrike { plane, .. }
@@ -434,7 +463,15 @@ pub(crate) fn air_orders_with_offense_and_floor(
             _ => None,
         })
         .collect();
+    if let Some(held) = held_planes {
+        excluded_planes.extend(held.iter().copied());
+    }
     let mut committed: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
+    // Rules 147: strikes planned to carry past a fallen city's garrison, one population each.
+    let mut spilled: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
+    // Cities whose Air Defence an earlier strike of ours already meets this turn: it meets one,
+    // and strikes resolve in aircraft id order, the order planned here.
+    let mut drawn: Vec<legatum_core::Hex> = Vec::new();
     if marginal_strikes {
         for order in ground_orders {
             match order {
@@ -449,18 +486,25 @@ pub(crate) fn air_orders_with_offense_and_floor(
                     if let Some(f) =
                         legatum_core::forecast::forecast_air_strike(view, *plane, *target)
                     {
-                        *committed.entry(*target).or_default() += f.expected_damage_to_defender;
+                        if f.air_defence.is_some() && !drawn.contains(target) {
+                            drawn.push(*target);
+                        } else {
+                            if let Some(b) = &f.bombard {
+                                *committed.entry(*target).or_default() += b.population_lost;
+                            } else {
+                                *committed.entry(*target).or_default() +=
+                                    f.expected_damage_to_defender;
+                            }
+                            if f.spill.is_some() {
+                                *spilled.entry(*target).or_default() += 1;
+                            }
+                        }
                     }
                 }
                 _ => {}
             }
         }
     }
-    // Rules 147: strikes planned to carry past a fallen city's garrison, one population each.
-    let mut spilled: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
-    // Cities whose Air Defence an earlier strike of ours already meets this turn: it meets one,
-    // and strikes resolve in aircraft id order, the order planned here.
-    let mut drawn: Vec<legatum_core::Hex> = Vec::new();
     let mut gold_left = view.economy.gold - planned_gold_spent(view, ground_orders);
     let net_gold = crate::funding::projected_net_gold(view, ground_orders, 0);
     // Supply left after the ground and city orders; each upgrade below takes its share.
@@ -509,7 +553,7 @@ pub(crate) fn air_orders_with_offense_and_floor(
     // Upgrades resolve in aircraft id order, so they take spare supply in that order.
     planes.sort_by_key(|a| a.id);
     for (i, plane) in planes.iter().copied().enumerate() {
-        if pre_ordered_planes.contains(&plane.id) {
+        if excluded_planes.contains(&plane.id) {
             continue;
         }
         let base_city = view.cities.iter().find(|c| c.id == plane.city);
@@ -772,6 +816,7 @@ pub(crate) fn air_orders_with_offense_and_floor(
             forward_rebase,
             front.as_ref().filter(|_| policy.rebase),
             &policy.avoid,
+            &excluded_planes,
         );
     }
     orders

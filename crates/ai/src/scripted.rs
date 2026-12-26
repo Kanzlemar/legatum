@@ -1486,7 +1486,7 @@ impl ScriptedBrain {
     }
 
     /// The air genes of issue 2205, Hard only.
-    fn front_policy(&self, view: &PlayerView) -> crate::air::FrontPolicy {
+    pub(crate) fn front_policy(&self, view: &PlayerView) -> crate::air::FrontPolicy {
         let hard = self.difficulty == AiDifficulty::Hard;
         // The Fighter guard (basing, holding, upgrading) runs on Normal too; Easy stays without.
         let guards = self.difficulty != AiDifficulty::Easy;
@@ -1615,7 +1615,12 @@ impl ScriptedBrain {
         );
         if self.difficulty != AiDifficulty::Easy {
             let attack_view = projected_attack_view(&affordable, &orders);
-            let air = crate::air::air_orders_with_offense_and_floor(
+            let held = self
+                .jta_held_planes
+                .as_ref()
+                .filter(|(t, _)| *t == view.turn)
+                .map(|(_, s)| s);
+            let air = crate::air::air_orders_with_offense_floor_and_held(
                 &attack_view,
                 true,
                 true,
@@ -1626,13 +1631,9 @@ impl ScriptedBrain {
                 (self.decisions.air_offense & 2) != 0 && self.difficulty == AiDifficulty::Hard,
                 self.front_policy(view),
                 turn_allocation.gold_floor,
+                held,
             );
             let before = trace.before(&orders);
-            let held = self
-                .jta_held_planes
-                .as_ref()
-                .filter(|(t, _)| *t == view.turn)
-                .map(|(_, s)| s);
             extend_air(&affordable, &mut orders, air, &turn_allocation, held);
             trace.stage("air", "", before, &orders);
         }
@@ -1901,7 +1902,12 @@ impl Brain for ScriptedBrain {
         }
         let turn_allocation = self.effective_turn_allocation(view);
         let attack_view = projected_attack_view(view, orders);
-        let air = crate::air::air_orders_with_offense_and_floor(
+        let held = self
+            .jta_held_planes
+            .as_ref()
+            .filter(|(t, _)| *t == view.turn)
+            .map(|(_, s)| s);
+        let air = crate::air::air_orders_with_offense_floor_and_held(
             &attack_view,
             true,
             true,
@@ -1912,12 +1918,8 @@ impl Brain for ScriptedBrain {
             (self.decisions.air_offense & 2) != 0 && self.difficulty == AiDifficulty::Hard,
             self.front_policy(view),
             turn_allocation.gold_floor,
+            held,
         );
-        let held = self
-            .jta_held_planes
-            .as_ref()
-            .filter(|(t, _)| *t == view.turn)
-            .map(|(_, s)| s);
         extend_air(view, orders, air, &turn_allocation, held);
         self.remember_strikes(view, orders);
     }

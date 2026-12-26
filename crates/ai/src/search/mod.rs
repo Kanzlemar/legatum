@@ -367,8 +367,8 @@ impl SearchConfig {
         if c.joint_tactics_depth > 0 && !c.joint_tactics {
             return Err("jtd requires jt".to_string());
         }
-        if c.joint_tactics_air && !c.joint_tactics {
-            return Err("jta requires jt".to_string());
+        if c.joint_tactics_air && (!c.joint_tactics || c.joint_tactics_depth == 0) {
+            return Err("jta requires jt and jtd>=1".to_string());
         }
         Ok(c)
     }
