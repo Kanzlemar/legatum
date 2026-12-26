@@ -867,6 +867,26 @@ impl Game {
         site_blocker_for_view(&view, q, r)
     }
 
+    /// Build the finished game's post-game report directly from the live `GameState` without
+    /// constructing or round-tripping a `PlayerView`.
+    #[cfg(feature = "browser")]
+    pub fn player_game_report_json(
+        &self,
+        player: u8,
+        neutral: bool,
+        compact: bool,
+    ) -> Result<String, String> {
+        let p = self.check_player(player)?;
+        let report = legatum_client::postgame::game_report_from_state(
+            &self.session.state,
+            p,
+            neutral,
+            compact,
+            |_| String::new(),
+        );
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    }
+
     pub fn player_site_blockers_json(&self, player: u8) -> Result<String, String> {
         let p = self.check_player(player)?;
         let view = self.forecast_view(p);
@@ -1969,6 +1989,19 @@ impl Game {
 #[cfg(feature = "browser")]
 #[wasm_bindgen]
 impl Game {
+    /// Live-game counterpart to `client_call` `game_report`: builds the post-game report directly
+    /// from the engine's finished `GameState` with zero `PlayerView` serialization or round-trip.
+    pub fn player_game_report(
+        &self,
+        player: u8,
+        neutral: bool,
+        compact: bool,
+    ) -> Result<String, BindErr> {
+        js(guard(|| {
+            self.player_game_report_json(player, neutral, compact)
+        }))
+    }
+
     /// Ask the shared client logic (`legatum-client`: reach, route previews, tap intents, units
     /// needing orders, pending decisions, founding, pickers) about a view: one request per call,
     /// as `{"m": "reach_all"}` and the like (`client.rs`).
@@ -3545,7 +3578,7 @@ mod bicycle_two_tests {
             live_label,
             legatum_ai::search::SearchConfig::live_hard().label()
         );
-        assert!(live_label.contains("jtd2"));
+        assert!(live_label.contains("jtd3"));
         g2.set_hard_search_spec_inner("live").unwrap();
 
         for turn in 0..4 {
@@ -3570,10 +3603,10 @@ mod bicycle_two_tests {
             .sum();
         assert!(
             jt_events > 0,
-            "Game::set_hard_search_spec live replay must exercise active jtd=2 joint_tactics theaters (got 0)"
+            "Game::set_hard_search_spec live replay must exercise active jtd=3 joint_tactics theaters (got 0)"
         );
         eprintln!(
-            "live_hard Game::set_hard_search_spec active jtd=2 joint_tactics events: {jt_events}"
+            "live_hard Game::set_hard_search_spec active jtd=3 joint_tactics events: {jt_events}"
         );
     }
 }

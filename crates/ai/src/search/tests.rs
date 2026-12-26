@@ -1364,14 +1364,15 @@ fn rollout_continuation_parse_label_and_non_recursive_invariants() {
     );
     assert_eq!(
         SearchConfig::live_hard(),
-        SearchConfig::parse("k=0,jt,jtd=2,vf,wp").unwrap()
+        SearchConfig::parse("k=0,jt,jtd=3,vf,wp").unwrap()
     );
+    assert_eq!(SearchConfig::live_hard().joint_tactics_depth, 3);
     assert_eq!(
         SearchConfig::parse("live").unwrap(),
         SearchConfig::live_hard()
     );
     assert_eq!(
-        SearchConfig::parse("fast,jtd=2").unwrap(),
+        SearchConfig::parse("fast,jtd=3").unwrap(),
         SearchConfig::live_hard()
     );
     assert_eq!(

@@ -276,7 +276,7 @@ impl SearchConfig {
     }
 
     /// Default Layer 2 tactical search depth (`jtd`) for `SearchConfig::live_hard()`.
-    pub const LIVE_HARD_JOINT_TACTICS_DEPTH: u8 = 2;
+    pub const LIVE_HARD_JOINT_TACTICS_DEPTH: u8 = 3;
 
     /// Fast Hard profile (`jtd=0`, bit-identical to `experimental_full()`) for headless
     /// simulations (`legatum-sim`), CI tape pins, and training sweeps under the Asymmetric
@@ -286,8 +286,8 @@ impl SearchConfig {
     }
 
     /// Live Hard default for human-facing games (browser WASM `Session`, online `Host`, native
-    /// desktop/iOS client): deeper fixed-rollout tactical search (`jtd=2`) on top of
-    /// `fast_hard()`.
+    /// desktop/iOS client): deeper fixed-rollout tactical search (`jtd=3`, LiveTactical v2) on
+    /// top of `fast_hard()`.
     pub fn live_hard() -> Self {
         Self {
             joint_tactics_depth: Self::LIVE_HARD_JOINT_TACTICS_DEPTH,
