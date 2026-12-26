@@ -1385,6 +1385,9 @@ fn rollout_continuation_parse_label_and_non_recursive_invariants() {
     assert!(SearchConfig::parse("fast=0").is_err());
     assert!(SearchConfig::parse("k=3,live").is_err());
     assert!(SearchConfig::parse("k=0,fast").is_err());
+    assert!(SearchConfig::parse("live,live").is_err());
+    assert!(SearchConfig::parse("fast,fast").is_err());
+    assert!(SearchConfig::parse("fast,live").is_err());
     assert!(
         !serde_json::to_string(&SearchConfig::experimental_full())
             .unwrap()

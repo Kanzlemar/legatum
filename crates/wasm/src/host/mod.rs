@@ -398,6 +398,9 @@ impl TurnTimer {
     }
 
     fn tick(&mut self, now: f64, active: bool) -> TimerTick {
+        if !now.is_finite() {
+            return TimerTick::Unchanged;
+        }
         match *self {
             Self::Unlimited => TimerTick::Unchanged,
             Self::Paused { seconds } => {
@@ -405,7 +408,12 @@ impl TurnTimer {
                     return TimerTick::Unchanged;
                 }
                 let deadline_ms = now + f64::from(seconds) * 1000.0;
-                let left = ((deadline_ms - now).max(0.0) / 1000.0).ceil() as u32;
+                if !deadline_ms.is_finite() {
+                    return TimerTick::Unchanged;
+                }
+                let left = ((deadline_ms - now).max(0.0) / 1000.0)
+                    .ceil()
+                    .min(f64::from(seconds)) as u32;
                 *self = Self::Countdown {
                     seconds,
                     deadline_ms,
@@ -426,7 +434,9 @@ impl TurnTimer {
                     *self = Self::Paused { seconds };
                     return TimerTick::Changed;
                 }
-                let next_left = ((deadline_ms - now).max(0.0) / 1000.0).ceil() as u32;
+                let next_left = ((deadline_ms - now).max(0.0) / 1000.0)
+                    .ceil()
+                    .min(f64::from(seconds)) as u32;
                 *self = Self::Countdown {
                     seconds,
                     deadline_ms,
@@ -1225,11 +1235,11 @@ impl Host {
                 s.name = cleaned.clone();
                 if !game.session.state.finished
                     && let Some(history) = &mut game.session.history
+                    && let Some(seat_meta) = history.metadata.seats.get_mut(s.player.0 as usize)
                 {
                     // Display names are metadata; changing them must not change replay hashes.
-                    let stored = &mut history.metadata.seats[s.player.0 as usize].name;
-                    if *stored != cleaned {
-                        *stored = cleaned;
+                    if seat_meta.name != cleaned {
+                        seat_meta.name = cleaned;
                         renamed = true;
                     }
                 }
@@ -4331,21 +4341,34 @@ mod tests {
     #[test]
     fn host_live_hard_incremental_preplanning_is_fog_safe_and_matches_sync() {
         // Path 5 determinism check: online `Host::plan_ahead()` with Hard AI seats defaulting to
-        // `SearchConfig::live_hard()` (`jtd=2`) must match synchronous resolution bit-for-bit.
-        let mut setup = GameSetup::standard(19, [Faction::India, Faction::Byzantium]);
-        setup.players.truncate(5);
-        setup.width = 44;
-        setup.height = 28;
-        for (i, p) in setup.players.iter_mut().enumerate() {
-            p.team = legatum_core::TeamId(i as u8);
-            if !p.is_human {
-                p.difficulty = legatum_core::AiDifficulty::Hard;
-            }
+        // `SearchConfig::live_hard()` (`jtd=2`) on a warmed-up mid-war position with active
+        // tactical theaters must match synchronous resolution bit-for-bit.
+        let mut setup = GameSetup::all_ai(7_100_003);
+        setup.players.truncate(4);
+        setup.width = 40;
+        setup.height = 26;
+        for p in &mut setup.players {
+            p.difficulty = legatum_core::AiDifficulty::Hard;
         }
-        let mut sync_host = Host::new(None, 5).unwrap();
-        sync_host.new_game(setup).unwrap();
-        let initial_save = sync_host.save_game().unwrap();
+        let mut warmup = Session::new_with_hard_search(
+            &setup,
+            |_| BrainKind::Scripted,
+            legatum_ai::search::SearchConfig::fast_hard(),
+        );
+        warmup.history = None;
+        for _ in 0..60 {
+            let orders = warmup.ai_orders();
+            warmup.step(&orders);
+        }
+        // Convert seat 0 to human so Host runs 1 live human seat + 3 active mid-war Hard AI seats.
+        warmup.state.setup.players[0].is_human = true;
+        warmup.state.players[0].is_human = true;
+        warmup.invalidate_state_hash();
+        let initial_save = warmup.save_json();
+
+        let mut sync_host = Host::new(Some(&initial_save), 5).unwrap();
         let mut preplan_host = Host::new(Some(&initial_save), 5).unwrap();
+        sync_host.open_guest_seats();
         preplan_host.open_guest_seats();
 
         let ai_ids: Vec<PlayerId> = sync_host
@@ -4359,7 +4382,7 @@ mod tests {
             .filter(|p| !p.is_human)
             .map(|p| p.id)
             .collect();
-        assert!(ai_ids.len() >= 3);
+        assert_eq!(ai_ids.len(), 3);
         for &id in &ai_ids {
             assert_eq!(
                 sync_host
@@ -4390,18 +4413,12 @@ mod tests {
         }
 
         let (sa, rsa) = peer(&mut sync_host);
-        let (sb, rsb) = peer(&mut sync_host);
         join(&mut sync_host, sa, 0);
-        join(&mut sync_host, sb, 1);
         drain(&rsa);
-        drain(&rsb);
 
         let (pa, rpa) = peer(&mut preplan_host);
-        let (pb, rpb) = peer(&mut preplan_host);
         join(&mut preplan_host, pa, 0);
-        join(&mut preplan_host, pb, 1);
         drain(&rpa);
-        drain(&rpb);
 
         for turn in 0..6 {
             match turn % 3 {
@@ -4413,12 +4430,8 @@ mod tests {
                 _ => {}
             }
             sync_host.message(sa, ready(&sync_host, true)).unwrap();
-            sync_host.message(sb, ready(&sync_host, true)).unwrap();
             preplan_host
                 .message(pa, ready(&preplan_host, true))
-                .unwrap();
-            preplan_host
-                .message(pb, ready(&preplan_host, true))
                 .unwrap();
             assert_eq!(
                 preplan_host.game.as_ref().unwrap().session.state_hash(),
@@ -4431,10 +4444,50 @@ mod tests {
                 "live Hard host resolved orders mismatch on turn {turn}"
             );
             drain(&rsa);
-            drain(&rsb);
             drain(&rpa);
-            drain(&rpb);
         }
+
+        // Non-vacuity lock: verify Live Hard (`jtd=2`, 4-turn horizon) actually ran
+        // `joint_tactics` across active mid-war theaters on both hosts.
+        let sync_jt: usize = ai_ids
+            .iter()
+            .map(|&id| {
+                sync_host
+                    .game
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .brain(id)
+                    .unwrap()
+                    .search_events()
+                    .iter()
+                    .filter(|e| e.trigger == "joint_tactics" && e.horizon == 4)
+                    .count()
+            })
+            .sum();
+        let preplan_jt: usize = ai_ids
+            .iter()
+            .map(|&id| {
+                preplan_host
+                    .game
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .brain(id)
+                    .unwrap()
+                    .search_events()
+                    .iter()
+                    .filter(|e| e.trigger == "joint_tactics" && e.horizon == 4)
+                    .count()
+            })
+            .sum();
+        assert!(
+            sync_jt > 0 && sync_jt == preplan_jt,
+            "Live Hard host test must exercise active jtd=2 joint_tactics theaters identically (sync={sync_jt}, preplan={preplan_jt})"
+        );
+        eprintln!(
+            "live_hard host active jtd=2 joint_tactics events: sync={sync_jt}, preplan={preplan_jt}"
+        );
     }
 
     #[test]

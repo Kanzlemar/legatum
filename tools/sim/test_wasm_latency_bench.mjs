@@ -596,6 +596,10 @@ test('buildGameSetup creates live-matching deterministic setups and honest basel
     profileKind: 'shipped_hard_baseline',
     profileLabel: 'Shipped Hard baseline',
   });
+  assert.deepEqual(profileMetadataForDifficulty('Hard', 'live'), {
+    profileKind: 'live_hard_baseline_explicit',
+    profileLabel: 'Live Hard baseline (live)',
+  });
   assert.deepEqual(profileMetadataForDifficulty('Hard', 'k=0,jt,jtd=2,vf,wp'), {
     profileKind: 'live_search_challenger',
     profileLabel: 'Hard search challenger (k=0,jt,jtd=2,vf,wp)',
@@ -1319,6 +1323,16 @@ test('buildJsonReport and formatSummaryTable emit honest baseline, SHA-256, aliv
   assert.match(table, /Game\.save\(\)/);
   assert.match(table, /G4 WASM Verdict \(6p\): PASS/);
   assert.match(table, /OVERALL G4 WASM VERDICT: PASS/);
+
+  // Unverified/external WASM builds must NOT claim SearchConfig::live_hard() in the summary.
+  const unverifiedReport = buildJsonReport({
+    config: roundTripped.config,
+    environment: { ...roundTripped.environment, buildVerified: false, buildStamp: null },
+    lobbies: roundTripped.lobbies,
+  });
+  const unverifiedTable = formatSummaryTable(unverifiedReport);
+  assert.match(unverifiedTable, /default WASM Hard \[unverified build\]/);
+  assert.doesNotMatch(unverifiedTable, /SearchConfig::live_hard/);
 
   // Non-Hard baseline summary must NOT mislabel Easy/Normal runs as shipped Hard SearchConfig::live_hard().
   const normalReport = buildJsonReport({
