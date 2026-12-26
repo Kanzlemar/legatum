@@ -746,3 +746,39 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
 }
+
+#[test]
+fn wounded_rome_veteran_can_clear_before_resting() {
+    use legatum_core::view::BarbarianCampView;
+    for (distance, visible, locked, reserved, expected) in [
+        (6, true, false, false, true),
+        (6, false, false, false, false),
+        (6, true, true, false, false),
+        (6, true, false, true, false),
+        (15, true, false, false, false),
+        (3, true, false, false, false),
+    ] {
+        let camp = Hex::new(HOME.q + distance, HOME.r);
+        let mut v = at_peace(veteran(rome(1), 1, Hex::new(camp.q - 1, camp.r), 45).build());
+        v.barbarian_camps
+            .push(BarbarianCampView { pos: camp, visible });
+        v.units
+            .iter_mut()
+            .find(|u| u.id == UnitId(1))
+            .unwrap()
+            .occupation_lock = locked.then_some(ENEMY);
+        let mut p = hard(&v, 1);
+        p.decisions.rome_camp_cities = 1;
+        if reserved {
+            p.settle_targets.push(Hex::new(camp.q + 1, camp.r));
+        }
+        p.plan_settlers();
+        assert_eq!(walks(&p, 1) == Some(camp), expected, "{:?}", p.orders);
+        if expected {
+            assert!(p.settle_targets.contains(&camp));
+            p.plan_military();
+            assert_eq!(walks(&p, 1), Some(camp));
+            assert!(!p.orders.contains(&Order::SkipUnit { unit: UnitId(1) }));
+        }
+    }
+}

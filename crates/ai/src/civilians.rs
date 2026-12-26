@@ -555,8 +555,13 @@ impl Planner<'_> {
                         && !in_siege(u)
                 })
                 .collect();
+            if !healing.is_empty() && self.rome_camp_cities_on() {
+                self.rome_camp_assignments(&healing, true);
+            }
             for u in healing {
-                self.unit_order(u.id, Order::SkipUnit { unit: u.id });
+                if !self.has_acted(u.id) {
+                    self.unit_order(u.id, Order::SkipUnit { unit: u.id });
+                }
             }
             // A wounded veteran is a city waiting on its health.
             // Under threat it steps out of reach rather than fighting on at low HP, unless it
