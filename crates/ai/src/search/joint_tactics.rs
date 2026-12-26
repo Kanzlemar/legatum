@@ -4342,7 +4342,7 @@ fn peace_teams_for_turn(
         .collect()
 }
 
-/// Build up to 4 deduplicated arena `AirStrike` policies for `own_planes` in `theater`:
+/// Build up to 5 deduplicated arena `AirStrike` policies for `own_planes` in `theater`:
 /// - Index 0 (`"air_scripted"`): exact `scripted_air` baseline for `own_planes`.
 /// - `"air_bombers"`: Bombers/non-guard aircraft strike (city on Attack while `hp > 0` or
 ///   garrisoned, else spillover-aware highest threat) while all Fighters remain on CAP guard.
@@ -8814,6 +8814,107 @@ mod tests {
             "free Fighter F2 must still receive the sole front hangar slot when F1 is pre-ordered: {out_pre:?}"
         );
 
+        // Part A2: Main `coverage::rebase` loop (non-guard Bombers with `FrontPolicy::default()`
+        // so `front_rebase` does NOT run) excludes held and pre-ordered planes so they never
+        // steal the sole free hangar slot.
+        let (mut state_a2, own_a2, enemy_a2) = real_jta_air_state();
+        let enemy_a2_pos = state_a2.cities[&enemy_a2].pos;
+        let s_rear_a2 = spawn_unit(&mut state_a2, p0, UnitKind::Settler, off(1, 6));
+        found_city(&mut state_a2, s_rear_a2, &mut Vec::new()).expect("found rear city");
+        let rear_a2 = state_a2
+            .cities
+            .values()
+            .find(|c| c.owner == p0 && c.id != own_a2)
+            .expect("rear city")
+            .id;
+        spawn_unit(&mut state_a2, p0, UnitKind::Scout, off(10, 6));
+        for _ in 0..(data::AIR_BASE_CAP - 1) {
+            legatum_core::rules::air::base_new(&mut state_a2, own_a2, UnitKind::Biplane);
+        }
+        // Two Bombers in `rear_a2` (distance 10 from `enemy_a2`, out of Bomber range 6; rebasing
+        // to `own_a2` puts them at distance 6 in strike range).
+        legatum_core::rules::air::base_new(&mut state_a2, rear_a2, UnitKind::Bomber);
+        legatum_core::rules::air::base_new(&mut state_a2, rear_a2, UnitKind::Bomber);
+        let rb1 = state_a2.aircraft[state_a2.aircraft.len() - 2].id;
+        let rb2 = state_a2.aircraft[state_a2.aircraft.len() - 1].id;
+        let view_a2 = legatum_core::player_view(&state_a2, p0);
+        // Non-vacuous control: nothing held -> lower-ID Bomber rb1 takes the sole slot in own_a2.
+        let out_a2_ctrl = crate::air::air_orders_with_offense_floor_and_held(
+            &view_a2,
+            true,
+            true,
+            &[],
+            0,
+            true,
+            false,
+            true,
+            crate::air::FrontPolicy::default(),
+            0,
+            None,
+        );
+        assert!(
+            out_a2_ctrl.contains(&Order::Rebase {
+                plane: rb1,
+                to: own_a2,
+            }) && !out_a2_ctrl
+                .iter()
+                .any(|o| matches!(o, Order::Rebase { plane, .. } if *plane == rb2)),
+            "non-vacuous control: unheld rb1 must take sole front slot in coverage::rebase: {out_a2_ctrl:?}"
+        );
+        // Holding rb1 lets rb2 take the sole slot in own_a2.
+        let mut held_rb1 = BTreeSet::new();
+        held_rb1.insert(rb1);
+        let out_a2_held = crate::air::air_orders_with_offense_floor_and_held(
+            &view_a2,
+            true,
+            true,
+            &[],
+            0,
+            true,
+            false,
+            true,
+            crate::air::FrontPolicy::default(),
+            0,
+            Some(&held_rb1),
+        );
+        assert!(
+            !out_a2_held
+                .iter()
+                .any(|o| matches!(o, Order::Rebase { plane, .. } if *plane == rb1))
+                && out_a2_held.contains(&Order::Rebase {
+                    plane: rb2,
+                    to: own_a2,
+                }),
+            "held Bomber rb1 must be skipped in coverage::rebase so rb2 takes own_a2: {out_a2_held:?}"
+        );
+        // Pre-ordering rb1 in ground_orders also lets rb2 take the sole slot in own_a2.
+        let out_a2_pre = crate::air::air_orders_with_offense_floor_and_held(
+            &view_a2,
+            true,
+            true,
+            &[Order::AirStrike {
+                plane: rb1,
+                target: enemy_a2_pos,
+            }],
+            0,
+            true,
+            false,
+            true,
+            crate::air::FrontPolicy::default(),
+            0,
+            None,
+        );
+        assert!(
+            !out_a2_pre
+                .iter()
+                .any(|o| matches!(o, Order::Rebase { plane, .. } if *plane == rb1))
+                && out_a2_pre.contains(&Order::Rebase {
+                    plane: rb2,
+                    to: own_a2,
+                }),
+            "pre-ordered Bomber rb1 must be skipped in coverage::rebase so rb2 takes own_a2: {out_a2_pre:?}"
+        );
+
         // Part B: Held Bomber does NOT pollute `committed` for a free Bomber.
         let (mut state_b, own_b, enemy_b) = real_jta_air_state();
         // Put AirDefence on enemy_b so Bombers focus the two ground units below.
@@ -8889,10 +8990,13 @@ mod tests {
         );
 
         // Part C: `drawing` excludes held/pre-ordered follower Bombers, AND `drawn_by` honors
-        // aircraft-ID resolution order (a higher-ID pre-ordered Bomber cannot mark Air Defence
-        // as drawn for a lower-ID free Bomber, whereas a lower-ID pre-ordered Bomber DOES mark
-        // Air Defence as drawn for a higher-ID free Bomber).
+        // aircraft-ID resolution order (a higher-ID pre-ordered JetBomber cannot mark Air Defence
+        // as drawn for a lower-ID free JetBomber, whereas a lower-ID pre-ordered JetBomber DOES
+        // mark Air Defence as drawn for a higher-ID free JetBomber).
+        // Use level-2 JetBombers so `air_defence.loss_chance < 100` and `consider` genuinely
+        // evaluates `drawing()`.
         let (mut state_c, own_c, enemy_c) = real_jta_air_state();
+        state_c.player_mut(p0).techs.insert(TechId::JetEngines);
         let enemy_c_pos = state_c.cities[&enemy_c].pos;
         state_c
             .cities
@@ -8901,15 +9005,44 @@ mod tests {
             .buildings
             .insert(legatum_core::BuildingKind::AirDefence);
         spawn_unit(&mut state_c, p0, UnitKind::Scout, off(10, 6));
-        legatum_core::rules::air::base_new(&mut state_c, own_c, UnitKind::Bomber);
-        legatum_core::rules::air::base_new(&mut state_c, own_c, UnitKind::Bomber);
+        legatum_core::rules::air::base_new(&mut state_c, own_c, UnitKind::JetBomber);
+        legatum_core::rules::air::base_new(&mut state_c, own_c, UnitKind::JetBomber);
         let lo_b = state_c.aircraft[0].id;
         let hi_b = state_c.aircraft[1].id;
         assert!(lo_b < hi_b);
-        let view_c = legatum_core::player_view(&state_c, p0);
+        let mut view_c = legatum_core::player_view(&state_c, p0);
+        for a in &mut view_c.aircraft {
+            a.level = 2;
+        }
 
-        // C1: `hi_b` is held -> `lo_b` is effectively a lone Bomber facing Air Defence, so
-        // `drawing` must count 0 followers and refuse to waste `lo_b` drawing Air Defence!
+        // Non-vacuous control: with nothing held, `lo_b` draws Air Defence because `hi_b` follows,
+        // and BOTH `lo_b` and `hi_b` strike `enemy_c_pos`!
+        let out_c_ctrl = crate::air::air_orders_with_offense_floor_and_held(
+            &view_c,
+            true,
+            true,
+            &[],
+            0,
+            false,
+            false,
+            false,
+            crate::air::FrontPolicy::default(),
+            0,
+            None,
+        );
+        assert!(
+            out_c_ctrl.contains(&Order::AirStrike {
+                plane: lo_b,
+                target: enemy_c_pos,
+            }) && out_c_ctrl.contains(&Order::AirStrike {
+                plane: hi_b,
+                target: enemy_c_pos,
+            }),
+            "non-vacuous control: with nothing held, both level-2 JetBombers must strike past Air Defence: {out_c_ctrl:?}"
+        );
+
+        // C1: `hi_b` is held -> `lo_b` is effectively a lone JetBomber facing Air Defence, so
+        // `drawing` must count 0 unexcluded followers and emit NO strikes!
         let mut held_hi = BTreeSet::new();
         held_hi.insert(hi_b);
         let out_c1 = crate::air::air_orders_with_offense_floor_and_held(
@@ -8926,10 +9059,8 @@ mod tests {
             Some(&held_hi),
         );
         assert!(
-            !out_c1.iter().any(
-                |o| matches!(o, Order::AirStrike { plane, target } if *plane == lo_b && *target == enemy_c_pos)
-            ),
-            "lone free Bomber lo_b must not draw Air Defence when follower hi_b is held: {out_c1:?}"
+            !out_c1.iter().any(|o| matches!(o, Order::AirStrike { .. })),
+            "lone free JetBomber lo_b must not draw Air Defence when follower hi_b is held: {out_c1:?}"
         );
 
         // C2: `hi_b` (HIGHER ID) is pre-ordered to strike `enemy_c_pos` -> because core resolves
@@ -8982,6 +9113,71 @@ mod tests {
                 target: enemy_c_pos,
             }),
             "lower-ID pre-ordered lo_b MUST mark Air Defence drawn so higher-ID hi_b strikes cleanly: {out_c3:?}"
+        );
+
+        // Part D: `prize_guard_value` sees chained `ground_orders + orders`: when lower-ID Fighter
+        // `pf1` is pre-ordered to strike in `ground_orders`, it no longer counts as covering the
+        // capital, so higher-ID Fighter `pf2` must stay on guard instead of striking.
+        let (mut state_d, own_d, enemy_d) = real_jta_air_state();
+        spawn_unit(&mut state_d, p0, UnitKind::Scout, off(10, 6));
+        let foe_d_pos = off(8, 6);
+        spawn_unit(&mut state_d, p1, UnitKind::Infantry, foe_d_pos);
+        // Sighted enemy Bomber proves Flight is known, activating `prize_guard_value` (300) on our
+        // capital `own_d` (distance 6 from `enemy_d`, within Bomber range).
+        legatum_core::rules::air::base_new(&mut state_d, enemy_d, UnitKind::Bomber);
+        legatum_core::rules::air::base_new(&mut state_d, own_d, UnitKind::Fighter);
+        legatum_core::rules::air::base_new(&mut state_d, own_d, UnitKind::Fighter);
+        let pf1 = state_d.aircraft[1].id;
+        let pf2 = state_d.aircraft[2].id;
+        let view_d = legatum_core::player_view(&state_d, p0);
+        // Non-vacuous control: with neither Fighter pre-ordered, `pf1` guards the capital (value <=
+        // 300), so `pf2` sees the capital already covered by `pf1` and strikes `foe_d_pos`!
+        let out_d_ctrl = crate::air::air_orders_with_offense_floor_and_held(
+            &view_d,
+            true,
+            true,
+            &[],
+            0,
+            false,
+            true,
+            false,
+            crate::air::FrontPolicy::default(),
+            0,
+            None,
+        );
+        assert!(
+            !out_d_ctrl
+                .iter()
+                .any(|o| matches!(o, Order::AirStrike { plane, .. } if *plane == pf1))
+                && out_d_ctrl.contains(&Order::AirStrike {
+                    plane: pf2,
+                    target: foe_d_pos,
+                }),
+            "non-vacuous control: pf1 guards capital so pf2 strikes foe_d_pos: {out_d_ctrl:?}"
+        );
+        // When `pf1` is pre-ordered to strike in `ground_orders`, `prize_guard_value` must see
+        // `pf1` is busy and keep `pf2` on CAP guard over the capital!
+        let out_d_pre = crate::air::air_orders_with_offense_floor_and_held(
+            &view_d,
+            true,
+            true,
+            &[Order::AirStrike {
+                plane: pf1,
+                target: foe_d_pos,
+            }],
+            0,
+            false,
+            true,
+            false,
+            crate::air::FrontPolicy::default(),
+            0,
+            None,
+        );
+        assert!(
+            !out_d_pre
+                .iter()
+                .any(|o| matches!(o, Order::AirStrike { plane, .. } if *plane == pf2)),
+            "with pf1 pre-ordered in ground_orders, prize_guard_value must hold pf2 on capital guard: {out_d_pre:?}"
         );
     }
 
