@@ -424,6 +424,16 @@ impl PlannedTurn {
     }
 }
 
+/// `player`'s view for forecasts of their own orders. An order of the player's takes a unit out of
+/// its campaign before it fights, so its Prepared assault never applies.
+pub(crate) fn own_orders_view(state: &legatum_core::GameState, player: PlayerId) -> PlayerView {
+    let mut view = player_view(state, player);
+    for u in view.units.iter_mut().filter(|u| u.owner == player) {
+        u.prepared = false;
+    }
+    view
+}
+
 impl Game {
     /// Use the AI orders `planned` holds for this turn, with the brains that planned them. False
     /// (and End Turn plans as usual) if it was planned from another state.
@@ -450,13 +460,7 @@ impl Game {
         {
             return Rc::clone(view);
         }
-        let mut view = player_view(&self.session.state, p);
-        // These forecasts preview the player's own orders, and an order of the player's takes a
-        // unit out of its campaign before it fights, so its Prepared assault never applies.
-        for u in view.units.iter_mut().filter(|u| u.owner == p) {
-            u.prepared = false;
-        }
-        let view = Rc::new(view);
+        let view = Rc::new(own_orders_view(&self.session.state, p));
         self.forecast_view
             .replace(Some((p, self.state_change, Rc::clone(&view))));
         view
@@ -633,18 +637,6 @@ impl Game {
 
     /// The combined fight at an enemy city (`CityAssaultForecast`): `alongside_json` lists the
     /// viewer's other attacks queued on the same tile, `[{"unit":7,"mode":"Melee"}]`.
-    pub fn assault_json(
-        &self,
-        player: u8,
-        unit: u32,
-        q: i32,
-        r: i32,
-        mode: &str,
-        alongside_json: &str,
-    ) -> Result<String, String> {
-        self.assault_json_with_promotions(player, unit, q, r, mode, alongside_json, None, None)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn assault_json_with_promotions(
         &self,
@@ -678,25 +670,6 @@ impl Game {
 
     /// Wave-based combined forecast (`CombinedUnitForecast`) against a visible hostile field unit.
     /// `attacks_json` lists the viewer's attacks targeting `(q, r)`, e.g. `[{"unit":7,"kind":"Ranged"}]`.
-    pub fn combined_forecast_json(
-        &self,
-        player: u8,
-        q: i32,
-        r: i32,
-        attacks_json: &str,
-        departing_json: Option<&str>,
-    ) -> Result<String, String> {
-        self.combined_forecast_json_with_promotions(
-            player,
-            q,
-            r,
-            attacks_json,
-            departing_json,
-            None,
-            None,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn combined_forecast_json_with_promotions(
         &self,
@@ -1592,27 +1565,7 @@ impl Game {
         js(guard(|| self.player_city_fire_on_unit_json(player, unit)))
     }
 
-    /// Aircraft based in `city` that would be lost if razed with `orders_json` (view-only fallback).
-    pub fn raze_lost_aircraft(
-        view_json: &str,
-        city: u32,
-        orders_json: &str,
-    ) -> Result<String, BindErr> {
-        js(guard(|| {
-            let view: legatum_core::PlayerView =
-                serde_json::from_str(view_json).map_err(|e| e.to_string())?;
-            let orders: Vec<Order> =
-                serde_json::from_str(orders_json).map_err(|e| format!("invalid orders: {e}"))?;
-            let lost = legatum_core::rules::cities::projected_raze_lost_aircraft_from_view(
-                &view,
-                CityId(city),
-                &orders,
-            );
-            to_json(&lost)
-        }))
-    }
-
-    /// Live-game counterpart to `raze_lost_aircraft` running directly on the core `GameState`.
+    /// Aircraft `player` would lose this turn by razing `city` with `orders_json`.
     pub fn player_raze_lost_aircraft(
         &self,
         player: u8,
@@ -3129,26 +3082,17 @@ mod tests {
                 }
             );
             assert_eq!(*attacker_hp_after, if ranged { 20 } else { 0 });
-            // The displayed expectation averages the same damage math over all possible rolls.
-            let rolls = combat::ROLL_MIN..=combat::ROLL_MAX;
-            let count = rolls.clone().count() as i32;
+            // The forecast shows the same damage, capped at the HP left to lose.
             assert_eq!(
                 forecast.expected_damage_to_defender,
-                rolls
-                    .clone()
-                    .map(|r| combat::damage(a, d, r).min(forecast.defender_hp))
-                    .sum::<i32>()
-                    / count
+                combat::damage(a, d, combat::ROLL_MIN).min(forecast.defender_hp)
             );
             assert_eq!(
                 forecast.expected_damage_to_attacker,
                 if ranged {
                     0
                 } else {
-                    rolls
-                        .map(|r| combat::damage(d, a, r).min(forecast.attacker_hp))
-                        .sum::<i32>()
-                        / count
+                    combat::damage(d, a, combat::ROLL_MIN).min(forecast.attacker_hp)
                 }
             );
         }
@@ -3525,16 +3469,12 @@ struct AdvisorSeat {
 /// A new advisor brain for the seat `view` shows: the Hard AI that seat would have, so the advice is
 /// what a Hard seat would do (the web's `advisor_orders`; the native session keeps its own).
 pub fn advisor_brain(view: &PlayerView, faction: Faction) -> Box<dyn legatum_ai::Brain> {
-    if view.rule_experiments.hard_v2_ai {
-        legatum_ai::hard_v2::brain(faction, 0, view.me)
-    } else {
-        Box::new(legatum_ai::ScriptedBrain::with_difficulty(
-            faction,
-            0,
-            view.me,
-            legatum_core::AiDifficulty::Hard,
-        ))
-    }
+    Box::new(legatum_ai::ScriptedBrain::with_difficulty(
+        faction,
+        0,
+        view.me,
+        legatum_core::AiDifficulty::Hard,
+    ))
 }
 
 pub fn advisor_orders_json(view_json: &str) -> Result<String, String> {
