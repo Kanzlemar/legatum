@@ -123,9 +123,36 @@ impl Planner<'_> {
         {
             return None;
         }
-        city.detail
-            .as_ref()?
-            .options
+        let options = &city.detail.as_ref()?.options;
+        // A rider can scout the frontier and convert camps without spending a
+        // melee founder. Once we have a target, build the normal assault wing.
+        if seeking
+            && self.rome_camp_cities_on()
+            && self.ctx.own_cities.len() == 1
+            && !self
+                .ctx
+                .own_units
+                .iter()
+                .any(|u| u.kind == UnitKind::Horseman)
+            && self
+                .ctx
+                .frontier
+                .iter()
+                .any(|h| city.pos.distance(*h) <= 10 && self.ctx.reachable(city.pos, *h))
+            && let Some(rider) = options.iter().find(|o| {
+                o.turns > 0
+                    && o.resource_blocker.is_none()
+                    && matches!(
+                        o.item,
+                        ProductionItem::Unit {
+                            unit: UnitKind::Horseman
+                        }
+                    )
+            })
+        {
+            return Some(rider.item);
+        }
+        options
             .iter()
             .filter_map(|option| match option.item {
                 ProductionItem::Unit { unit }
@@ -269,11 +296,13 @@ impl Planner<'_> {
                     .count()
                     == 0
         };
+        let mounted = self.rome_camp_cities_on();
         let searchers: Vec<_> = self
             .free(army)
             .into_iter()
             .filter(|u| {
-                data::unit_class(u.kind) == Some(UnitClass::Melee)
+                (data::unit_class(u.kind) == Some(UnitClass::Melee)
+                    || (mounted && u.kind == UnitKind::Horseman))
                     && u.hp >= 50
                     && (self.faction != Faction::Rome || u.occupation_lock.is_none())
                     && !alone(self, u)
@@ -601,6 +630,46 @@ mod tests {
         planner.decisions.sparta_opening_search = 10;
         planner.choose_rome_opening();
         assert!(!planner.sparta_opening_seeking());
+    }
+
+    #[test]
+    fn rome_trains_one_frontier_rider_only_while_seeking_a_target() {
+        let home = off(4, 8);
+        for (rider, target, frontier) in [
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let mut b = ViewBuilder::new(28, 18)
+                .faction(Faction::Rome)
+                .city_with_detail(1, ME, home, 3)
+                .unit(1, ME, UnitKind::Spearman, off(5, 8));
+            if rider {
+                b = b.unit(2, ME, UnitKind::Horseman, off(6, 8));
+            }
+            if frontier {
+                b = b.unexplored_from_col(12);
+            }
+            if target {
+                b = b.city(2, ENEMY, off(10, 8), 3);
+            }
+            let v = b.build();
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.decisions.rome_camp_cities = 1;
+            if target {
+                p.campaigns.rome_opening_target = Some(CityId(2));
+            }
+            let choice = p.rome_opening_build(&v.cities[0]).unwrap();
+            assert_eq!(
+                choice
+                    == ProductionItem::Unit {
+                        unit: UnitKind::Horseman
+                    },
+                frontier && !rider && !target
+            );
+        }
     }
 
     #[test]
