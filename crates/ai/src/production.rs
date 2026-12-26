@@ -1772,6 +1772,121 @@ impl Planner<'_> {
         }
     }
 
+    /// In `industry` mode, a working Factory city with spare Machines prefers fielding Armour
+    /// over Iron foot troops when Armour share is still low, since non-Factory cities can build
+    /// infantry and artillery.
+    fn factory_armour_bonus(&self, c: &CityView, unit: UnitKind) -> i32 {
+        if !self.view().rule_experiments.industry
+            || !legatum_core::industry::unit_machines_need(unit)
+            || self.remaining_spare_machines() < 1
+            || !self
+                .view()
+                .industry
+                .as_ref()
+                .is_some_and(|ind| ind.factory_cities.contains(&c.id))
+        {
+            return 0;
+        }
+        let armour = self
+            .ctx
+            .own_units
+            .iter()
+            .filter(|u| legatum_core::industry::unit_machines_need(u.kind))
+            .count() as i32;
+        let target = self
+            .view()
+            .industry
+            .as_ref()
+            .map_or(1, |ind| (ind.machines_supply / 2).max(1));
+        if armour < target {
+            350
+        } else if armour < 2 {
+            180
+        } else {
+            0
+        }
+    }
+
+    /// Remaining spare strategic supply of `resource` after already-queued upgrades and unit
+    /// purchases in `self.orders`.
+    pub(crate) fn remaining_spare_resource(&self, resource: legatum_core::Resource) -> i32 {
+        let v = self.view();
+        let base = v
+            .supply
+            .iter()
+            .find(|s| s.resource == resource)
+            .map_or(0, |s| s.spare);
+        let used = self
+            .orders
+            .iter()
+            .filter(|o| match o {
+                Order::UpgradeUnit { unit } => {
+                    v.units.iter().find(|u| u.id == *unit).is_some_and(|u| {
+                        legatum_core::resources::unit_need_in(v.rule_experiments, u.kind)
+                            != Some(resource)
+                            && u.upgrade_to.is_some_and(|to| {
+                                legatum_core::resources::unit_need_in(v.rule_experiments, to)
+                                    == Some(resource)
+                            })
+                    })
+                }
+                Order::BuyItem { item, .. } => {
+                    crate::supply::item_need_for_view(v, *item) == Some(resource)
+                }
+                Order::SetProduction { city, item } => {
+                    let prev = v
+                        .cities
+                        .iter()
+                        .find(|c| c.id == *city)
+                        .and_then(|c| c.detail.as_ref())
+                        .and_then(|d| d.producing);
+                    prev != Some(*item)
+                        && crate::supply::item_need_for_view(v, *item) == Some(resource)
+                        && prev.and_then(|p| crate::supply::item_need_for_view(v, p))
+                            != Some(resource)
+                }
+                _ => false,
+            })
+            .count() as i32;
+        (base - used).max(0)
+    }
+
+    /// Remaining spare `Machines` supply in `industry` mode after already-queued upgrades,
+    /// purchases, and new city builds in `self.orders`.
+    pub(crate) fn remaining_spare_machines(&self) -> i32 {
+        let v = self.view();
+        let Some(ind) = v.industry.as_ref() else {
+            return i32::MAX;
+        };
+        let used = self
+            .orders
+            .iter()
+            .filter(|o| match o {
+                Order::UpgradeUnit { unit } => {
+                    v.units.iter().find(|u| u.id == *unit).is_some_and(|u| {
+                        !legatum_core::industry::unit_machines_need(u.kind)
+                            && u.upgrade_to
+                                .is_some_and(legatum_core::industry::unit_machines_need)
+                    })
+                }
+                Order::BuyItem { item, .. } => legatum_core::industry::item_machines_need(*item),
+                Order::SetProduction { city, item } => {
+                    let prev = v
+                        .cities
+                        .iter()
+                        .find(|c| c.id == *city)
+                        .and_then(|c| c.detail.as_ref())
+                        .and_then(|d| d.producing);
+                    prev != Some(*item)
+                        && legatum_core::industry::item_machines_need(*item)
+                        && !prev.is_some_and(legatum_core::industry::item_machines_need)
+                }
+                _ => false,
+            })
+            .count() as i32;
+        (ind.machines_spare() - used).max(0)
+    }
+
     /// Remaining spare Oil after already-queued Oil-consuming upgrades and unit purchases.
     fn remaining_spare_oil(&self) -> i32 {
         let v = self.view();
@@ -1809,6 +1924,9 @@ impl Planner<'_> {
 
     /// Reserve up to 3 Oil for Bombers once AirPower is known or being researched, so ground
     /// Oil units and upgrades (Trench Infantry, Early Tank, Howitzer) do not starve Bomber builds.
+    /// In `industry` mode, `Machines` (`min(Steel, Oil)`) is tighter and shared exclusively by
+    /// Armour and Aircraft, so reserve at most 1–2 Machines slots (only when a working Factory
+    /// city has hangar space) to avoid starving Tanks completely.
     pub(crate) fn bomber_oil_reserved(&self, need: Option<legatum_core::Resource>) -> bool {
         if need != Some(legatum_core::Resource::Oil)
             || self.difficulty != AiDifficulty::Hard
@@ -1827,6 +1945,23 @@ impl Planner<'_> {
             .iter()
             .filter(|a| a.owner == v.me && data::is_bomber(a.kind))
             .count() as i32;
+        if v.rule_experiments.industry {
+            let Some(ind) = v.industry.as_ref() else {
+                return false;
+            };
+            let has_factory_hangar = ind.factory_cities.iter().any(|&cid| {
+                v.cities
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .is_some_and(|c| crate::air::city_has_hangar_space(v, c))
+            });
+            if !has_factory_hangar {
+                return false;
+            }
+            let target = if ind.machines_supply >= 5 { 2 } else { 1 };
+            let want = (target - own_bombers).max(0);
+            return want > 0 && self.remaining_spare_machines() <= want;
+        }
         let want = (3 - own_bombers).max(0);
         want > 0 && self.remaining_spare_oil() <= want
     }
@@ -3043,7 +3178,7 @@ impl Planner<'_> {
                         .view()
                         .industry
                         .as_ref()
-                        .is_none_or(|ind| ind.factory_cities.len() < 2)))
+                        .is_none_or(|ind| ind.factory_cities.len() < 3)))
         {
             return chosen;
         }
@@ -5004,6 +5139,25 @@ impl Planner<'_> {
                     if russia_conscript_hold {
                         return 0;
                     }
+                    // In `industry` mode, preserve core Iron/Coal supply for the empire's first
+                    // Forges and Factories so Riflemen/FieldCannons/Infantry do not starve Steel.
+                    if !threatened
+                        && self.view().rule_experiments.industry
+                        && let Some(res) = legatum_core::resources::unit_need_in(
+                            self.view().rule_experiments,
+                            unit,
+                        )
+                        && matches!(
+                            res,
+                            legatum_core::Resource::Iron | legatum_core::Resource::Coal
+                        )
+                    {
+                        let reserve =
+                            crate::supply_value::industry_building_reserve(self.view(), res);
+                        if reserve > 0 && self.remaining_spare_resource(res) <= reserve {
+                            return 0;
+                        }
+                    }
                     // A Pikeman takes the Iron a Forge-ready city is waiting for unless its
                     // strength is worth more than the Production the Forge would add.
                     if let Some(iron) =
@@ -5083,7 +5237,8 @@ impl Planner<'_> {
                             // The class triangle picks between melee and mounted here too.
                             return 2400
                                 + composition::quality(unit)
-                                + self.composition_bonus(unit);
+                                + self.composition_bonus(unit)
+                                + self.factory_armour_bonus(c, unit);
                         }
                     }
                     if self.strategy == Some(crate::Strategy::Rush)
@@ -5108,6 +5263,7 @@ impl Planner<'_> {
                     let kind_bonus = self.unique_unit_bonus(unit)
                         + self.agoge_training_bonus(c, unit)
                         + self.composition_bonus(unit)
+                        + self.factory_armour_bonus(c, unit)
                         + match unit {
                             UnitKind::Pikeman => 150,
                             UnitKind::Musketman => 380,
@@ -5477,11 +5633,16 @@ impl Planner<'_> {
                                     .as_ref()
                                     .is_some_and(|ind| ind.machines_spare() <= 1);
                                 let era = self.view().era_of(self.view().me);
+                                let zero_yield_boost = if gain == 0 { 450 } else { 0 };
                                 match building {
                                     BuildingKind::Factory => {
                                         // Factories unlock Steel, Machines, Armour & Aircraft
                                         // (including for Egypt whose Production yield is 0).
-                                        let unlock = if factories < 3 || machines_tight {
+                                        let unlock = if !threatened && factories == 0 {
+                                            1400 + k.economy * 4 + k.military * 3 + zero_yield_boost
+                                        } else if !threatened && (factories < 3 || machines_tight) {
+                                            900 + k.economy * 4 + k.military * 3 + zero_yield_boost
+                                        } else if factories < 3 || machines_tight {
                                             520 + k.economy * 4 + k.military * 3
                                         } else {
                                             260 + k.economy * 2 + k.military * 2
@@ -5499,7 +5660,27 @@ impl Planner<'_> {
                                                 ) =>
                                     {
                                         // Prepare Forges so cities can immediately build Factories.
-                                        let prep = if factories < 3 {
+                                        let forges_total = self
+                                            .ctx
+                                            .own_cities
+                                            .iter()
+                                            .filter(|city| {
+                                                city.detail.as_ref().is_some_and(|cd| {
+                                                    cd.buildings.iter().any(|b| {
+                                                        data::building_satisfies(
+                                                            *b,
+                                                            BuildingKind::Forge,
+                                                        )
+                                                    }) || cd.producing
+                                                        == Some(ProductionItem::Building {
+                                                            building: BuildingKind::Forge,
+                                                        })
+                                                })
+                                            })
+                                            .count();
+                                        let prep = if !threatened && forges_total < 3 {
+                                            550 + k.economy * 3 + k.military * 2 + zero_yield_boost
+                                        } else if factories < 3 {
                                             if self.faction == Faction::Egypt {
                                                 360 + k.economy * 3 + k.military * 2
                                             } else {
@@ -5613,16 +5794,56 @@ impl Planner<'_> {
                                 && rules.egypt_nile();
                             if egypt_stripped {
                                 // Stripped 0-Production Workshop: skip early Ancient rush, then
-                                // build Workshops from Renaissance+ in pop>=4 cities to unlock
-                                // Forge -> Factory -> Steel/Machines.
+                                // build Workshops from Renaissance+ in up to 3 pop>=4 cities to
+                                // unlock Forge -> Factory -> Steel/Machines without spamming
+                                // 0-yield Workshops empire-wide.
                                 let era = self.view().era_of(self.view().me);
                                 let factories = self
                                     .view()
                                     .industry
                                     .as_ref()
                                     .map_or(0, |ind| ind.factory_cities.len());
-                                if !threatened && era >= 3 && c.population >= 4 && factories < 3 {
-                                    320 + k.economy * 3 + k.military * 2
+                                let staging_cities = self
+                                    .ctx
+                                    .own_cities
+                                    .iter()
+                                    .filter(|city| {
+                                        city.id != c.id
+                                            && city.detail.as_ref().is_some_and(|cd| {
+                                                cd.buildings.iter().any(|b| {
+                                                    data::building_satisfies(
+                                                        *b,
+                                                        BuildingKind::Workshop,
+                                                    )
+                                                }) || cd.producing
+                                                    == Some(ProductionItem::Building {
+                                                        building: BuildingKind::Workshop,
+                                                    })
+                                            })
+                                    })
+                                    .count()
+                                    + self
+                                        .orders
+                                        .iter()
+                                        .filter(|o| {
+                                            matches!(
+                                                o,
+                                                Order::SetProduction {
+                                                    city,
+                                                    item: ProductionItem::Building {
+                                                        building: BuildingKind::Workshop
+                                                    }
+                                                } if *city != c.id
+                                            )
+                                        })
+                                        .count();
+                                if !threatened
+                                    && era >= 3
+                                    && c.population >= 4
+                                    && factories < 3
+                                    && staging_cities < 3
+                                {
+                                    520 + k.economy * 3 + k.military * 2
                                 } else {
                                     0
                                 }

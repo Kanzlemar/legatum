@@ -588,6 +588,9 @@ impl Planner<'_> {
             if self.has_acted(u.id)
                 || self.unit_protected_by_allocation(u.id)
                 || self.bomber_oil_blocks_upgrade(u)
+                || (self.view().rule_experiments.industry
+                    && !byz_cap
+                    && !self.upgrade_supply_worth(u))
                 || (byz_cap
                     && (self.gold_left < immediate
                         || self.gold_left - immediate < self.defend_protected_gold_min()
