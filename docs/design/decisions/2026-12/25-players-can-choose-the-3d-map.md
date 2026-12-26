@@ -7,5 +7,6 @@ the installed apps stay 2D.
 **Why.** It meets what `21-optional-3d-map.md` asks for before release: the same game in both views, a way back to 2D when 3D fails, and
 no cost for a player who never asks for it.
 
-**Turning it off.** `LEGATUM_WEB_MAP: 0` in `.github/workflows/deploy-web.yml`. After the next deploy the setting is gone, and a player who
-had chosen 3D gets the 2D map. The browser keeps the choice, so 3D comes back for them if the site gets it again.
+**Turning it off.** `LEGATUM_WEB_MAP: 0` in `.github/workflows/deploy-web.yml`. After the next deploy the newest version has no 3D
+setting, and a player who had chosen 3D gets the 2D map there. A tab left open keeps 3D until it reloads, and so do the earlier builds
+the site still serves for old saves (up to 30 days). The browser keeps the choice, so 3D comes back if the site gets it again.
