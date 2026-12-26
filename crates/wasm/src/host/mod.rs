@@ -4341,12 +4341,13 @@ mod tests {
     #[test]
     fn host_live_hard_incremental_preplanning_is_fog_safe_and_matches_sync() {
         // Path 5 determinism check: online `Host::plan_ahead()` with Hard AI seats defaulting to
-        // `SearchConfig::live_hard()` (`jtd=3`) on a warmed-up mid-war position with active
+        // `SearchConfig::live_hard()` (`jtd=3 + jta`) on a warmed-up mid-war position with active
         // tactical theaters must match synchronous resolution bit-for-bit.
         assert_eq!(
             legatum_ai::search::SearchConfig::live_hard().joint_tactics_depth,
             3
         );
+        assert!(legatum_ai::search::SearchConfig::live_hard().joint_tactics_air);
         let mut setup = GameSetup::all_ai(7_100_003);
         setup.players.truncate(4);
         setup.width = 40;
@@ -4451,7 +4452,7 @@ mod tests {
             drain(&rpa);
         }
 
-        // Non-vacuity lock: verify Live Hard (`jtd=3`, 4-turn horizon) actually ran
+        // Non-vacuity lock: verify Live Hard (`jtd=3 + jta`, 4-turn horizon) actually ran
         // `joint_tactics` across active mid-war theaters on both hosts.
         let sync_jt: usize = ai_ids
             .iter()
@@ -4487,10 +4488,10 @@ mod tests {
             .sum();
         assert!(
             sync_jt > 0 && sync_jt == preplan_jt,
-            "Live Hard host test must exercise active jtd=3 joint_tactics theaters identically (sync={sync_jt}, preplan={preplan_jt})"
+            "Live Hard host test must exercise active jtd=3+jta joint_tactics theaters identically (sync={sync_jt}, preplan={preplan_jt})"
         );
         eprintln!(
-            "live_hard host active jtd=3 joint_tactics events: sync={sync_jt}, preplan={preplan_jt}"
+            "live_hard host active jtd=3+jta joint_tactics events: sync={sync_jt}, preplan={preplan_jt}"
         );
     }
 

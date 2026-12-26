@@ -71,6 +71,7 @@ impl RolloutContinuation {
             collapse: false,
             omniscient: false,
             op_ranker: false,
+            joint_tactics_air: false,
             rollout_continuation: Self::LegacyPlain,
             ..outer
         };
@@ -191,6 +192,13 @@ pub struct SearchConfig {
     /// top-2 basin beam descent, and bounded pair-swap coordination polish).
     #[serde(default)]
     pub joint_tactics_depth: u8,
+    /// `jta`: Tactical v3 lightweight air-aware `joint_tactics::Arena` (own aircraft in
+    /// strike/guard range, visible enemy `air_sightings`, `has_air_defence`, bounded 5-policy
+    /// theater air knob + enemy air response in 4-mode rollouts). Defaults to `false` in
+    /// `SearchConfig::default()` / `fast_hard()` (`jtd=0`, bit-identical headless sims/pins)
+    /// and `true` in human-facing `SearchConfig::live_hard()` (`jtd=3,jta`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub joint_tactics_air: bool,
     /// `vf`: Layer 3 Calibrated Position Value Function (tactical leaf calibration + fast
     /// O(cities*K) macro production scoring, strictly PlayerView-only).
     #[serde(default)]
@@ -244,6 +252,7 @@ impl Default for SearchConfig {
             joint_tactics: false,
             joint_tactics_budget: 0,
             joint_tactics_depth: 0,
+            joint_tactics_air: false,
             value_fn: false,
             win_plan: false,
             rollout_continuation: RolloutContinuation::LegacyPlain,
@@ -278,19 +287,23 @@ impl SearchConfig {
     /// Default Layer 2 tactical search depth (`jtd`) for `SearchConfig::live_hard()`.
     pub const LIVE_HARD_JOINT_TACTICS_DEPTH: u8 = 3;
 
-    /// Fast Hard profile (`jtd=0`, bit-identical to `experimental_full()`) for headless
-    /// simulations (`legatum-sim`), CI tape pins, and training sweeps under the Asymmetric
-    /// Compute Budget (RFC #3236 / PR #3264).
+    /// Whether `SearchConfig::live_hard()` enables Tactical v3 air-aware search (`jta`).
+    pub const LIVE_HARD_JOINT_TACTICS_AIR: bool = true;
+
+    /// Fast Hard profile (`jtd=0`, `jta=false`, bit-identical to `experimental_full()`) for
+    /// headless simulations (`legatum-sim`), CI tape pins, and training sweeps under the
+    /// Asymmetric Compute Budget (RFC #3236 / PR #3264).
     pub fn fast_hard() -> Self {
         Self::experimental_full()
     }
 
     /// Live Hard default for human-facing games (browser WASM `Session`, online `Host`, native
-    /// desktop/iOS client): deeper fixed-rollout tactical search (`jtd=3`, LiveTactical v2) on
-    /// top of `fast_hard()`.
+    /// desktop/iOS client): deeper air-aware fixed-rollout tactical search (`jtd=3,jta`:
+    /// LiveTactical v2 + Tactical v3 air-aware `joint_tactics::Arena`) on top of `fast_hard()`.
     pub fn live_hard() -> Self {
         Self {
             joint_tactics_depth: Self::LIVE_HARD_JOINT_TACTICS_DEPTH,
+            joint_tactics_air: Self::LIVE_HARD_JOINT_TACTICS_AIR,
             ..Self::experimental_full()
         }
     }
@@ -372,6 +385,7 @@ impl SearchConfig {
                 "jt" => c.joint_tactics = true,
                 "jtb" => c.joint_tactics_budget = num()?.min(u16::MAX as u32) as u16,
                 "jtd" => c.joint_tactics_depth = num()?.min(3) as u8,
+                "jta" => c.joint_tactics_air = true,
                 "vf" => c.value_fn = true,
                 "wp" => c.win_plan = true,
                 "opr" => c.op_ranker = true,
@@ -390,13 +404,16 @@ impl SearchConfig {
                 "omniscient" => c.omniscient = true,
                 _ => {
                     return Err(format!(
-                        "unknown search option '{part}' (fast, live, k, h, d, v, t, e, p, w, g, f, s, sh, z, r, a, c, y, jt, jtb, jtd, vf, wp, opr, rc, omniscient)"
+                        "unknown search option '{part}' (fast, live, k, h, d, v, t, e, p, w, g, f, s, sh, z, r, a, c, y, jt, jtb, jtd, jta, vf, wp, opr, rc, omniscient)"
                     ));
                 }
             }
         }
         if c.joint_tactics_depth > 0 && !c.joint_tactics {
             return Err("jtd requires jt".to_string());
+        }
+        if c.joint_tactics_air && (!c.joint_tactics || c.joint_tactics_depth == 0) {
+            return Err("jta requires jt and jtd>=1".to_string());
         }
         Ok(c)
     }
@@ -458,6 +475,9 @@ impl SearchConfig {
                 }
             } else if self.joint_tactics_budget > 0 {
                 s += &format!("{}", self.joint_tactics_budget);
+            }
+            if self.joint_tactics_air {
+                s += "-jta";
             }
         }
         if self.value_fn {

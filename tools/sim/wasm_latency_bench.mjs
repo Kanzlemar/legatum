@@ -171,7 +171,7 @@ export function phaseForTurn(turn) {
  * - Default Hard (no `--search-spec`) runs the WASM bundle's default Hard (`SearchConfig::live_hard()`
  *   on verified builds from this commit).
  * - Explicit `--search-spec live` runs the same Live Hard baseline without mislabeling it as a
- *   challenger; any other `--search-spec <spec>` (e.g. `fast`, `k=0,jt,jtd=3,vf,wp`) applies a
+ *   challenger; any other `--search-spec <spec>` (e.g. `fast`, `k=0,jt,jtd=3,jta,vf,wp`) applies a
  *   live `SearchConfig` override via `Game.set_hard_search_spec(spec)` before Turn 1.
  */
 export function profileMetadataForDifficulty(difficulty, searchSpec = null) {

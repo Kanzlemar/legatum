@@ -93,7 +93,7 @@ struct Cli {
     /// Comma-separated player counts in 2..=8.
     #[arg(long, value_delimiter = ',', default_values_t = vec![6usize, 8usize])]
     players: Vec<usize>,
-    /// Repeatable SearchConfig spec (`fast` [jtd=0], `live` [jtd=3], `in-app`, or `SearchConfig::parse`).
+    /// Repeatable SearchConfig spec (`fast` [jtd=0], `live` [jtd=3,jta], `in-app`, or `SearchConfig::parse`).
     #[arg(long = "search")]
     search: Vec<String>,
     /// Consecutive seeds per (players, config) cell.

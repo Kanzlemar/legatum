@@ -65,7 +65,7 @@ gh workflow run ai-bench.yml \
 
 ### 4. Default headless Fast Hard vs Hard (custom fixed `--factions` roster)
 
-Under the Asymmetric Compute Budget (RFC #3236), `legatum-sim` defaults Hard seats to **Fast Hard** (`SearchConfig::fast_hard()` / `experimental_full()`, `jtd=0`) when `baseline_search` / `candidate_search` are `""` — NOT Live Hard (`SearchConfig::live_hard()`, `jtd=3`, which is the default in human-facing browser WASM / online `Host` / native app sessions). Use leading preset shorthands `--search fast` (explicit Fast Hard, `jtd=0`) and `--search live` (Live Hard, `jtd=3`, optionally with overrides such as `live,opr`) whenever benchmarking or comparing Live Hard in `legatum-sim` or `ai-bench.yml`. Reserve explicit `--factions` + `--rotate-factions` for targeted matchup reproductions (e.g. a specific 2p/6p counter-matchup), not general single-faction win-rate reporting:
+Under the Asymmetric Compute Budget (RFC #3236), `legatum-sim` defaults Hard seats to **Fast Hard** (`SearchConfig::fast_hard()` / `experimental_full()`, `jtd=0`, `jta=false`) when `baseline_search` / `candidate_search` are `""` — NOT Live Hard (`SearchConfig::live_hard()`, `jtd=3,jta`, which is the default in human-facing browser WASM / online `Host` / native app sessions). Use leading preset shorthands `--search fast` (explicit Fast Hard, `jtd=0`) and `--search live` (Live Hard, `jtd=3,jta`, optionally with overrides such as `live,opr`) whenever benchmarking or comparing Live Hard in `legatum-sim` or `ai-bench.yml`. Reserve explicit `--factions` + `--rotate-factions` for targeted matchup reproductions (e.g. a specific 2p/6p counter-matchup), not general single-faction win-rate reporting:
 
 ```sh
 gh workflow run ai-bench.yml \

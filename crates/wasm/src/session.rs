@@ -413,7 +413,7 @@ impl Session {
     }
 
     /// Parse a `SearchConfig` spec string (same syntax as `legatum-sim --search`, e.g. `"fast"`,
-    /// `"live"`, or `"k=0,jt,jtd=3,vf,wp"`) and apply it to every non-training `Hard` AI seat.
+    /// `"live"`, or `"k=0,jt,jtd=3,jta,vf,wp"`) and apply it to every non-training `Hard` AI seat.
     /// Rejects empty, malformed, or diagnostic-only (`omniscient`) specs without mutating state,
     /// returning the canonical `SearchConfig::label()` on success. Not persisted by `save_json` /
     /// `from_save_json` (a reloaded save always runs `SearchConfig::live_hard()` — even if
@@ -1680,13 +1680,23 @@ mod tests {
         assert!(!live.adopt_planned(alt_planner));
         assert_eq!(live.save_json(), original_save);
 
-        // 1b. Asymmetric compute budget mismatch: Fast Hard (`jtd=0`) planner must be rejected
-        //     by a Live Hard (`jtd=3`) live session without mutating state.
+        // 1b. Asymmetric compute budget mismatch: Fast Hard (`jtd=0`) and non-air `jtd=3`
+        //     planners must both be rejected by a Live Hard (`jtd=3 + jta`) live session without
+        //     mutating state.
         let mut fast_planner =
             Session::from_save_json(&live.save_json(), |_| BrainKind::Scripted).unwrap();
         fast_planner.set_hard_search_config(legatum_ai::search::SearchConfig::fast_hard());
         fast_planner.plan_all_seats();
         assert!(!live.adopt_planned(fast_planner));
+        assert_eq!(live.save_json(), original_save);
+
+        let mut no_air_planner =
+            Session::from_save_json(&live.save_json(), |_| BrainKind::Scripted).unwrap();
+        no_air_planner
+            .set_hard_search_spec("k=0,jt,jtd=3,vf,wp")
+            .unwrap();
+        no_air_planner.plan_all_seats();
+        assert!(!live.adopt_planned(no_air_planner));
         assert_eq!(live.save_json(), original_save);
 
         // 2. Stateful brains returning `plan_profile() == None` (e.g. Proxy / HumanPlaybookV7Brain)
@@ -2163,7 +2173,7 @@ mod tests {
         ahead.set_hard_search_spec(spec).unwrap();
         adopted.set_hard_search_spec(spec).unwrap();
 
-        // A planner built with default Live Hard (`jtd=3`) must be rejected by `adopt_planned`
+        // A planner built with default Live Hard (`jtd=3 + jta`) must be rejected by `adopt_planned`
         // because `live_profiles()` reflects the challenger `SearchConfig` (`jtd=1`).
         let mut default_planner = Session::new(&setup, |_| BrainKind::Scripted);
         default_planner.plan_all_seats();
@@ -2295,13 +2305,14 @@ mod tests {
 
     #[test]
     fn live_hard_determinism_across_sync_partial_worker_and_mid_plan_save_reload() {
-        // Explicit all-Hard (`SearchConfig::live_hard()`, jtd=3) 4-path session determinism check
-        // on a warmed-up mid-war position with active tactical theaters (Path 5, online
+        // Explicit all-Hard (`SearchConfig::live_hard()`, `jtd=3 + jta`) 4-path session determinism
+        // check on a warmed-up mid-war position with active tactical theaters (Path 5, online
         // `Host::plan_ahead`, is tested in `crate::host::tests`).
         assert_eq!(
             legatum_ai::search::SearchConfig::live_hard().joint_tactics_depth,
             3
         );
+        assert!(legatum_ai::search::SearchConfig::live_hard().joint_tactics_air);
         let mut setup = GameSetup::all_ai(7_100_003);
         setup.players.truncate(4);
         setup.width = 40;
@@ -2412,7 +2423,7 @@ mod tests {
             );
         }
 
-        // Non-vacuity lock: verify Live Hard (`jtd=3`, 4-turn horizon) actually ran
+        // Non-vacuity lock: verify Live Hard (`jtd=3 + jta`, 4-turn horizon) actually ran
         // `joint_tactics` across active combat theaters during the tested turns.
         let jt_events: usize = seat_ids
             .iter()
@@ -2427,8 +2438,8 @@ mod tests {
             .sum();
         assert!(
             jt_events > 0,
-            "Live Hard 4-path determinism test must exercise active jtd=3 joint_tactics theaters (got 0)"
+            "Live Hard 4-path determinism test must exercise active jtd=3+jta joint_tactics theaters (got 0)"
         );
-        eprintln!("live_hard session 4-path active jtd=3 joint_tactics events: {jt_events}");
+        eprintln!("live_hard session 4-path active jtd=3+jta joint_tactics events: {jt_events}");
     }
 }

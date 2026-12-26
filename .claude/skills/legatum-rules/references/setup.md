@@ -22,9 +22,9 @@ and score ledger (`app/src/lobby.ts::newLobby,rememberDifficulty,buildSetup`,
 players are offered **Easy, Normal and Hard**, and all three plan only from the seat's own
 `PlayerView`. Hard is the default: for human-facing live games (browser WASM `Session`, online
 `Host`, native desktop/iOS), `make_brain` wraps every non-Training Hard seat in `SearchBrain` with
-`SearchConfig::live_hard()` (win plan, deeper `jtd=3` LiveTactical v2 joint army tactics, and the fitted position
+`SearchConfig::live_hard()` (win plan, deeper `jtd=3,jta` air-aware LiveTactical joint army tactics, and the fitted position
 value, `crates/ai/src/search/`). Headless batch simulations (`legatum-sim`), CI tape pins, and
-training sweeps explicitly construct `SearchConfig::fast_hard()` (`experimental_full()`, `jtd=0`)
+training sweeps explicitly construct `SearchConfig::fast_hard()` (`experimental_full()`, `jtd=0`, `jta=false`)
 to keep batch throughput high while human-facing play uses the deeper Live Hard profile. A browser
 that remembers the retired `HardExperimental` preference opens on Hard. `PlayerSetup::experimental`
 stays as a retired `serde(default, skip_serializing_if)` compatibility field (omitted on new setups,
