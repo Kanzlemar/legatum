@@ -796,11 +796,12 @@ impl ScriptedBrain {
     /// production cities, and research priority) honored end-to-end across all passes.
     ///
     /// Live play derives the turn's merged `gold_floor` automatically from `city_buy_savings`
-    /// and `operation_reserve` (including an active `Defend` operation's outstanding emergency
-    /// defender reserve, net of any emergency purchase already made this turn), protects active
-    /// `Operation` roster units in `protected_units` when `decisions.operations > 0` (live
-    /// auto-`Defend` roster locking into `protected_units` is deferred to the follow-up
-    /// integration PR), and guards `Defend` city production via `defend_controls_production`.
+    /// and `operation_reserve_for(&orders)` (including an active `Defend` operation's outstanding
+    /// emergency defender reserve, net of surviving emergency defense buys and frontline upgrades),
+    /// protects active `Operation` roster units in `protected_units` (keeping live `Defend`
+    /// roster units editable in `joint_tactics` defensive/field theaters while fixed against
+    /// `TheaterKind::Attack` and non-operation macro/civilian/upgrade/retirement passes), and
+    /// registers the defended city in `reserved_production_cities`.
     /// Stale entries (dead units, lost cities, already-known `research_priority`, and expired
     /// `expires_turn`) are pruned automatically at the start of every turn in
     /// `plan_staged_with_allocation`.
@@ -1559,13 +1560,22 @@ impl ScriptedBrain {
     /// Effective merged allocation for `view.turn`, combining any explicit `self.allocation`
     /// with the per-turn merged `gold_floor` and active operation roster cached by
     /// `plan_staged_with_allocation`.
-    fn effective_turn_allocation(&self, view: &PlayerView) -> crate::OperationAllocation {
+    pub(crate) fn effective_turn_allocation(
+        &self,
+        view: &PlayerView,
+    ) -> crate::OperationAllocation {
         match &self.last_turn_allocation {
             Some((turn, cached)) if *turn == view.turn => {
                 let mut merged = self.allocation.with_min_gold_floor(cached.gold_floor);
                 merged
                     .protected_units
                     .extend(cached.protected_units.iter().copied());
+                for (&cid, &constraint) in &cached.reserved_production_cities {
+                    merged
+                        .reserved_production_cities
+                        .entry(cid)
+                        .or_insert(constraint);
+                }
                 merged
             }
             _ => self.allocation.clone(),
@@ -1728,6 +1738,20 @@ impl ScriptedBrain {
         allocation
             .protected_units
             .extend(p.active_operation_protected_units());
+        if let Some((city_id, _, _)) = p.active_defend_operation() {
+            let ordered_item = orders.iter().rev().find_map(|o| match *o {
+                Order::SetProduction { city, item } if city == city_id => Some(item),
+                _ => None,
+            });
+            let constraint = match ordered_item {
+                Some(item) => crate::ProductionConstraint::Item(item),
+                None => crate::ProductionConstraint::Preserve,
+            };
+            allocation
+                .reserved_production_cities
+                .entry(city_id)
+                .or_insert(constraint);
+        }
         if trace.active {
             trace.plan_resolution = p.plan_resolution();
         }
@@ -2210,6 +2234,15 @@ pub(crate) struct Planner<'a> {
     pub allocation: crate::OperationAllocation,
     /// Roster units released by `execute_operation` to home-city defense this turn.
     pub(crate) operation_released_units: BTreeSet<UnitId>,
+    /// Pre-computed initial `Defend` emergency Gold reserve target locked once before
+    /// `operation_buys`, so `defend_city_reserve_for` stays monotone and never flips upward after
+    /// `Defend` frontline upgrades execute.
+    pub(crate) defend_reserve_initial: Option<i32>,
+    /// Units upgraded directly by `OperationKind::Defend` this turn (`defend_upgrade_frontline_units`).
+    /// `defend_city_reserve_for` sums surviving `defend_buy_cities` `BuyItem` costs plus surviving
+    /// `defend_upgrade_units` `UpgradeUnit` costs so `Defend` never breaches its own `gold_floor`
+    /// and post-buy mutations (`enforce_purchase_generation`, `enforce_gold_floor`) stay exact.
+    pub(crate) defend_upgrade_units: BTreeSet<UnitId>,
     pub(crate) plan_refusal: Option<crate::campaign::CampaignRefusal>,
     pub campaign_withdraw: Vec<UnitId>,
     /// Hard's goal-driven plan routes war, peace and purchases (`plan.rs`).
@@ -2283,21 +2316,31 @@ impl<'a> Planner<'a> {
         self.no_gold() || self.allocation.allows_spend(self.gold_left, cost)
     }
 
+    /// Whether `op` registers its roster into `OperationAllocation::protected_units`
+    /// (explicit `operations` gene, committed `OperationKind::Defend`, or `op_ranker`-launched ops).
+    pub(crate) fn operation_registers_allocation(&self, op: &crate::operation::Operation) -> bool {
+        self.decisions.operations > 0
+            || matches!(op.kind, crate::operation::OperationKind::Defend { .. })
+            || op.ranker_attribution.is_some()
+            || self.op_ranker.is_some_and(|c| !c.weights.is_zero())
+    }
+
     pub(crate) fn unit_protected_by_allocation(&self, id: UnitId) -> bool {
         self.allocation.protected_units.contains(&id)
-            || (self.decisions.operations > 0
-                && !self.operation_released_units.contains(&id)
-                && self.operation().is_some_and(|op| op.roster.contains(&id)))
+            || (!self.operation_released_units.contains(&id)
+                && self.operation().is_some_and(|op| {
+                    self.operation_registers_allocation(op) && op.roster.contains(&id)
+                }))
     }
 
     /// Active running operation roster units not released to home-city defense this turn.
     pub(crate) fn active_operation_protected_units(&self) -> Vec<UnitId> {
-        if self.decisions.operations == 0 {
-            return Vec::new();
-        }
         let Some(op) = self.operation() else {
             return Vec::new();
         };
+        if !self.operation_registers_allocation(op) {
+            return Vec::new();
+        }
         op.roster
             .iter()
             .copied()
@@ -2405,6 +2448,8 @@ impl<'a> Planner<'a> {
             campaigns: Default::default(),
             allocation: Default::default(),
             operation_released_units: BTreeSet::new(),
+            defend_reserve_initial: None,
+            defend_upgrade_units: BTreeSet::new(),
             plan_refusal: None,
             campaign_withdraw: Vec::new(),
             plan_routing: false,
@@ -2704,8 +2749,9 @@ impl<'a> Planner<'a> {
             .sum()
     }
 
-    /// Gold the AI keeps in hand before buying or upgrading.
-    pub fn gold_reserve(&self) -> i32 {
+    /// Gold reserve held by economy/faction/allocation passes excluding the active operation's
+    /// own reserve (`operation_reserve()`).
+    pub(crate) fn gold_reserve_without_operation(&self) -> i32 {
         if self.no_gold() {
             return 0;
         }
@@ -2716,8 +2762,15 @@ impl<'a> Planner<'a> {
             .max(self.age_card_savings)
             .max(self.allocation.gold_floor)
             + self.modernization_savings
-            + self.operation_reserve()
             + self.air_guard_upgrade_gold()
+    }
+
+    /// Gold the AI keeps in hand before buying or upgrading.
+    pub fn gold_reserve(&self) -> i32 {
+        if self.no_gold() {
+            return 0;
+        }
+        self.gold_reserve_without_operation() + self.operation_reserve()
     }
 
     /// Whether enemy aircraft are known to threaten us this turn (`air::front`).
@@ -2740,7 +2793,7 @@ impl<'a> Planner<'a> {
 
     /// `air_guard_upgrade`: the Gold our Biplanes need to become Fighters, held back from other
     /// spending while enemy aircraft are known.
-    fn air_guard_upgrade_gold(&self) -> i32 {
+    pub(crate) fn air_guard_upgrade_gold(&self) -> i32 {
         if self.difficulty == AiDifficulty::Easy {
             return 0;
         }
