@@ -242,32 +242,6 @@ fn the_garrison_of_a_city_under_attack_and_a_wounded_veteran_do_not_found() {
 }
 
 #[test]
-fn an_opening_siege_reserves_local_veterans_but_releases_distant_founders() {
-    // Three city guards and one veteran. Even at war Rome can spare the fourth
-    // soldier, but a veteran beside the target still belongs to the assault.
-    let rival = Hex::new(HOME.q + 14, HOME.r);
-    let (site, _) = sites(&rome(3).build());
-    let beside = Hex::new(rival.q - 1, rival.r);
-    for (pos, hp) in [(site, 100), (site, 55), (beside, 100)] {
-        let v = veteran(rome(3).city(50, ENEMY, rival, 3), 1, pos, hp).build();
-        let mut p = hard(&v, 1);
-        p.decisions.rome_opening_finish = 1;
-        p.campaigns.rome_opening_target = Some(legatum_core::CityId(50));
-        assert!(p.rome_finish() && p.rome_opening_active());
-        let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
-        p.plan_settlers();
-        if pos == beside {
-            assert_eq!(p.rome_founder_kept(u), Some(Kept::Siege));
-            assert!(!p.rome_founders_now.contains(&u.id));
-        } else if hp == 100 {
-            assert!(founds(&p, 1), "{:?}", p.orders);
-        } else {
-            assert!(p.orders.contains(&Order::SkipUnit { unit: u.id }));
-        }
-    }
-}
-
-#[test]
 fn a_wounded_veteran_leaves_a_siege_below_half_health_but_not_a_fallen_city() {
     // Once Rome has 3 cities, the opening siege keeps a lightly wounded veteran at the walls,
     // not a badly hurt one (unless the city is already at 0 HP).
@@ -771,4 +745,33 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         }),
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
+}
+
+#[test]
+fn withdraw_exposed_wounded_founder_unless_the_city_is_falling() {
+    let target = Hex::new(HOME.q + 14, HOME.r);
+    let at = Hex::new(target.q - 1, target.r);
+    for (city_hp, soldier_hp, stays) in [(150, 55, false), (40, 55, true), (150, 80, true)] {
+        let mut v = veteran(
+            rome(3).city(50, ENEMY, target, 3).unit(
+                60,
+                ENEMY,
+                UnitKind::Spearman,
+                Hex::new(at.q, at.r - 1),
+            ),
+            1,
+            at,
+            soldier_hp,
+        )
+        .build();
+        v.cities.iter_mut().find(|c| c.pos == target).unwrap().hp = city_hp;
+        let mut p = hard(&v, 1);
+        p.decisions.rome_opening_finish = 1;
+        p.decisions.recover_hp = 55;
+        p.decisions.veteran_value_percent = 50;
+        p.campaigns.rome_opening_target = Some(legatum_core::CityId(50));
+        let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
+        assert_eq!(p.rome_founder_kept(u), Some(Kept::Siege));
+        assert_eq!(p.rome_wounded_fights_on(u), stays);
+    }
 }

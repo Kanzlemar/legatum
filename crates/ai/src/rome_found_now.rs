@@ -67,8 +67,10 @@ impl Planner<'_> {
         if self.rome_garrison_alarm(u) {
             return Some(Kept::Garrison);
         }
-        // Keep the opening wing together near its target. Distant veterans can heal
-        // or settle while it fights, unless the active campaign needs them below.
+        // Gene `rome_opening_march`: while Rome still has fewer than 6 cities and a 5+ melee
+        // army (or 2+ wing recruits), rotate newly promoted veterans out to found cities #2–#6
+        // instead of holding them hostage at the opening siege (unless the city is about to
+        // fall immediately).
         if let Some(city) = self.rome_opening_city()
             && self.view().at_war(self.view().me, city.owner)
             && !(self.rome_drill() && self.rome_wing_recruits(city.pos) >= 2)
@@ -85,7 +87,7 @@ impl Planner<'_> {
                 .count();
             let about_to_fall = !city.walls && city.hp <= 60 && u.pos.distance(city.pos) <= 2;
             if (own_cities >= 3 && (own_cities >= 6 || free_melee < 5))
-                && u.pos.distance(city.pos) <= 3
+                && (u.pos.distance(city.pos) <= 3 || (self.rome_finish() && !city.walls))
                 || about_to_fall
             {
                 return Some(Kept::Siege);
@@ -125,6 +127,19 @@ impl Planner<'_> {
             return false;
         }
         match self.rome_founder_kept(u) {
+            // A siege veteran exposed to an enemy unit near the target
+            // can still become a founder. Let the normal retreat pass look for
+            // cover unless the assault can finish now.
+            Some(Kept::Siege)
+                if self.rome_wants_more_cities()
+                    && u.hp < self.recover_hp_for(u)
+                    && self.enemy_exposure_key(u.pos).0 > 0
+                    && self
+                        .rome_opening_city()
+                        .is_some_and(|c| c.hp > 60 && c.pos.distance(u.pos) <= 2) =>
+            {
+                false
+            }
             // Gene `rome_opening_finish`: the opening's siege rests its wounded on the spot.
             Some(Kept::Siege) => u.hp >= SIEGE_MIN_HP || self.rome_finish_holds(u),
             Some(_) => true,
