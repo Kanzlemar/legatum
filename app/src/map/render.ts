@@ -59,7 +59,7 @@ export type { Camera } from './view';
 export { worldToScreen } from './view';
 import { drawClosedLand } from './sakokuLand';
 import { drawStationBadge, drawStationLand, stationBadgeAt, stationSites } from './yamRelayStation';
-import { drawBehindTowns, drawWonderArt, drawWonderBadges, builtBoxes, wonderBoxes } from './wonderArt';
+import { type BadgeSpot, drawBehindTowns, drawWonderArt, drawWonderBadges, builtBoxes, wonderBoxes } from './wonderArt';
 import { deathPos, hpAt, type CombatPlan, type FxDeath, type FxGhost, type FxUnitMotion } from './combatFx';
 import { aircraftPassProgress, drawCombatFx, drawSiegeAmbient, drawTownFires, siegeAmbientBox, townFiresBox, type FxView } from './combatFxDraw';
 import { drawTableFx } from './combatFxTable';
@@ -885,7 +885,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   // An unpainted wonder's seal sits above the medallions and farms it may lean over in a crowd (landmarks.ts).
   drawLandmarkSeals(ctx, view, toScreen, hexPx, w, h, dpr, building.length ? (l) => building.some((b) => b.city === l.city) : undefined, fixedLandmarkBoxes, solidLandmarks, names);
   // A natural wonder's bonus, on its tile: above the lens tint and yield icons, under units and banners (folded or as its pill).
-  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...mapCovers, inp.compass] : mapCovers, tokenCovers, folded);
+  if (table && wonderSpots.game !== gameOf(view)) wonderSpots = { game: gameOf(view), spots: new Map() };
+  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...mapCovers, inp.compass] : mapCovers, tokenCovers, folded, table && wonderSpots.spots, !!inp.viewMoves);
 
   // World transform for vector overlays.
   const worldT = () => ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (w / 2 - cam.x * z), dpr * (h / 2 - cam.y * z));
@@ -2275,6 +2276,8 @@ let tablePlates = { game: '', view: '', sides: new Map<number, PlateSide | null>
 const gameOf = (view: PlayerView) => [view.me, view.width, view.height].join();
 /** The spots of the wonders' names on the 3D table, kept the same way. */
 let tableNames = { game: '', spots: new Map<number, number | null>() };
+/** The places of the natural wonders' badges on the 3D table, kept the same way. */
+let wonderSpots = { game: '', spots: new Map<number, BadgeSpot>() };
 /** Which side of its seal each city's name stands on, zoomed out on the 3D table, so that none changes over while the view moves. */
 let farNames = { game: '', spots: new Map<number, number | null>() };
 
