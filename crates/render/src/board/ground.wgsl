@@ -558,15 +558,15 @@ fn standing(p: vec2f) -> f32 {
 // into the grass. `desert` is how much of the land round it is.
 fn crag(p: vec2f, q: vec2f, lie: vec4f, shade: f32, desert: f32, scale: f32) -> vec3f {
     // Planes that face away from the sun are little darker in paint: the board's light shades them, and twice was black.
-    var s = mix(vec3(124.,117.,109.),vec3(116.,108.,100.),smoothstep(.34,.42,shade));
-    s = mix(s,vec3(150.,142.,130.),smoothstep(.6,.92,shade));
+    var s = mix(vec3(128.,117.,103.),vec3(120.,109.,96.),smoothstep(.34,.42,shade));
+    s = mix(s,vec3(156.,143.,124.),smoothstep(.6,.92,shade));
     s = mix(s,mix(vec3(134.,116.,97.),vec3(164.,145.,120.),smoothstep(.4,.9,shade)),.7*desert);
     // Some beds are pale and some dark, and none is as thick as the next.
     let bed = height_at(p)+.16*dot(p,vec2(.8,-.6))+5.*grain(p,.03,scale)+1.2*grain(p,.21,scale);
     let steep = smoothstep(.5,1.3,length(lie.xy)/max(lie.z,.05));
     let beds = grain(vec2(bed,7.3),.23,3.*scale)+.55*grain(vec2(bed,31.7),.71,scale);
     s *= 1.+mix(.14,.34,steep)*beds;
-    s *= mix(vec3(1.),vec3(1.05,1.,.93),clamp(3.*grain(q,.05,scale),-1.,1.));
+    s *= mix(vec3(1.),vec3(1.05,1.,.93),clamp(.4+3.*grain(q,.05,scale),0.,1.));
     let rubble = (1.-smoothstep(.2,.46,lie.w))*(1.-.45*steep);
     let stone = stones(p,scale);
     var scree = mix(vec3(158.,150.,130.),vec3(184.,162.,128.),desert)*(1.+.25*grain(p,.5,scale)+.2*grain(p,1.4,scale));
@@ -661,7 +661,7 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     if rock > 0. {
         let s = crag(p,q,lie,shade,b.z,scale);
         // Only the highest peaks carry snow, but in cold country it lies low, and in a desert there is next to none.
-        let line = .84+.12*b.z-.28*b.w;
+        let line = .79+.18*b.z-.23*b.w;
         let snow = smoothstep(line-.03,line+.04,lie.w+.03*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
@@ -879,26 +879,36 @@ fn marks_at(p: vec2f) -> vec4f {
     return select(m,vec4(0.),board.marks.z == 0. || any(uv < vec2(0.)) || any(uv > vec2(1.)));
 }
 // A line of the page's that this ground hides from the eye, such as a border behind a ridge: it shows through, fainter.
-// What lies hidden is wherever the line of sight comes out of the ground or goes into it again.
+// What lies hidden is wherever the line of sight comes out of the ground or goes into it again. Ground seen nearly edge
+// on would leave a thread of the line, so there it counts too, less and less, where it runs just below the ground.
 fn hidden_line(p: vec3f) -> vec4f {
     let down = p.z-3.;
-    if board.marks.z == 0. || down < 8. { return vec4(0.); }
+    if board.marks.z == 0. || down < 5. { return vec4(0.); }
     let way = normalize(p-board.eye);
     let step_ = way*min(down/max(-way.z,.05),110.)/20.;
     var at = p;
     var over = -.01;
+    var line = vec4f(0.);
     for (var i = 0; i < 20; i++) {
         at += step_;
         let next = at.z-height_at(at.xy);
+        var q = at.xy;
+        var share = smoothstep(-2.4,-.6,next)*(1.-smoothstep(.3,.5,abs(next-over)/length(step_)));
         if (next > 0.) != (over > 0.) {
-            let uv = (at.xy-step_.xy*next/(next-over)-board.marks.xy)/board.marks.zw;
-            if any(uv < vec2(0.)) || any(uv > vec2(1.)) { return vec4(0.); }
-            let m = textureSampleLevel(marks,clamped,uv,0.);
-            if m.a > .5 { return .7*m*smoothstep(.5,.85,m.a); }
+            q -= step_.xy*next/(next-over);
+            share = 1.;
+        } else if next > 0. {
+            share = 0.;
         }
         over = next;
+        if share <= 0. { continue; }
+        let uv = (q-board.marks.xy)/board.marks.zw;
+        if any(uv < vec2(0.)) || any(uv > vec2(1.)) { break; }
+        let m = textureSampleLevel(marks,clamped,uv,0.);
+        let here = .7*share*smoothstep(.5,.85,m.a)*m;
+        if here.a > line.a { line = here; }
     }
-    return vec4(0.);
+    return line;
 }
 // The stored paint at a place, as `painted` gives it: at the right fineness, or the next that is painted here.
 fn stored(p: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
