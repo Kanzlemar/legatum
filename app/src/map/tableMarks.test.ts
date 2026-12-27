@@ -4,7 +4,7 @@ import { hexToPixel, tileIndex } from '../hex';
 import type { Faction, Hex, PlayerView, UnitView } from '../types';
 import { CITY_TIERS, cityTier } from './cityArt';
 import { HEX_SIZE } from './grid';
-import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, slidePlate, TOWN_SCALE, townBox, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
@@ -431,6 +431,18 @@ describe('the plates of towns', () => {
     // The falls and the Causeway have a crest along the far edge, which may stand up behind the lower half of the label.
     expect(gap).toBeGreaterThan(['VictoriaFalls', 'GiantsCauseway', 'IguazuFalls'].includes(kind) ? -13 : -2);
     expect(gap).toBeLessThan(12);
+  });
+
+  it.each([1, 1.25, 1.9, 2.6].flatMap((zoom) => (['hamlet', 'town', 'city', 'metropolis'] as const).flatMap((size) => [[6, 4], [5, 4]].map(([q, r]) => [zoom, size, q, r] as const))))('the label of Mount Fuji stays over the peak beside a town, at %fx beside a %s on %i,%i', (zoom, size, q, r) => {
+    const at = hexToPixel({ q: 5, r: 5 }, HEX_SIZE), on = new Board(tableStandIn(20, 20, 80, (x, y) => LEVEL_GROUND + Math.max(0, 50 - 2 * Math.hypot(x - at.x, y - at.y))));
+    const c: Camera = { ...at, zoom, table: { lean: 50, turn: 0, board: on } }, v = view([]), pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
+    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'MountFuji';
+    const town = townCore(c, W, H, { q, r }, size), peak = worldToScreen(c, W, H, at.x, at.y);
+    drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [town])();
+    const [pill] = pills;
+    expect(meet(pill!, town)).toBe(0);
+    expect(pill!.y + pill!.h).toBeLessThan(peak.y + 2);
+    expect(Math.abs(pill!.x + pill!.w / 2 - peak.x)).toBeLessThanOrEqual(pill!.w / 2 + 1e-9);
   });
 
   it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {

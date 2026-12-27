@@ -163,7 +163,8 @@ type Cover = { x: number; y: number; w: number; h: number };
  * and are never given way to while any slot clears them; `soft` covers (resting unit counters) are avoided when possible.
  * `overUnit` says the chosen slot still meets a counter, so the pill is drawn above the units. When every slot touches a
  * hard cover (zoomed out, the pill is wider than its hex), the least covered one: the bonus never vanishes.
- * On the 3D table its places are `table`'s and no others: the middle of the hex lies on the wonder itself.
+ * On the 3D table its places are `table`'s and no others: the middle of the hex lies on the wonder itself. There it may slide by half its width,
+ * and still touches the line over the wonder's top.
  */
 export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, yieldsOn: boolean, hard: readonly Cover[], soft: readonly Cover[] = [], table?: TableSlots): { x: number; y: number; overUnit: boolean } | undefined {
   const kept = table?.kept;
@@ -176,7 +177,7 @@ export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, 
   const options = slots.map((dy) => {
     const y = cy + dy, top = y - L.height / 2;
     // A pill grazing a town or banner beside it slides a little away, staying on its own hex.
-    const bx = x + (kept ? kept.aside : clusterShift(x, top, L.width, L.height, r, H));
+    const bx = x + (kept ? kept.aside : clusterShift(x, top, L.width, L.height, r, H, table && L.width / 2));
     const box = { x: bx - L.width / 2, y: top, w: L.width, h: L.height };
     return { x: bx, y, hard: H.reduce((sum, c) => sum + area(c, box), 0), soft: S.reduce((sum, c) => sum + area(c, box), 0) };
   });
