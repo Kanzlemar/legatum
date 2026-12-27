@@ -242,6 +242,33 @@ impl Planner<'_> {
         i64::from(u.hp) * 1000 / i64::from(worst.max(1))
     }
 
+    // A speculative reserve march should not cancel a camp capture already
+    // chosen by the military planner. Actual garrison needs still take priority.
+    fn ordered_camp_capture(&self, u: &UnitView) -> bool {
+        self.rome_camp_cities_on()
+            && self.orders.iter().any(|order| {
+                let Order::MoveUnit { unit, to } = order else {
+                    return false;
+                };
+                *unit == u.id
+                    && u.pos.distance(*to) == 1
+                    && self
+                        .view()
+                        .barbarian_camps
+                        .iter()
+                        .any(|c| c.visible && c.pos == *to)
+                    && self.rome_legal_camp_site(*to)
+                    && self
+                        .ctx
+                        .enemy_units
+                        .iter()
+                        .any(|e| e.owner.is_barbarian() && e.military && e.pos == *to)
+                    && self
+                        .melee_forecast(u, *to)
+                        .is_some_and(|f| f.win_chance == 100 && f.loss_chance == 0)
+            })
+    }
+
     /// Bring a garrison and reserves to the threatened city before the enemy can hit it.
     /// No forecast assumes a peaceful rival's unsubmitted orders; this only stages visible
     /// defenders against a legal declaration or an army already at war.
@@ -334,6 +361,7 @@ impl Planner<'_> {
                 .filter(|u| !self.rome_founders_now.contains(&u.id))
                 .filter(|u| !self.ctx.own_cities.iter().any(|c| c.pos == u.pos))
                 .filter(|u| u.pos.distance(city.pos) > 1 && u.pos.distance(city.pos) <= 5)
+                .filter(|u| !self.ordered_camp_capture(u))
                 .filter_map(|u| {
                     let dest = u
                         .pos
@@ -2164,6 +2192,55 @@ mod tests {
         p.opponents = Some(&assessments);
         assert!(p.recent_surprise_war(ENEMY));
         assert!(!p.recent_surprise_war(legatum_core::PlayerId(3)));
+    }
+
+    #[test]
+    fn speculative_defence_preserves_only_certain_roman_camp_captures() {
+        use legatum_core::{Faction, PlayerId, view::BarbarianCampView};
+        let camp = Hex::new(11, 8);
+        let attack = Order::MoveUnit {
+            unit: UnitId(1),
+            to: camp,
+        };
+        for case in [
+            "finish",
+            "guard survives",
+            "fog",
+            "illegal",
+            "disabled",
+            "empty camp",
+        ] {
+            let mut v = ViewBuilder::new(28, 16)
+                .faction(Faction::Rome)
+                .city(1, ME, Hex::new(6, 8), 3)
+                .unit(1, ME, UnitKind::Spearman, Hex::new(10, 8))
+                .unit(2, ME, UnitKind::Spearman, Hex::new(6, 8))
+                .unit(3, ENEMY, UnitKind::Spearman, Hex::new(24, 8))
+                .unit(4, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
+                .build();
+            v.units[0].hp = 49;
+            v.units[3].hp = if case == "guard survives" { 100 } else { 20 };
+            if case == "empty camp" {
+                v.units.pop();
+            }
+            if case == "illegal" {
+                v.failed_city_sites.insert(camp);
+            }
+            v.barbarian_camps.push(BarbarianCampView {
+                pos: camp,
+                visible: case != "fog",
+            });
+            let mut p = planner(&v);
+            p.decisions.rome_camp_cities = i32::from(case != "disabled");
+            p.unit_order(UnitId(1), attack.clone());
+            p.stage_supported_defence(&v.cities[0], &[&v.units[2]]);
+            assert_eq!(
+                p.orders.contains(&attack),
+                case == "finish",
+                "{case} {:?}",
+                p.orders
+            );
+        }
     }
 
     /// The peace-time supported-defence stand does not recall the
