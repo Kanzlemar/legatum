@@ -100,6 +100,7 @@ fn solid(w: vec3f, n: vec3f, c: Corner, s: Stand) -> Solid {
 }
 @vertex fn still(c: Corner, s: Stand) -> Solid {
     var v = solid(blown(placed(c.p,s),s.at.xyz,s.blend),c.n.xyz,c,s);
+    v.tint = vec4(v.tint.rgb*ruffled(s.at.xy,s.blend),v.tint.w);
     v.extra.z = max(v.extra.z,s.owner.w);
     v.fires = s.rows.x|(s.rows.y<<16u);
     return v;

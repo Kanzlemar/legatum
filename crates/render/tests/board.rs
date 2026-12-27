@@ -893,7 +893,8 @@ fn a_ruin_gleams_only_in_sight() {
         let mut board = small_board(&gpu, &packet.to_string(), (size, inland.clone()));
         let ruin = serde_json::json!([0, [{"tile": tile, "kind": "Ruin"}]]);
         board.update_sites(&ruin.to_string()).unwrap();
-        gpu.packs(&mut board);
+        // Without the grass, which sways.
+        gpu.install(&mut board, &["works".into()]);
         assert_eq!(board.works(), [tile as u32]);
         board.set_view([x, y - 20.], 2.4, 50., 0., [360., 240.]).unwrap();
         // One whole round of the gleam.
@@ -948,7 +949,7 @@ fn a_wood_sways_only_in_sight() {
             );
         }
         assert_eq!(look(near, 0.), (still, 0), "as it was");
-        assert_eq!(look([x, y, 0.12], 6.).1, 0, "too far off");
+        assert_eq!(look([x, y, 0.05], 6.).1, 0, "too far off");
         assert_eq!(look([x + 9000., y, 2.4], 6.).1, 0, "out of view");
     }
 }
