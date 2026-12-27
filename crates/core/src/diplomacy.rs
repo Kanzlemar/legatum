@@ -93,6 +93,7 @@ pub const MAX_DEAL_GOLD: i32 = 999;
 pub const MAX_DEAL_GPT: i32 = 999;
 pub const MAX_DEAL_FOOD: i32 = 999;
 pub const FOOD_DEAL_TURNS: u32 = crate::data::RESOURCE_DEAL_TURNS;
+const FOOD_SHORTFALL: &str = "Insufficient connected Food surplus to complete the deal";
 pub const NO_TRADE_ROUTE: &str = "Trade requires a road connection that avoids enemy territory";
 /// The most supply of one strategic resource an offer may lease either way.
 pub const MAX_DEAL_RESOURCE: i32 = 99;
@@ -2512,11 +2513,13 @@ pub fn resolve_boundary(
     });
     let checkpoint = accepting_bundle.then(|| after.clone());
     let start = events.len();
-    let mut blocked = BTreeSet::new();
-    while let Some(id) = resolve_boundary_pass(before, after, orders, pre_sale, events, &blocked) {
+    let mut blocked = BTreeMap::new();
+    while let Some((id, reason)) =
+        resolve_boundary_pass(before, after, orders, pre_sale, events, &blocked)
+    {
         // Reject one more indivisible bundle on each retry. Roll back *all*
         // consequences, including payments, calls, treaty IDs and report events.
-        assert!(blocked.insert(id));
+        assert!(blocked.insert(id, reason).is_none());
         after.clone_from(checkpoint.as_ref().expect("accepted commercial treaty"));
         events.truncate(start);
     }
@@ -2547,8 +2550,8 @@ fn resolve_boundary_pass(
     orders: &BTreeMap<PlayerId, &[Order]>,
     pre_sale: Option<&GameState>,
     events: &mut Vec<Event>,
-    blocked: &BTreeSet<ProposalId>,
-) -> Option<ProposalId> {
+    blocked: &BTreeMap<ProposalId, &'static str>,
+) -> Option<(ProposalId, &'static str)> {
     let mut funding = pre_sale.cloned();
     let mut d = after.diplomacy.take()?;
     let mut bundles: Vec<Bundle> = Vec::new();
@@ -2827,7 +2830,7 @@ fn resolve_boundary_pass(
                 fund.diplomacy = Some(d.clone());
                 for bundle in bundles.iter().rev() {
                     if !crate::roads::commercial_connected(fund, bundle.proposer, bundle.accepter) {
-                        return Some(bundle.id);
+                        return Some((bundle.id, NO_TRADE_ROUTE));
                     }
                     if let Some(sale) = &bundle.food {
                         fund.diplomacy
@@ -2836,7 +2839,7 @@ fn resolve_boundary_pass(
                             .food_deals
                             .truncate(bundle.prior_sales);
                         if crate::food::exportable(fund, sale.from, sale.to) < sale.food_per_turn {
-                            return Some(bundle.id);
+                            return Some((bundle.id, FOOD_SHORTFALL));
                         }
                     }
                 }
@@ -2994,8 +2997,8 @@ fn resolve_boundary_pass(
                 }
                 let r = d.relation(p.from, p.to).expect("validated pair");
                 let overtaken = unilateral.contains(&pair(p.from, p.to));
-                let reason = if blocked.contains(&p.id) {
-                    Some(NO_TRADE_ROUTE.to_owned())
+                let reason = if let Some(&reason) = blocked.get(&p.id) {
+                    Some(reason.to_owned())
                 } else if overtaken || r.version != p.relation_version {
                     Some("Relationship changed or a unilateral exit was ordered".to_string())
                 } else if !after.player(p.proposer).alive {
@@ -3618,7 +3621,7 @@ fn deal_short_at_boundary(
     } else if food_payment(p, player)
         .is_some_and(|f| crate::food::exportable(&market, f.from, f.to) < f.food_per_turn)
     {
-        Some("Insufficient connected Food surplus to complete the deal".to_owned())
+        Some(FOOD_SHORTFALL.to_owned())
     } else {
         deal_gpt_short(&market, deal_gpt_payment(p, player))
             .or_else(|| deal_resources_short(&market, p, player))
