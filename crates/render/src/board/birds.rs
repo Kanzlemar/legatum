@@ -135,9 +135,9 @@ impl Flock {
             };
             let at = place(self.since, there);
             let next = place(self.since + 0.1, there - 0.1 * goes);
-            // A few wingbeats now and then, and long glides between them.
+            // Wingbeats for about half of the time, and glides between them.
             let turn = (self.since / (6. + 4. * luck(k, 27)) + luck(k, 28)).fract();
-            let gate = smooth(0., 0.06, turn) * (1. - smooth(0.2, 0.28, turn));
+            let gate = smooth(0., 0.06, turn) * (1. - smooth(0.45, 0.53, turn));
             let beat = gate * (TAU * 1.3 * self.since + 6. * luck(k, 29)).sin();
             let rise = (0.25 * self.since + 5. * luck(k, 30)).sin();
             let climb = Self::away(self.since, there).abs();
@@ -149,7 +149,7 @@ impl Flock {
                 ],
                 turn: (next[1] - at[1]).atan2(next[0] - at[0]),
                 wide: WIDE * (0.88 + 0.24 * luck(k, 32)) * size,
-                beat: 0.42 * beat,
+                beat: 0.6 * beat,
                 bank: 0.3 * way * (1. - climb).max(0.),
             });
         }

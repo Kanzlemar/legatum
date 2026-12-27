@@ -30,8 +30,8 @@ const HALF = array<vec2f,15>(
     let p = b.at+vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);
     let tilt = -bend+b.bank;
     let n = normalize(vec3(-s*tilt,c*tilt,1.));
-    // White with dark tips, which show over a dark wood and pale water alike.
-    let color = mix(vec3(.74,.73,.69),vec3(.05,.047,.045),f32(out > .4));
+    // Dark, a little less so on the back and the arms.
+    let color = mix(vec3(.050,.041,.034),vec3(.018,.016,.015),smoothstep(.1,.4,out));
     return Wing(board.view*vec4(p,1.),p,n,color);
 }
 @fragment fn bird_color(v: Wing) -> @location(0) vec4f {
