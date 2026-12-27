@@ -1551,6 +1551,7 @@ fn extend_air(
         .filter_map(|o| match o {
             Order::AirStrike { plane, .. }
             | Order::Rebase { plane, .. }
+            | Order::AirHeal { plane }
             | Order::AirRecon { plane, .. }
             | Order::UpgradeAircraft { plane, .. } => Some(*plane),
             _ => None,
@@ -1571,6 +1572,7 @@ fn extend_air(
         let plane = match &order {
             Order::AirStrike { plane, .. }
             | Order::Rebase { plane, .. }
+            | Order::AirHeal { plane }
             | Order::AirRecon { plane, .. }
             | Order::UpgradeAircraft { plane, .. } => Some(*plane),
             _ => None,
