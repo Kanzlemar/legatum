@@ -871,7 +871,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), at: new Map() };
   const steady = (mark: string) => table ? holding(heldMarks.at, mark, !!inp.viewMoves) : undefined;
   const yieldCovers = displacedImpCovers.length ? [...mapCovers, ...displacedImpCovers] : mapCovers;
-  const folded = overlays.yields ? foldedBonuses(inp.yieldTiles ?? [], cam, w, h, view.width, yieldCovers, tokenCovers, steady('bonus')) : new Set<number>();
+  // On the 3D table the pill has places of its own, over the wonder and at its foot, and keeps to them.
+  const folded = overlays.yields && !table ? foldedBonuses(inp.yieldTiles ?? [], cam, w, h, view.width, yieldCovers, tokenCovers) : new Set<number>();
   const yieldTiles = (inp.yieldTiles ?? []).map((t) => t.bonus && !folded.has(t.index) ? { ...t, bonus: undefined } : t);
   if (yieldTiles.length) drawYieldIcons(ctx, yieldTiles, cam, w, h, view.width, dpr, look, inp.lens === 'settle', yieldCovers, steady('yields'));
   // Banner positions are known up front so the resource medallions below them can keep clear.

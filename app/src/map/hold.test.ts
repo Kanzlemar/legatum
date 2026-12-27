@@ -1,10 +1,13 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { hexToPixel } from '../hex';
 import type { PlayerView } from '../types';
+import { HEX_SIZE } from './grid';
 import { type Held, holding } from './hold';
 import { drawResourceIcons } from './resourceIcons';
-import { foldedBonuses } from './yieldIcons';
+import { drawYieldIcons } from './yieldIcons';
 
-vi.mock('../icons', async (original) => ({ ...await original<object>(), resourceArtSprite: () => ({ width: 32, height: 32 }) }));
+vi.mock('../icons', async (original) => ({ ...await original<object>(), resourceArtSprite: () => ({ width: 32, height: 32 }), tintedIcon: () => ({ width: 16, height: 16 }) }));
+afterEach(() => vi.unstubAllGlobals());
 const cover = { x: 380, y: 200, w: 40, h: 100 };
 
 it('a place is kept while the view moves, grows with the hexes, and is chosen again at rest', () => {
@@ -39,8 +42,21 @@ it('a resource stays on its spot while a piece passes over it, and makes way onc
   expect(at(false, true)).toEqual(aside);
 });
 
-it('a wonder keeps its bonus among the yield icons, or on its own badge, while the view moves', () => {
-  const places = new Map<string, Held>(), tile = { index: 0, yields: [{ kind: 'food' as const, value: 1 }], bonus: 'food' as const, faded: false };
-  const folds = (over: boolean, moves: boolean) => foldedBonuses([tile], { x: 0, y: 0, zoom: 1.8 }, 800, 600, 1, [], over ? [{ x: 300, y: 200, w: 200, h: 200 }] : [], holding(places, 'bonus', moves)).has(0);
-  expect([folds(false, true), folds(true, true), folds(true, false), folds(false, true)]).toEqual([true, true, false, false]);
+it('yield icons keep their place while the view moves, grow with the hexes, and make way at rest', () => {
+  const at: number[][] = [], tile = { index: 0, yields: [{ kind: 'food' as const, value: 1 }], faded: false }, places = new Map<string, Held>();
+  const ctx = new Proxy({} as Record<PropertyKey, unknown>, { get: (t, k) => t[k] ?? ((...a: number[]) => { if (k === 'drawImage') at.push([a[1]! + a[3]! / 2 - 400, a[2]! + a[4]! / 2 - 300]); }), set: (t, k, v) => { t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
+  vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => new Proxy({}, { get: () => () => {}, set: () => true }) }) });
+  const icon = (zoom: number, over: boolean, moves: boolean) => {
+    at.length = 0;
+    drawYieldIcons(ctx, [tile], { x: hexToPixel({ q: 0, r: 0 }, HEX_SIZE).x, y: hexToPixel({ q: 0, r: 0 }, HEX_SIZE).y, zoom }, 800, 600, 1, 1, 'atlas', false, over ? [{ x: 390, y: 300, w: 60, h: 60 }] : [], holding(places, 'yields', moves));
+    return at.at(-1);
+  };
+  const start = icon(1.25, false, true)!;
+  expect(start).toBeDefined();
+  expect(icon(1.25, true, true)).toEqual(start);
+  const larger = icon(1.5, true, true)!;
+  expect(larger[1]).toBeGreaterThan(start[1]!); expect(larger[1]).toBeLessThan(start[1]! * 1.4);
+  const aside = icon(1.25, true, false);
+  expect(aside).not.toEqual(start);
+  expect(icon(1.25, false, true)).toEqual(aside);
 });

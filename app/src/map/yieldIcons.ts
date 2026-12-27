@@ -140,7 +140,7 @@ function clusterRect(tile: LensTile, cam: Camera, width: number, height: number,
  * the hex, and no unit counter (`units`, screen rects) sits on the cluster. Every other wonder tile keeps its pill, which
  * steps clear of counters or draws above them, so the bonus is always readable and always shown exactly once.
  */
-export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, covers: readonly Rect[] = [], units: readonly Rect[] = [], hold: Hold = afresh): Set<number> {
+export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, covers: readonly Rect[] = [], units: readonly Rect[] = []): Set<number> {
   const out = new Set<number>();
   if (yieldDetail(HEX_SIZE * cam.zoom) !== 'icons') return out;
   const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -149,7 +149,7 @@ export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: nu
     const rect = clusterRect(tile, cam, width, height, mapWidth, covers);
     // A counter's rank chip hangs below its square (half its height again), plus the clear gap the pill keeps (wonderBadgeAt).
     const pad = Math.max(4, HEX_SIZE * cam.zoom * 0.12);
-    if (rect && hold(tile.index, 1, () => !units.some((u) => hit({ x: u.x - pad, y: u.y - pad, w: u.w + pad * 2, h: u.h * 1.5 + pad * 2 }, rect)))) out.add(tile.index);
+    if (rect && !units.some((u) => hit({ x: u.x - pad, y: u.y - pad, w: u.w + pad * 2, h: u.h * 1.5 + pad * 2 }, rect))) out.add(tile.index);
   }
   return out;
 }
