@@ -1787,6 +1787,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   // Keyboard panning.
   useEffect(() => {
     const keys = new Set<string>();
+    // Pressed since the last step: a short press may come and go before any frame is drawn.
+    const fresh = new Set<string>();
     let keyToken = 0;
     const clearKeys = () => {
       keys.clear();
@@ -1797,6 +1799,16 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       keys.clear();
       keyToken = 0;
       if (tok) cameraDriver.cancelIf(tok);
+    };
+    const step = () => {
+      fresh.clear();
+      const mid = { x: size.current.w / 2, y: size.current.h / 2 }, to = { ...mid };
+      if (keys.has('w') || keys.has('arrowup')) to.y += 14;
+      if (keys.has('s') || keys.has('arrowdown')) to.y -= 14;
+      if (keys.has('a') || keys.has('arrowleft')) to.x += 14;
+      if (keys.has('d') || keys.has('arrowright')) to.x -= 14;
+      Object.assign(cam.current, panned(cam.current, size.current, mid, to));
+      dirty.current = true;
     };
     const panKeys = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
     const down = (e: KeyboardEvent) => {
@@ -1813,23 +1825,20 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
             if (!cameraDriver.is(tok)) return;
             // Focus or an overlay may change while a pan key is still held down.
             if (!gameplayFocusAllowed(document.activeElement, 'arrowup')) { stop(); return; }
-            const mid = { x: size.current.w / 2, y: size.current.h / 2 }, to = { ...mid };
-            if (keys.has('w') || keys.has('arrowup')) to.y += 14;
-            if (keys.has('s') || keys.has('arrowdown')) to.y -= 14;
-            if (keys.has('a') || keys.has('arrowleft')) to.x += 14;
-            if (keys.has('d') || keys.has('arrowright')) to.x -= 14;
-            Object.assign(cam.current, panned(cam.current, size.current, mid, to));
-            dirty.current = true;
+            step();
             if (keys.size) setRaf(requestAnimationFrame(tick));
             else done();
           };
           setRaf(requestAnimationFrame(tick));
         });
       }
+      if (!keys.has(k)) fresh.add(k);
       keys.add(k);
     };
     const up = (e: KeyboardEvent) => {
-      keys.delete(e.key.toLowerCase());
+      const k = e.key.toLowerCase();
+      if (keys.has(k) && fresh.has(k) && gameplayFocusAllowed(document.activeElement, 'arrowup')) step();
+      keys.delete(k);
       if (!keys.size) stop();
     };
     const focusChanged = () => { if (!gameplayFocusAllowed(document.activeElement, 'arrowup')) stop(); };
