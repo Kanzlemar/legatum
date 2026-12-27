@@ -3,7 +3,10 @@ import type { Event, PlayerView } from '../types';
 /**
  * What a renderer upload shows that `view` does not: the one place the 3D map's privacy rule is checked. The unit tests
  * call it on recorded uploads and mapSurface.spec.ts serializes it into the hosted page, so it uses nothing outside its body.
- *   - Terrain is exactly the view's explored tiles, with unexplored ones sent as null and no extra field but its natural wonders.
+ *   - Terrain is exactly the view's explored tiles, with unexplored ones sent as null and no extra fields except its sorted natural
+ *     `wonders` and optional sorted `resources` list. In `resources`, mineral deposits (`Stone`, `Copper`, `Iron`, `Coal`, `Niter`,
+ *     `Silicon`) need the tile only explored (live or remembered, and already tech-revealed by `view`), while live-only entries (none
+ *     yet; future `Fish`) need the tile explored and in sight now.
  *   - Shores and rivers follow explored tiles only (`shore`).
  *   - A unit stands on a tile in sight now.
  *   - A town is one the view lists on that explored tile, in sight or remembered: its size, its health, its owner's age and whether Walls

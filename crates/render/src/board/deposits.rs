@@ -3,26 +3,42 @@
 //! Each visible mineral deposit (`Copper`, `Iron`, `Stone`, `Coal`, `Niter`, `Silicon`) gets its own
 //! geological silhouette and atlas-muted mineral palette built as a self-contained procedural [`Pack`],
 //! so outcrops share the board's lighting, shadows, ground-blend skirts, and fog washing without extra
-//! asset fetches. Outcrops are placed only for deposits already present in the seat's filtered [`Sight`].
+//! asset fetches. Outcrops are placed only for mineral deposits already present in the seat's filtered
+//! [`Sight`], tucked into hex corner pockets clear of even the widest unit base and dynamically shrunk
+//! or skipped against active stands in `room`.
 use super::pack::{Corner, Level, Model, Pack, Pictures};
-use super::packets::{Resource as Deposit, Sight};
+use super::packets::{Deposit, Sight};
 use super::scatter::{self, from_road};
 use crate::geom;
 use crate::noise::rnd;
 use std::collections::BTreeMap;
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, PI, TAU};
 use std::sync::OnceLock;
 use wgpu::{Extent3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo};
 
 pub const PACK_NAME: &str = "deposits";
-/// Minimum clearance from a hex's center so no part of a rotated rock cuts into an infantry unit's base disc (radius 10.836).
+/// Clearance from hex center for the widest unit manifest base (radius 20.0 + 1.0 margin).
+pub const WIDE_STAND: f32 = 21.0;
+/// Fallback minimum clearance from hex center when roads/rivers/works block every wide-stand corner;
+/// runtime `Outcrop::clear_scale` still shrinks or skips any outcrop entered by a wider unit's `base + 1`.
 pub const UNIT_STAND: f32 = 12.2;
 const HEX_LIMIT: f32 = 29.8;
+/// Minimum shrink ratio before `Outcrop::clear_scale` skips an outcrop covered by a unit stand.
+const MIN_SHRINK: f32 = 0.45;
 const TEX_W: u32 = 256;
 const BAND_H: u32 = 64;
 const TEX_H: u32 = BAND_H * 6;
 /// Buried skirt depth so outcrops never float on steep hill slopes even at 20-degree lean.
 const SKIRT_Z: f32 = -4.2;
+
+const ALL_DEPOSITS: [Deposit; 6] = [
+    Deposit::Stone,
+    Deposit::Copper,
+    Deposit::Iron,
+    Deposit::Coal,
+    Deposit::Niter,
+    Deposit::Silicon,
+];
 
 /// One mineral outcrop standing on a tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +56,43 @@ pub struct Outcrop {
 impl Outcrop {
     pub fn model(&self) -> &'static str {
         model_name(self.deposit, self.main)
+    }
+
+    /// Scale to draw this outcrop at so its full rotated footprint stays at least `s.base + 1.0`
+    /// from every unit stand in `room`. Shrinks down to [`MIN_SHRINK`] of `self.scale`, or returns
+    /// `None` to skip the outcrop if a stand covers it.
+    pub fn clear_scale(&self, room: &[scatter::Stand]) -> Option<f32> {
+        let mut scale = self.scale;
+        let min_scale = self.scale * MIN_SHRINK;
+        let model_r = footprint(self.deposit, self.main).radius;
+        for s in room {
+            let need = s.base + 1.0;
+            let rel = [self.at[0] - s.at[0], self.at[1] - s.at[1]];
+            let center_dist = rel[0].hypot(rel[1]);
+            if center_dist >= need + model_r * scale {
+                continue;
+            }
+            if center_dist < need + 0.25 {
+                return None;
+            }
+            if nearest_to_origin(self.deposit, self.main, rel, scale, self.turn) >= need {
+                continue;
+            }
+            if nearest_to_origin(self.deposit, self.main, rel, min_scale, self.turn) < need {
+                return None;
+            }
+            let (mut lo, mut hi) = (min_scale, scale);
+            for _ in 0..8 {
+                let mid = 0.5 * (lo + hi);
+                if nearest_to_origin(self.deposit, self.main, rel, mid, self.turn) >= need {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            scale = lo;
+        }
+        Some(scale)
     }
 }
 
@@ -98,6 +151,267 @@ fn ground_blend(z: f32) -> u8 {
     // Smoothly melts the buried foot into the hillside paint; upper faces show pure mineral colour.
     let t = ((0.60 - z) / 2.2).clamp(0., 1.);
     (t * t * (3. - 2. * t) * 215.).round() as u8
+}
+
+#[derive(Clone, Copy)]
+struct RockStyle {
+    flat_top: f32,
+    jagged: f32,
+    gloss: u8,
+}
+
+#[derive(Clone, Copy)]
+struct RockLobe {
+    offset: [f32; 2],
+    size: [f32; 3],
+    yaw: f32,
+    sides: usize,
+    v_range: [f32; 2],
+    seed: i64,
+}
+
+#[derive(Clone, Copy)]
+struct CrystalSpire {
+    base: [f32; 3],
+    radius: f32,
+    shaft: f32,
+    tip_extra: f32,
+    lean: [f32; 2],
+    yaw: f32,
+    gloss: u8,
+}
+
+struct ModelSpec {
+    style: RockStyle,
+    lobes: &'static [RockLobe],
+    crystals: &'static [CrystalSpire],
+}
+
+/// Rock-lobe and crystal tables for each `(deposit, main)`. Clusters are elongated along local X
+/// and kept compact along local Y so tangential placement in hex corner pockets clears even a
+/// radius-20 unit base (`WIDE_STAND = 21.0`) while staying inside `HEX_LIMIT`.
+fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
+    const fn lobe(
+        offset: [f32; 2],
+        size: [f32; 3],
+        yaw: f32,
+        sides: usize,
+        v_range: [f32; 2],
+        seed: i64,
+    ) -> RockLobe {
+        RockLobe {
+            offset,
+            size,
+            yaw,
+            sides,
+            v_range,
+            seed,
+        }
+    }
+    const fn spire(
+        base: [f32; 3],
+        radius: f32,
+        shaft: f32,
+        tip_extra: f32,
+        lean: [f32; 2],
+        yaw: f32,
+        gloss: u8,
+    ) -> CrystalSpire {
+        CrystalSpire {
+            base,
+            radius,
+            shaft,
+            tip_extra,
+            lean,
+            yaw,
+            gloss,
+        }
+    }
+
+    // Pale bedded limestone ledges: stepped sedimentary slabs emerging from the slope.
+    const STONE: RockStyle = RockStyle {
+        flat_top: 0.90,
+        jagged: 0.44,
+        gloss: 22,
+    };
+    const STONE_MAIN: &[RockLobe] = &[
+        lobe([-0.6, 0.2], [5.6, 3.6, 4.7], 0.14, 8, [0.0, 1.0], 101),
+        lobe([3.0, -0.8], [4.2, 2.8, 3.3], -0.22, 7, [0.0, 0.95], 102),
+        lobe([-3.4, -0.7], [3.2, 2.3, 2.5], 0.42, 6, [0.0, 0.90], 103),
+    ];
+    const STONE_SIDE: &[RockLobe] = &[
+        lobe([0.0, 0.0], [4.4, 2.9, 3.5], 0.24, 7, [0.0, 1.0], 104),
+        lobe([2.3, 0.8], [2.7, 2.0, 2.2], -0.30, 6, [0.0, 0.92], 105),
+    ];
+
+    // Weathered bronze-copper crags with muted sage-verdigris patina.
+    const COPPER: RockStyle = RockStyle {
+        flat_top: 0.20,
+        jagged: 0.88,
+        gloss: 72,
+    };
+    const COPPER_MAIN: &[RockLobe] = &[
+        lobe([0.0, 0.0], [5.2, 3.5, 6.0], 0.18, 8, [0.0, 1.0], 201),
+        lobe([3.2, 0.7], [3.6, 2.5, 4.2], 0.65, 7, [0.0, 1.0], 202),
+        lobe([-3.1, -0.8], [3.3, 2.4, 3.6], -0.45, 7, [0.0, 0.96], 203),
+    ];
+    const COPPER_SIDE: &[RockLobe] = &[
+        lobe([0.0, 0.0], [4.2, 2.9, 4.5], -0.22, 7, [0.0, 1.0], 204),
+        lobe([-2.3, 0.8], [2.6, 2.0, 2.9], 0.48, 6, [0.0, 0.95], 205),
+    ];
+
+    // Dark metallic iron-slate & muted rust-umber blocky ore ledges.
+    const IRON: RockStyle = RockStyle {
+        flat_top: 0.45,
+        jagged: 0.76,
+        gloss: 62,
+    };
+    const IRON_MAIN: &[RockLobe] = &[
+        lobe([-0.4, 0.1], [5.3, 3.6, 5.5], -0.14, 7, [0.0, 1.0], 301),
+        lobe([3.3, -0.7], [3.8, 2.7, 4.1], 0.36, 6, [0.0, 1.0], 302),
+        lobe([-3.1, 0.9], [3.1, 2.3, 3.2], -0.52, 6, [0.0, 0.94], 303),
+    ];
+    const IRON_SIDE: &[RockLobe] = &[
+        lobe([0.0, 0.0], [4.2, 3.0, 4.2], 0.20, 7, [0.0, 1.0], 304),
+        lobe([2.2, -0.8], [2.6, 2.0, 2.7], -0.40, 6, [0.0, 0.92], 305),
+    ];
+
+    // Glossy charcoal-black cleaved anthracite coal seams & chunky lumps.
+    const COAL: RockStyle = RockStyle {
+        flat_top: 0.36,
+        jagged: 0.82,
+        gloss: 142,
+    };
+    const COAL_MAIN: &[RockLobe] = &[
+        lobe([0.0, 0.0], [5.1, 3.6, 5.2], 0.12, 8, [0.0, 1.0], 401),
+        lobe([-3.1, 0.8], [3.5, 2.6, 3.8], 0.55, 7, [0.0, 1.0], 402),
+        lobe([3.2, -0.7], [3.3, 2.4, 3.5], -0.38, 7, [0.0, 0.96], 403),
+    ];
+    const COAL_SIDE: &[RockLobe] = &[
+        lobe([0.0, 0.0], [4.1, 2.9, 3.9], -0.26, 7, [0.0, 1.0], 404),
+        lobe([-2.1, -0.8], [2.6, 2.0, 2.6], 0.42, 6, [0.0, 0.94], 405),
+    ];
+
+    // Rugged dark-umber rock crag streaked with chalky saltpetre crust & jagged efflorescence.
+    const NITER: RockStyle = RockStyle {
+        flat_top: 0.18,
+        jagged: 0.86,
+        gloss: 26,
+    };
+    const NITER_MAIN: &[RockLobe] = &[
+        lobe([-0.3, 0.1], [5.3, 3.3, 4.9], 0.20, 8, [0.0, 0.88], 501),
+        lobe([3.0, 0.8], [3.6, 2.4, 3.6], -0.35, 7, [0.0, 0.86], 502),
+        lobe([-3.2, -0.7], [3.1, 2.2, 2.9], 0.52, 6, [0.0, 0.82], 503),
+    ];
+    const NITER_MAIN_CRYSTALS: &[CrystalSpire] = &[
+        spire([0.6, -0.2, 1.8], 1.10, 1.9, 0.95, [0.22, -0.14], 0.4, 36),
+        spire([-1.4, 0.5, 1.5], 0.95, 1.6, 0.85, [-0.26, 0.14], 1.6, 36),
+    ];
+    const NITER_SIDE: &[RockLobe] = &[
+        lobe([0.0, 0.0], [4.2, 2.7, 3.8], -0.18, 7, [0.0, 0.86], 504),
+        lobe([2.2, -0.7], [2.6, 1.9, 2.5], 0.45, 6, [0.0, 0.84], 505),
+    ];
+    const NITER_SIDE_CRYSTALS: &[CrystalSpire] = &[spire(
+        [-0.3, 0.2, 1.4],
+        0.90,
+        1.6,
+        0.80,
+        [-0.18, -0.16],
+        0.9,
+        36,
+    )];
+
+    // Cool slate-granite host boulder with bold hexagonal blue-white quartz crystal spires.
+    const SILICON: RockStyle = RockStyle {
+        flat_top: 0.48,
+        jagged: 0.66,
+        gloss: 28,
+    };
+    const SILICON_MAIN: &[RockLobe] = &[
+        lobe([0.0, 0.0], [5.0, 3.6, 3.4], 0.14, 8, [0.0, 0.33], 601),
+        lobe([2.9, 0.7], [3.2, 2.4, 2.4], -0.35, 6, [0.0, 0.33], 602),
+    ];
+    const SILICON_MAIN_CRYSTALS: &[CrystalSpire] = &[
+        spire([0.1, -0.1, 1.7], 1.65, 4.5, 1.95, [0.08, -0.08], 0.2, 174),
+        spire([-1.9, 0.5, 1.3], 1.30, 3.5, 1.55, [-0.26, 0.12], 1.1, 174),
+        spire([2.0, 0.4, 1.2], 1.20, 3.1, 1.45, [0.24, 0.14], 2.0, 174),
+        spire([-0.5, -1.2, 1.1], 1.00, 2.6, 1.25, [-0.10, -0.22], 0.7, 174),
+    ];
+    const SILICON_SIDE: &[RockLobe] = &[lobe(
+        [0.0, 0.0],
+        [3.9, 2.9, 2.6],
+        -0.20,
+        7,
+        [0.0, 0.33],
+        603,
+    )];
+    const SILICON_SIDE_CRYSTALS: &[CrystalSpire] = &[
+        spire([0.0, 0.0, 1.3], 1.35, 3.6, 1.65, [0.14, -0.12], 0.5, 174),
+        spire([-1.3, 0.6, 1.0], 1.00, 2.6, 1.25, [-0.22, 0.16], 1.7, 174),
+    ];
+
+    match (deposit, main) {
+        (Deposit::Stone, true) => ModelSpec {
+            style: STONE,
+            lobes: STONE_MAIN,
+            crystals: &[],
+        },
+        (Deposit::Stone, false) => ModelSpec {
+            style: STONE,
+            lobes: STONE_SIDE,
+            crystals: &[],
+        },
+        (Deposit::Copper, true) => ModelSpec {
+            style: COPPER,
+            lobes: COPPER_MAIN,
+            crystals: &[],
+        },
+        (Deposit::Copper, false) => ModelSpec {
+            style: COPPER,
+            lobes: COPPER_SIDE,
+            crystals: &[],
+        },
+        (Deposit::Iron, true) => ModelSpec {
+            style: IRON,
+            lobes: IRON_MAIN,
+            crystals: &[],
+        },
+        (Deposit::Iron, false) => ModelSpec {
+            style: IRON,
+            lobes: IRON_SIDE,
+            crystals: &[],
+        },
+        (Deposit::Coal, true) => ModelSpec {
+            style: COAL,
+            lobes: COAL_MAIN,
+            crystals: &[],
+        },
+        (Deposit::Coal, false) => ModelSpec {
+            style: COAL,
+            lobes: COAL_SIDE,
+            crystals: &[],
+        },
+        (Deposit::Niter, true) => ModelSpec {
+            style: NITER,
+            lobes: NITER_MAIN,
+            crystals: NITER_MAIN_CRYSTALS,
+        },
+        (Deposit::Niter, false) => ModelSpec {
+            style: NITER,
+            lobes: NITER_SIDE,
+            crystals: NITER_SIDE_CRYSTALS,
+        },
+        (Deposit::Silicon, true) => ModelSpec {
+            style: SILICON,
+            lobes: SILICON_MAIN,
+            crystals: SILICON_MAIN_CRYSTALS,
+        },
+        (Deposit::Silicon, false) => ModelSpec {
+            style: SILICON,
+            lobes: SILICON_SIDE,
+            crystals: SILICON_SIDE_CRYSTALS,
+        },
+    }
 }
 
 struct MeshBuilder {
@@ -164,27 +478,24 @@ impl MeshBuilder {
     }
 
     /// Push a faceted rock lobe with a buried skirt, mid-shoulder ring, upper ridge ring, and closed cap.
-    #[allow(clippy::too_many_arguments)]
-    fn add_rock(
-        &mut self,
-        deposit: Deposit,
-        offset: [f32; 2],
-        rx: f32,
-        ry: f32,
-        high: f32,
-        yaw: f32,
-        sides: usize,
-        flat_top: f32,
-        jagged: f32,
-        gloss: u8,
-        v_range: [f32; 2],
-        seed: i64,
-    ) {
+    fn add_rock(&mut self, deposit: Deposit, style: RockStyle, lobe: RockLobe) {
+        let RockStyle {
+            flat_top,
+            jagged,
+            gloss,
+        } = style;
+        let RockLobe {
+            offset,
+            size: [rx, ry, high],
+            yaw,
+            sides,
+            v_range,
+            seed,
+        } = lobe;
         let (sy, cy) = yaw.sin_cos();
         let rot = |x: f32, y: f32| [offset[0] + cy * x - sy * y, offset[1] + sy * x + cy * y];
         let mut rings: [Vec<([f32; 3], f32, f32)>; 4] = Default::default();
-        let v0 = v_range[0];
-        let v1 = v_range[1];
+        let [v0, v1] = v_range;
         let z_levels = [SKIRT_Z, 0.35 * high, 0.78 * high, high];
         let r_scales = [1.14, 1.0, 0.70 + 0.18 * flat_top, 0.16 + 0.44 * flat_top];
         let tilt_x = (rnd(seed, 1, 71) as f32 - 0.5) * 0.24 * rx * (1. - 0.7 * flat_top);
@@ -257,7 +568,6 @@ impl MeshBuilder {
                 );
             }
         }
-        // Cap the top.
         let top_x = offset[0] + cy * tilt_x - sy * tilt_y;
         let top_y = offset[1] + sy * tilt_x + cy * tilt_y;
         let cap = [top_x, top_y, high * (1. + 0.08 * (1. - flat_top))];
@@ -281,25 +591,21 @@ impl MeshBuilder {
         }
     }
 
-    /// Push a crisp 6-sided quartz crystal prism with pyramidal termination, tilted along `(lean_x, lean_y)`.
-    #[allow(clippy::too_many_arguments)]
-    fn add_crystal(
-        &mut self,
-        deposit: Deposit,
-        base: [f32; 3],
-        radius: f32,
-        shaft: f32,
-        tip_extra: f32,
-        lean: [f32; 2],
-        yaw: f32,
-        gloss: u8,
-    ) {
-        // Local orthonormal frame tilted along `lean`.
+    /// Push a crisp 6-sided quartz crystal prism with pyramidal termination, tilted along `lean`.
+    fn add_crystal(&mut self, deposit: Deposit, spire: CrystalSpire) {
+        let CrystalSpire {
+            base,
+            radius,
+            shaft,
+            tip_extra,
+            lean,
+            yaw,
+            gloss,
+        } = spire;
         let up_raw = [lean[0], lean[1], 1.];
         let ulen = (up_raw[0] * up_raw[0] + up_raw[1] * up_raw[1] + up_raw[2] * up_raw[2]).sqrt();
         let up = [up_raw[0] / ulen, up_raw[1] / ulen, up_raw[2] / ulen];
         let ref_x = [yaw.cos(), yaw.sin(), 0.];
-        // t1 = normalize(ref_x - dot(ref_x, up) * up)
         let d = ref_x[0] * up[0] + ref_x[1] * up[1];
         let t1_raw = [ref_x[0] - d * up[0], ref_x[1] - d * up[1], -d * up[2]];
         let t1_len = (t1_raw[0] * t1_raw[0] + t1_raw[1] * t1_raw[1] + t1_raw[2] * t1_raw[2])
@@ -400,523 +706,36 @@ fn build_model(
     corners: &mut Vec<Corner>,
     indices: &mut Vec<u16>,
 ) -> Model {
+    let spec = model_spec(deposit, main);
     let mut b = MeshBuilder::new(corners.len());
-    match (deposit, main) {
-        // Pale bedded limestone ledges: stepped sedimentary slabs emerging from the slope.
-        (Deposit::Stone, true) => {
-            b.add_rock(
-                deposit,
-                [-0.9, 0.4],
-                6.3,
-                4.4,
-                4.7,
-                0.25,
-                8,
-                0.90,
-                0.48,
-                22,
-                [0.0, 1.0],
-                101,
-            );
-            b.add_rock(
-                deposit,
-                [3.1, -1.7],
-                4.6,
-                3.4,
-                3.3,
-                -0.35,
-                7,
-                0.92,
-                0.42,
-                22,
-                [0.0, 0.95],
-                102,
-            );
-            b.add_rock(
-                deposit,
-                [-3.6, -1.6],
-                3.4,
-                2.7,
-                2.5,
-                0.80,
-                6,
-                0.88,
-                0.44,
-                22,
-                [0.0, 0.90],
-                103,
-            );
-        }
-        (Deposit::Stone, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.7,
-                3.3,
-                3.5,
-                0.55,
-                7,
-                0.90,
-                0.44,
-                22,
-                [0.0, 1.0],
-                104,
-            );
-            b.add_rock(
-                deposit,
-                [2.4, 1.5],
-                2.8,
-                2.2,
-                2.2,
-                -0.4,
-                6,
-                0.88,
-                0.40,
-                22,
-                [0.0, 0.92],
-                105,
-            );
-        }
-        // Verdigris-stained bronze-copper crags: jagged asymmetric ridge + companions.
-        (Deposit::Copper, true) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                5.7,
-                4.3,
-                6.1,
-                0.3,
-                8,
-                0.18,
-                0.92,
-                76,
-                [0.0, 1.0],
-                201,
-            );
-            b.add_rock(
-                deposit,
-                [3.5, 1.5],
-                3.9,
-                3.0,
-                4.3,
-                1.4,
-                7,
-                0.22,
-                0.88,
-                76,
-                [0.0, 1.0],
-                202,
-            );
-            b.add_rock(
-                deposit,
-                [-3.3, -1.7],
-                3.5,
-                2.7,
-                3.6,
-                -0.9,
-                7,
-                0.20,
-                0.85,
-                76,
-                [0.0, 0.96],
-                203,
-            );
-        }
-        (Deposit::Copper, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.4,
-                3.3,
-                4.5,
-                -0.4,
-                7,
-                0.20,
-                0.90,
-                76,
-                [0.0, 1.0],
-                204,
-            );
-            b.add_rock(
-                deposit,
-                [-2.4, 1.6],
-                2.7,
-                2.2,
-                2.9,
-                0.9,
-                6,
-                0.22,
-                0.85,
-                76,
-                [0.0, 0.95],
-                205,
-            );
-        }
-        // Deep rust-red hematite & iron-slate blocky ore ledges.
-        (Deposit::Iron, true) => {
-            b.add_rock(
-                deposit,
-                [-0.5, 0.2],
-                5.9,
-                4.4,
-                5.6,
-                -0.2,
-                7,
-                0.44,
-                0.80,
-                58,
-                [0.0, 1.0],
-                301,
-            );
-            b.add_rock(
-                deposit,
-                [3.6, -1.3],
-                4.1,
-                3.2,
-                4.1,
-                0.75,
-                6,
-                0.48,
-                0.76,
-                58,
-                [0.0, 1.0],
-                302,
-            );
-            b.add_rock(
-                deposit,
-                [-3.3, 2.2],
-                3.2,
-                2.6,
-                3.2,
-                -1.1,
-                6,
-                0.42,
-                0.78,
-                58,
-                [0.0, 0.94],
-                303,
-            );
-        }
-        (Deposit::Iron, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.5,
-                3.5,
-                4.2,
-                0.4,
-                7,
-                0.46,
-                0.78,
-                58,
-                [0.0, 1.0],
-                304,
-            );
-            b.add_rock(
-                deposit,
-                [2.3, -1.6],
-                2.7,
-                2.2,
-                2.7,
-                -0.8,
-                6,
-                0.44,
-                0.74,
-                58,
-                [0.0, 0.92],
-                305,
-            );
-        }
-        // Glossy charcoal-black cleaved anthracite coal seams & chunky lumps.
-        (Deposit::Coal, true) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                5.6,
-                4.5,
-                5.2,
-                0.15,
-                8,
-                0.38,
-                0.84,
-                142,
-                [0.0, 1.0],
-                401,
-            );
-            b.add_rock(
-                deposit,
-                [-3.3, 1.7],
-                3.8,
-                3.2,
-                3.8,
-                1.1,
-                7,
-                0.34,
-                0.86,
-                142,
-                [0.0, 1.0],
-                402,
-            );
-            b.add_rock(
-                deposit,
-                [3.4, -1.5],
-                3.5,
-                2.8,
-                3.5,
-                -0.6,
-                7,
-                0.36,
-                0.84,
-                142,
-                [0.0, 0.96],
-                403,
-            );
-        }
-        (Deposit::Coal, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.3,
-                3.4,
-                3.9,
-                -0.5,
-                7,
-                0.36,
-                0.84,
-                142,
-                [0.0, 1.0],
-                404,
-            );
-            b.add_rock(
-                deposit,
-                [-2.2, -1.5],
-                2.7,
-                2.3,
-                2.6,
-                0.7,
-                6,
-                0.34,
-                0.80,
-                142,
-                [0.0, 0.94],
-                405,
-            );
-        }
-        // Rugged dark-umber rock crag streaked with chalky saltpetre crust & jagged efflorescence.
-        (Deposit::Niter, true) => {
-            b.add_rock(
-                deposit,
-                [-0.4, 0.2],
-                5.8,
-                3.8,
-                4.9,
-                0.35,
-                8,
-                0.16,
-                0.92,
-                26,
-                [0.0, 0.88],
-                501,
-            );
-            b.add_rock(
-                deposit,
-                [3.2, 1.5],
-                3.9,
-                2.7,
-                3.6,
-                -0.55,
-                7,
-                0.18,
-                0.88,
-                26,
-                [0.0, 0.86],
-                502,
-            );
-            b.add_rock(
-                deposit,
-                [-3.4, -1.3],
-                3.3,
-                2.4,
-                2.9,
-                1.05,
-                6,
-                0.20,
-                0.86,
-                26,
-                [0.0, 0.82],
-                503,
-            );
-            // Stubby chalky saltpetre crystal crusts erupting from the dark rock seams.
-            b.add_crystal(
-                deposit,
-                [0.6, -0.3, 1.8],
-                1.10,
-                1.9,
-                0.95,
-                [0.22, -0.18],
-                0.4,
-                36,
-            );
-            b.add_crystal(
-                deposit,
-                [-1.4, 0.7, 1.5],
-                0.95,
-                1.6,
-                0.85,
-                [-0.28, 0.16],
-                1.6,
-                36,
-            );
-        }
-        (Deposit::Niter, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.5,
-                3.1,
-                3.8,
-                -0.25,
-                7,
-                0.18,
-                0.88,
-                26,
-                [0.0, 0.86],
-                504,
-            );
-            b.add_rock(
-                deposit,
-                [2.3, -1.2],
-                2.7,
-                2.0,
-                2.5,
-                0.85,
-                6,
-                0.20,
-                0.84,
-                26,
-                [0.0, 0.84],
-                505,
-            );
-            b.add_crystal(
-                deposit,
-                [-0.3, 0.2, 1.4],
-                0.90,
-                1.6,
-                0.80,
-                [-0.18, -0.22],
-                0.9,
-                36,
-            );
-        }
-        // Cool slate-granite host boulder with bold hexagonal blue-white quartz crystal spires.
-        (Deposit::Silicon, true) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                5.4,
-                4.5,
-                3.4,
-                0.2,
-                8,
-                0.50,
-                0.70,
-                28,
-                [0.0, 0.33],
-                601,
-            );
-            b.add_rock(
-                deposit,
-                [3.0, 1.4],
-                3.4,
-                2.8,
-                2.4,
-                -0.6,
-                6,
-                0.46,
-                0.64,
-                28,
-                [0.0, 0.33],
-                602,
-            );
-            b.add_crystal(
-                deposit,
-                [0.1, -0.2, 1.7],
-                1.70,
-                4.5,
-                1.95,
-                [0.08, -0.10],
-                0.2,
-                174,
-            );
-            b.add_crystal(
-                deposit,
-                [-1.9, 0.8, 1.3],
-                1.35,
-                3.5,
-                1.55,
-                [-0.28, 0.16],
-                1.1,
-                174,
-            );
-            b.add_crystal(
-                deposit,
-                [2.0, 0.7, 1.2],
-                1.25,
-                3.1,
-                1.45,
-                [0.26, 0.18],
-                2.0,
-                174,
-            );
-            b.add_crystal(
-                deposit,
-                [-0.5, -1.8, 1.1],
-                1.05,
-                2.6,
-                1.25,
-                [-0.10, -0.30],
-                0.7,
-                174,
-            );
-        }
-        (Deposit::Silicon, false) => {
-            b.add_rock(
-                deposit,
-                [0.0, 0.0],
-                4.1,
-                3.4,
-                2.6,
-                -0.3,
-                7,
-                0.50,
-                0.66,
-                28,
-                [0.0, 0.33],
-                603,
-            );
-            b.add_crystal(
-                deposit,
-                [0.0, 0.0, 1.3],
-                1.40,
-                3.6,
-                1.65,
-                [0.14, -0.14],
-                0.5,
-                174,
-            );
-            b.add_crystal(
-                deposit,
-                [-1.3, 0.9, 1.0],
-                1.05,
-                2.6,
-                1.25,
-                [-0.24, 0.20],
-                1.7,
-                174,
-            );
-        }
+    for &lobe in spec.lobes {
+        b.add_rock(deposit, spec.style, lobe);
+    }
+    for &spire in spec.crystals {
+        b.add_crystal(deposit, spire);
     }
     b.finish(corners, indices)
+}
+
+/// Build only the 12 procedural mineral meshes, without painting the atlas texture.
+fn meshes() -> Pack {
+    let mut corners = Vec::new();
+    let mut indices = Vec::new();
+    let mut models = BTreeMap::new();
+    for deposit in ALL_DEPOSITS {
+        for main in [true, false] {
+            let model = build_model(deposit, main, &mut corners, &mut indices);
+            models.insert(model_name(deposit, main).into(), model);
+        }
+    }
+    Pack {
+        models,
+        corners,
+        indices,
+        bend: None,
+        size: [TEX_W, TEX_H],
+        manifest: serde_json::json!({ "format": 1 }),
+    }
 }
 
 /// Smooth deterministic value noise in `[0, 1]` for procedural mineral painting.
@@ -943,14 +762,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// Paint the `TEX_W x TEX_H` RGBA8 sRGB texture atlas with muted historical-atlas mineral pigments.
 fn paint_atlas() -> Vec<u8> {
     let mut pixels = vec![0u8; (TEX_W * TEX_H * 4) as usize];
-    for deposit in [
-        Deposit::Stone,
-        Deposit::Copper,
-        Deposit::Iron,
-        Deposit::Coal,
-        Deposit::Niter,
-        Deposit::Silicon,
-    ] {
+    for deposit in ALL_DEPOSITS {
         let band = band_index(deposit);
         let y0 = band * BAND_H;
         for ly in 0..BAND_H {
@@ -976,22 +788,21 @@ fn paint_atlas() -> Vec<u8> {
                         )
                     }
                     Deposit::Copper => {
-                        // Burnished bronze-copper ore boldly streaked with cool teal-verdigris malachite patina.
-                        let ore = lerp3([128., 72., 40.], [198., 122., 68.], grain);
-                        let patina_mask = smoothstep(0.38, 0.62, 0.58 * n1 + 0.42 * n2 + 0.24 * v);
-                        let verdigris = lerp3([54., 142., 122.], [96., 184., 158.], n2);
-                        let c = lerp3(ore, verdigris, 0.90 * patina_mask);
+                        // Antique weathered bronze-copper ore streaked with calm dusty sage-verdigris patina.
+                        let ore = lerp3([118., 72., 36.], [176., 112., 54.], grain);
+                        let patina_mask = smoothstep(0.40, 0.68, 0.54 * n1 + 0.46 * n2 + 0.22 * v);
+                        let verdigris = lerp3([74., 122., 106.], [106., 152., 132.], n2);
+                        let c = lerp3(ore, verdigris, 0.78 * patina_mask);
                         // Dark oxidised pockets in crevices.
-                        lerp3(c, [62., 38., 24.], 0.34 * (1. - smoothstep(0.16, 0.38, n3)))
+                        lerp3(c, [58., 38., 24.], 0.30 * (1. - smoothstep(0.16, 0.36, n3)))
                     }
                     Deposit::Iron => {
-                        // Deep oxblood hematite with ochre rust and cool iron-slate metallic veins.
-                        let rust = lerp3([104., 40., 28.], [168., 70., 44.], grain);
-                        let ochre =
-                            lerp3(rust, [174., 98., 52.], 0.28 * smoothstep(0.58, 0.84, n2));
-                        let vein = smoothstep(0.50, 0.70, 0.55 * n1 + 0.45 * (1. - n2));
-                        let slate = lerp3([62., 68., 76.], [104., 112., 122.], n3);
-                        lerp3(ochre, slate, 0.78 * vein)
+                        // Medium-dark metallic gunmetal iron-slate with restrained dark ferric rust-umber seams
+                        // (kept well away from saturated enemy-base crimson and clearly lighter than Coal).
+                        let rust = lerp3([86., 60., 50.], [116., 78., 62.], grain);
+                        let slate = lerp3([78., 82., 90.], [126., 132., 142.], 0.35 + 0.65 * n3);
+                        let vein = smoothstep(0.30, 0.58, 0.55 * n1 + 0.45 * (1. - n2) + 0.12 * v);
+                        lerp3(rust, slate, 0.86 * vein)
                     }
                     Deposit::Coal => {
                         // Deep blue-black anthracite with cool slate-blue fractured highlights (no brown/rust).
@@ -1036,31 +847,7 @@ fn paint_atlas() -> Vec<u8> {
 
 /// Build the self-contained procedural `deposits` pack and its RGBA8 sRGB paint sheet.
 pub fn pack() -> (Pack, Vec<u8>) {
-    let mut corners = Vec::new();
-    let mut indices = Vec::new();
-    let mut models = BTreeMap::new();
-    for deposit in [
-        Deposit::Stone,
-        Deposit::Copper,
-        Deposit::Iron,
-        Deposit::Coal,
-        Deposit::Niter,
-        Deposit::Silicon,
-    ] {
-        for main in [true, false] {
-            let model = build_model(deposit, main, &mut corners, &mut indices);
-            models.insert(model_name(deposit, main).into(), model);
-        }
-    }
-    let pack = Pack {
-        models,
-        corners,
-        indices,
-        bend: None,
-        size: [TEX_W, TEX_H],
-        manifest: serde_json::json!({ "format": 1 }),
-    };
-    (pack, paint_atlas())
+    (meshes(), paint_atlas())
 }
 
 /// Upload callback for `Models::install` using the in-memory procedural paint sheet.
@@ -1141,17 +928,9 @@ fn convex_hull(mut pts: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
 fn footprints() -> &'static [[Footprint; 2]; 6] {
     static FOOTPRINTS: OnceLock<[[Footprint; 2]; 6]> = OnceLock::new();
     FOOTPRINTS.get_or_init(|| {
-        let (p, _) = pack();
-        let all = [
-            Deposit::Stone,
-            Deposit::Copper,
-            Deposit::Iron,
-            Deposit::Coal,
-            Deposit::Niter,
-            Deposit::Silicon,
-        ];
+        let p = meshes();
         std::array::from_fn(|bi| {
-            let dep = all[bi];
+            let dep = ALL_DEPOSITS[bi];
             std::array::from_fn(|si| {
                 let main = si == 0;
                 let m = &p.models[model_name(dep, main)];
@@ -1197,8 +976,8 @@ fn seg_dist_origin(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] + ab[0] * t).hypot(a[1] + ab[1] * t)
 }
 
-/// Exact distance from the hex center `(0, 0)` to the nearest point of the rotated, scaled rock footprint.
-/// Returns `0.0` if the hex center lies inside the footprint.
+/// Exact distance from the origin `(0, 0)` to the nearest point of the rotated, scaled rock footprint.
+/// Returns `0.0` if `(0, 0)` lies inside the footprint.
 pub fn nearest_to_origin(
     deposit: Deposit,
     main: bool,
@@ -1231,9 +1010,9 @@ fn max_hex_edge(deposit: Deposit, main: bool, local: [f32; 2], scale: f32, turn:
 }
 
 /// Place mineral outcrops on `tile` if `sight` reveals a mineral deposit there.
-/// Outcrops keep their full rotated footprint clear of the center unit stand, hex borders,
-/// roads, rivers, towns, wonders, and any land work (such as a Mine or Quarry), flanking the
-/// work naturally when one stands on the tile.
+/// Outcrops prefer hex corner pockets whose full rotated footprint clears even the widest unit
+/// manifest base (`WIDE_STAND = 21.0`) within `HEX_LIMIT`, keeping clear of roads, rivers, towns,
+/// wonders, the top-center medallion slot, and any land work (such as a Mine or Quarry).
 #[allow(clippy::too_many_arguments)]
 pub fn outcrops(
     sight: &Sight,
@@ -1247,7 +1026,7 @@ pub fn outcrops(
     if town || wonder {
         return Vec::new();
     }
-    let Some(deposit) = sight.resource(tile) else {
+    let Some(deposit) = sight.mineral(tile) else {
         return Vec::new();
     };
     let [w, _] = sight.size;
@@ -1255,81 +1034,168 @@ pub fn outcrops(
     let [mx, my] = geom::center(col, row);
     let r = |salt: i64| rnd(col.into(), row.into(), 830 + salt) as f32;
 
-    // Start from a deterministic per-tile bearing biased toward the visible front/side hillside shoulders
-    // so main outcrops read clearly from the default tabletop view rather than hiding behind the north crest.
-    let base_angle = -0.25 + r(1) * (std::f32::consts::PI + 0.50);
-    let mut placed: Vec<Outcrop> = Vec::new();
+    // Pointy-top hex corners lie at (k + 0.5) * 60°: 30° SE, 90° S, 150° SW, 210° NW, 270° N, 330° NE.
+    // Front/side corners (S, SE, SW, NE, NW) keep main outcrops visible from the default tabletop view
+    // and clear of the top-center medallion slot (270° N).
+    const VISIBLE_CORNERS: [f32; 5] = [
+        FRAC_PI_2,       // 90° S (front-center)
+        0.5 * FRAC_PI_3, // 30° SE
+        2.5 * FRAC_PI_3, // 150° SW
+        5.5 * FRAC_PI_3, // 330° NE
+        3.5 * FRAC_PI_3, // 210° NW
+    ];
+    const NORTH_CORNER: f32 = 4.5 * FRAC_PI_3; // 270° N (fallback only)
 
-    for (slot, (main, base_scale)) in [(true, 1.00f32), (false, 0.94f32)].into_iter().enumerate() {
+    // Pick a deterministic starting corner among the three frontmost corners (S, SE, SW) for slot 0.
+    let front_pick = (r(1) * 3.).floor() as usize % 3;
+    let mut main_corners = [0f32; 6];
+    for k in 0..5 {
+        main_corners[k] = VISIBLE_CORNERS[(front_pick + k) % 5];
+    }
+    main_corners[5] = NORTH_CORNER;
+
+    // For slot 1, start on an opposite/flanking corner so the pair frames the tile naturally.
+    let side_shift = if r(2) < 0.5 { 2 } else { 3 };
+    let mut side_corners = [0f32; 6];
+    for k in 0..5 {
+        side_corners[k] = VISIBLE_CORNERS[(front_pick + side_shift + k) % 5];
+    }
+    side_corners[5] = NORTH_CORNER;
+
+    let mut placed: Vec<Outcrop> = Vec::new();
+    for (slot, (main, base_scale, corners)) in [
+        (true, 1.00f32, main_corners),
+        (false, 0.94f32, side_corners),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let model_r = footprint(deposit, main).radius;
         let base_turn = r(40 + slot as i64) * TAU;
         let mut chosen = None;
-        'search: for scale_mult in [1.0f32, 0.88, 0.78] {
-            let scale = base_scale * scale_mult * (0.94 + 0.10 * r(10 + slot as i64));
+
+        // First try hex corner pockets that clear even the widest unit base (20 + 1 = 21).
+        'corner_search: for (pass, &scale_mult) in
+            [1.0f32, 0.92, 0.84, 0.76, 0.68].iter().enumerate()
+        {
+            let scale = base_scale * scale_mult * (0.95 + 0.08 * r(10 + slot as i64));
             let rad = model_r * scale;
-            // Try shoulders from mid-slope outward; exact rotated footprint guarantees clear unit bases and hex bounds.
-            for ring_r in [20.2f32, 22.0, 23.6, 18.6] {
-                for k in 0..12 {
-                    let step = if slot == 0 {
-                        k as f32 * (TAU / 12.)
-                    } else {
-                        // Prefer opposite/flanking shoulder from the main outcrop.
-                        std::f32::consts::PI * 0.78 + k as f32 * (TAU / 12.)
-                    };
-                    let a = base_angle + step + (r(20 + k as i64) - 0.5) * 0.18;
-                    let ax = ring_r * a.cos();
-                    let ay = ring_r * a.sin();
-                    // On the first pass, avoid tucking the main outcrop straight behind the north hill crest.
-                    if slot == 0 && scale_mult > 0.95 && ay < -10.5 {
-                        continue;
-                    }
-                    // Keep the top-center resource medallion slot clear when possible on the first pass.
-                    if scale_mult > 0.95 && ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
-                        continue;
-                    }
-                    // Clear of roads on this hex.
-                    if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
-                        continue;
-                    }
-                    // Clear of rivers.
-                    let world = [mx + ax, my + ay];
-                    if river(world) < 2.2 + rad * 0.60 {
-                        continue;
-                    }
-                    // Clear of a Mine, Quarry, or other solid work on this hex.
-                    if from_work([ax, ay]) < rad * 0.60 + 1.5 {
-                        continue;
-                    }
-                    // Clear of previously placed outcrops on this hex.
-                    if placed.iter().any(|o| {
-                        (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
-                    }) {
-                        continue;
-                    }
-                    // Try the tile's natural turn first, then tangential orientation so elongated clusters
-                    // hug the hillside shoulder without encroaching on the unit base or hex edge.
-                    let tangent = a + FRAC_PI_2;
-                    for turn in [base_turn, tangent, tangent + std::f32::consts::PI] {
-                        if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < UNIT_STAND {
+            let corner_count = if pass < 2 { 5 } else { 6 };
+            for &ring_r in &[26.8f32, 27.6, 26.0, 28.4, 25.2] {
+                for &corner_a in &corners[..corner_count] {
+                    let jitter = (r(20 + (corner_a * 10.) as i64 + slot as i64 * 7) - 0.5) * 0.10;
+                    for da in [jitter, 0., -0.06, 0.06] {
+                        let a = corner_a + da;
+                        let ax = ring_r * a.cos();
+                        let ay = ring_r * a.sin();
+                        // Keep the top-center resource medallion slot clear on early passes.
+                        if pass < 2 && ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
                             continue;
                         }
-                        if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
+                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
                             continue;
                         }
-                        chosen = Some(Outcrop {
-                            tile,
-                            deposit,
-                            main,
-                            at: world,
-                            scale,
-                            turn,
-                            radius: rad,
-                        });
-                        break 'search;
+                        let world = [mx + ax, my + ay];
+                        if river(world) < 2.2 + rad * 0.60 {
+                            continue;
+                        }
+                        if from_work([ax, ay]) < rad * 0.60 + 1.5 {
+                            continue;
+                        }
+                        if placed.iter().any(|o| {
+                            (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
+                        }) {
+                            continue;
+                        }
+                        let tangent = a + FRAC_PI_2;
+                        let flip = if r(60 + slot as i64) < 0.5 { 0. } else { PI };
+                        for turn in [
+                            tangent + flip,
+                            tangent + flip + PI,
+                            tangent + flip + 0.14,
+                            tangent + flip - 0.14,
+                            base_turn,
+                        ] {
+                            if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < WIDE_STAND
+                            {
+                                continue;
+                            }
+                            if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
+                                continue;
+                            }
+                            chosen = Some(Outcrop {
+                                tile,
+                                deposit,
+                                main,
+                                at: world,
+                                scale,
+                                turn,
+                                radius: rad,
+                            });
+                            break 'corner_search;
+                        }
                     }
                 }
             }
         }
+
+        // Fallback only if roads/rivers/works blocked every wide-stand corner: place clear of infantry
+        // (`UNIT_STAND`); `Outcrop::clear_scale` still shrinks or skips it if a wide unit stands there.
+        if chosen.is_none() {
+            let base_angle = -0.25 + r(1) * (PI + 0.50);
+            'fallback: for scale_mult in [0.92f32, 0.80, 0.70] {
+                let scale = base_scale * scale_mult * (0.94 + 0.10 * r(10 + slot as i64));
+                let rad = model_r * scale;
+                for ring_r in [23.6f32, 22.0, 20.2, 18.6] {
+                    for k in 0..12 {
+                        let step = if slot == 0 {
+                            k as f32 * (TAU / 12.)
+                        } else {
+                            PI * 0.78 + k as f32 * (TAU / 12.)
+                        };
+                        let a = base_angle + step + (r(20 + k as i64) - 0.5) * 0.18;
+                        let ax = ring_r * a.cos();
+                        let ay = ring_r * a.sin();
+                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
+                            continue;
+                        }
+                        let world = [mx + ax, my + ay];
+                        if river(world) < 2.2 + rad * 0.60 {
+                            continue;
+                        }
+                        if from_work([ax, ay]) < rad * 0.60 + 1.5 {
+                            continue;
+                        }
+                        if placed.iter().any(|o| {
+                            (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
+                        }) {
+                            continue;
+                        }
+                        let tangent = a + FRAC_PI_2;
+                        for turn in [tangent, tangent + PI, base_turn] {
+                            if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < UNIT_STAND
+                            {
+                                continue;
+                            }
+                            if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
+                                continue;
+                            }
+                            chosen = Some(Outcrop {
+                                tile,
+                                deposit,
+                                main,
+                                at: world,
+                                scale,
+                                turn,
+                                radius: rad,
+                            });
+                            break 'fallback;
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(outcrop) = chosen {
             placed.push(outcrop);
         }
@@ -1339,10 +1205,12 @@ pub fn outcrops(
 
 #[cfg(test)]
 mod tests {
+    use super::super::packets::Resource;
     use super::*;
     use legatum_core::types::{PlayerId, Terrain};
+    use std::path::Path;
 
-    fn test_sight(resources: Vec<(u32, Deposit)>) -> Sight {
+    fn test_sight(resources: Vec<(u32, Resource)>) -> Sight {
         Sight {
             format: super::super::packets::FORMAT,
             seat: PlayerId(0),
@@ -1353,19 +1221,50 @@ mod tests {
         }
     }
 
+    fn resource_of(deposit: Deposit) -> Resource {
+        match deposit {
+            Deposit::Stone => Resource::Stone,
+            Deposit::Copper => Resource::Copper,
+            Deposit::Iron => Resource::Iron,
+            Deposit::Coal => Resource::Coal,
+            Deposit::Niter => Resource::Niter,
+            Deposit::Silicon => Resource::Silicon,
+        }
+    }
+
+    /// Read every distinct `base.radius` from `assets/tabletop/unit-*/manifest.json`.
+    fn manifest_base_radii() -> Vec<f32> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tabletop");
+        let mut radii: Vec<f32> = Vec::new();
+        for entry in std::fs::read_dir(&root).expect("read assets/tabletop") {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if !name.to_string_lossy().starts_with("unit-") {
+                continue;
+            }
+            let manifest = entry.path().join("manifest.json");
+            if !manifest.exists() {
+                continue;
+            }
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+            if let Some(r) = json["base"]["radius"].as_f64() {
+                let r = r as f32;
+                if !radii.iter().any(|&v| (v - r).abs() < 1e-3) {
+                    radii.push(r);
+                }
+            }
+        }
+        radii.sort_by(f32::total_cmp);
+        radii
+    }
+
     #[test]
     fn procedural_pack_has_valid_meshes_and_distinct_mineral_colours() {
         let (pack, pixels) = pack();
         assert_eq!(pixels.len(), (TEX_W * TEX_H * 4) as usize);
         assert_eq!(pack.models.len(), 12);
-        for deposit in [
-            Deposit::Stone,
-            Deposit::Copper,
-            Deposit::Iron,
-            Deposit::Coal,
-            Deposit::Niter,
-            Deposit::Silicon,
-        ] {
+        for deposit in ALL_DEPOSITS {
             for main in [true, false] {
                 let name = model_name(deposit, main);
                 let m = &pack.models[name];
@@ -1390,7 +1289,8 @@ mod tests {
                 assert!(idx.iter().all(|&i| u32::from(i) < l.corners.len() as u32));
             }
         }
-        // Verify each mineral's atlas strip has a distinct mean RGB signature.
+        // Verify each mineral's atlas strip has a distinct mean RGB signature, and that Iron and
+        // Copper stay restrained (no enemy-base bright red or neon teal).
         let mean = |deposit: Deposit| -> [f32; 3] {
             let y0 = band_index(deposit) * BAND_H;
             let mut sum = [0f64; 3];
@@ -1405,24 +1305,24 @@ mod tests {
             }
             [0, 1, 2].map(|k| (sum[k] / count) as f32)
         };
-        let all = [
-            Deposit::Stone,
-            Deposit::Copper,
-            Deposit::Iron,
-            Deposit::Coal,
-            Deposit::Niter,
-            Deposit::Silicon,
-        ];
-        for i in 0..all.len() {
-            for j in i + 1..all.len() {
-                let (a, b) = (mean(all[i]), mean(all[j]));
+        let iron = mean(Deposit::Iron);
+        assert!(
+            iron[0] - iron[1] < 18.,
+            "Iron red chroma too strong (close to enemy base red): {iron:?}"
+        );
+        let copper = mean(Deposit::Copper);
+        assert!(
+            copper[1] - copper[0] < 20.,
+            "Copper teal chroma too strong: {copper:?}"
+        );
+        for (i, &dep_a) in ALL_DEPOSITS.iter().enumerate() {
+            for &dep_b in ALL_DEPOSITS.iter().skip(i + 1) {
+                let (a, b) = (mean(dep_a), mean(dep_b));
                 let dist =
                     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
                 assert!(
                     dist > 22.,
-                    "{:?} ({a:?}) too close to {:?} ({b:?}): dist {dist}",
-                    all[i],
-                    all[j]
+                    "{dep_a:?} ({a:?}) too close to {dep_b:?} ({b:?}): dist {dist}",
                 );
             }
         }
@@ -1430,7 +1330,7 @@ mod tests {
 
     #[test]
     fn outcrops_only_appear_on_visible_deposits_and_clear_units_roads_and_mines() {
-        let sight = test_sight(vec![(5, Deposit::Copper), (6, Deposit::Iron)]);
+        let sight = test_sight(vec![(5, Resource::Copper), (6, Resource::Iron)]);
         // Plain hill (tile 4) gets zero outcrops.
         assert!(outcrops(&sight, 4, false, false, 0, |_| f32::MAX, |_| f32::MAX).is_empty());
         // Town or wonder suppresses outcrops.
@@ -1456,31 +1356,33 @@ mod tests {
     }
 
     #[test]
-    fn full_turned_footprint_clears_unit_stand_for_all_six_minerals_at_every_turn() {
-        let (p, _) = pack();
-        let all = [
-            Deposit::Stone,
-            Deposit::Copper,
-            Deposit::Iron,
-            Deposit::Coal,
-            Deposit::Niter,
-            Deposit::Silicon,
-        ];
-        // Verify brute-force transformed mesh corners match nearest_to_origin across all 6 minerals & 72 turn angles.
-        for dep in all {
+    fn every_unit_manifest_base_radius_is_cleared_for_all_six_minerals() {
+        let p = meshes();
+        let radii = manifest_base_radii();
+        assert!(
+            radii.len() >= 5,
+            "expected all 5 manifest base radii (10.84, 13, 15.62, 18, 20), found {radii:?}"
+        );
+        let max_base = *radii.last().unwrap();
+        assert!(
+            max_base >= 20.0,
+            "expected widest unit base >= 20, got {max_base}"
+        );
+
+        // Verify brute-force transformed mesh corners match nearest_to_origin across all 6 minerals & 72 turns.
+        for dep in ALL_DEPOSITS {
             for main in [true, false] {
                 let m = &p.models[model_name(dep, main)];
                 let l = &m.levels[0];
                 let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
                 for step in 0..72 {
                     let turn = step as f32 * (TAU / 72.);
-                    let local = [21.5, 4.0];
-                    let scale = 1.0;
-                    let exact = nearest_to_origin(dep, main, local, scale, turn);
+                    let local = [27.0, 0.0];
+                    let exact = nearest_to_origin(dep, main, local, 1.0, turn);
                     let brute_min_corner = slice
                         .iter()
                         .map(|c| {
-                            let w = place_xy([c.position[0], c.position[1]], local, scale, turn);
+                            let w = place_xy([c.position[0], c.position[1]], local, 1.0, turn);
                             w[0].hypot(w[1])
                         })
                         .fold(f32::MAX, f32::min);
@@ -1491,48 +1393,82 @@ mod tests {
                 }
             }
         }
-        // Check actual placement across 120 tiles (including (8, 6) = tile 80) for every mineral:
-        // every placed outcrop's full rotated mesh clears the Spearman/infantry stand (10.836 < UNIT_STAND)
-        // and stays inside the hex.
-        for dep in all {
-            let resources: Vec<(u32, Deposit)> = (0..120).map(|t| (t, dep)).collect();
+
+        // Check actual placement and runtime `clear_scale` across 120 tiles for all 6 minerals
+        // against every base radius read from the unit manifests.
+        for dep in ALL_DEPOSITS {
+            let resources: Vec<(u32, Resource)> = (0..120).map(|t| (t, resource_of(dep))).collect();
             let sight = test_sight(resources);
-            let mut count = 0usize;
             for tile in 0..120u32 {
                 let [mx, my] = geom::center(tile as i32 % 12, tile as i32 / 12);
                 let list = outcrops(&sight, tile, false, false, 0, |_| f32::MAX, |_| f32::MAX);
                 assert!(!list.is_empty(), "{dep:?} tile {tile} placed no outcrop");
-                for o in list {
-                    count += 1;
-                    let local = [o.at[0] - mx, o.at[1] - my];
-                    let m = &p.models[o.model()];
-                    let l = &m.levels[0];
-                    let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
-                    // Check every single triangle edge & corner of the rotated mesh against the unit stand and hex border.
-                    for c in slice {
-                        let w = place_xy([c.position[0], c.position[1]], local, o.scale, o.turn);
-                        let r = w[0].hypot(w[1]);
+                for &base in &radii {
+                    let need = base + 1.0;
+                    let stand = scatter::Stand {
+                        at: [mx, my],
+                        base,
+                        high: 2.772,
+                    };
+                    let mut visible = 0usize;
+                    for o in &list {
+                        let Some(scale) = o.clear_scale(&[stand]) else {
+                            continue;
+                        };
+                        visible += 1;
+                        let local = [o.at[0] - mx, o.at[1] - my];
+                        let m = &p.models[o.model()];
+                        let l = &m.levels[0];
+                        let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
+                        for c in slice {
+                            let w = place_xy([c.position[0], c.position[1]], local, scale, o.turn);
+                            let r = w[0].hypot(w[1]);
+                            assert!(
+                                r >= need - 1e-3,
+                                "{dep:?} tile {tile} base={base} main={} vertex r={r:.2} < {need}",
+                                o.main
+                            );
+                            assert!(
+                                hex_edge(w) <= HEX_LIMIT + 1e-2,
+                                "{dep:?} tile {tile} base={base} main={} vertex outside hex: {}",
+                                o.main,
+                                hex_edge(w)
+                            );
+                        }
+                        let dist = nearest_to_origin(o.deposit, o.main, local, scale, o.turn);
                         assert!(
-                            r >= UNIT_STAND - 1e-3,
-                            "{dep:?} tile {tile} main={} vertex r={r:.2} < UNIT_STAND ({UNIT_STAND})",
+                            dist >= need - 1e-3,
+                            "{dep:?} tile {tile} base={base} main={} nearest edge {dist:.2} < {need}",
                             o.main
                         );
-                        assert!(
-                            hex_edge(w) <= HEX_LIMIT + 1e-2,
-                            "{dep:?} tile {tile} main={} vertex outside hex: {}",
-                            o.main,
-                            hex_edge(w)
-                        );
                     }
-                    let dist = nearest_to_origin(o.deposit, o.main, local, o.scale, o.turn);
                     assert!(
-                        dist >= UNIT_STAND - 1e-3,
-                        "{dep:?} tile {tile} main={} nearest edge {dist:.2} < UNIT_STAND ({UNIT_STAND})",
-                        o.main
+                        visible > 0,
+                        "{dep:?} tile {tile} had no visible outcrop beside unit base={base}"
                     );
                 }
+
+                // Also verify an off-center wide unit stepping right over an outcrop shrinks or skips it cleanly.
+                let first = list[0];
+                let dir_x = first.at[0] - mx;
+                let dir_y = first.at[1] - my;
+                let len = dir_x.hypot(dir_y).max(1.);
+                let off_stand = scatter::Stand {
+                    at: [mx + dir_x / len * 10., my + dir_y / len * 10.],
+                    base: max_base,
+                    high: 2.772,
+                };
+                for o in &list {
+                    if let Some(scale) = o.clear_scale(&[off_stand]) {
+                        let rel = [o.at[0] - off_stand.at[0], o.at[1] - off_stand.at[1]];
+                        let dist = nearest_to_origin(o.deposit, o.main, rel, scale, o.turn);
+                        assert!(
+                            dist >= max_base + 1.0 - 1e-3,
+                            "{dep:?} tile {tile} off-center stand entered: {dist:.2}"
+                        );
+                    }
+                }
             }
-            assert!(count >= 120, "{dep:?} placed too few outcrops: {count}");
         }
     }
 }

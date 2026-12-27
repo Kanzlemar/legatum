@@ -932,10 +932,12 @@ impl Board {
                 .land
                 .sight
                 .as_ref()
-                .is_some_and(|s| !s.resources.is_empty())
+                .is_some_and(|s| s.resources.iter().any(|&(_, r)| r.mineral().is_some()))
         {
             self.deposits_tried = true;
-            let _ = deposits::install(d, q, &mut self.models);
+            if let Err(err) = deposits::install(d, q, &mut self.models) {
+                eprintln!("legatum-render: failed to install deposits pack: {err}");
+            }
         }
         if std::mem::take(&mut self.unsettled) {
             self.settle();
@@ -1649,11 +1651,17 @@ impl Board {
             }
         }
         if let Some((pack, loaded)) = models.find(deposits::PACK_NAME) {
-            for (z, outcrop) in growth.iter().flat_map(|(g, _)| g.deposits.iter()) {
+            for ((z, outcrop), room) in growth
+                .iter()
+                .flat_map(|(g, r)| g.deposits.iter().map(move |o| (o, r)))
+            {
+                let Some(scale) = outcrop.clear_scale(room) else {
+                    continue;
+                };
                 if let Some(model) = loaded.pack.models.get(outcrop.model()) {
                     let [x, y] = outcrop.at;
                     let body = Stand {
-                        scale: outcrop.scale,
+                        scale,
                         ..Stand::new([x, y, *z], outcrop.turn, live(outcrop.tile))
                     };
                     stand(pack, model, body, [0.; 2], 1.);

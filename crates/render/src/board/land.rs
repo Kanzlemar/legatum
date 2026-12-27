@@ -250,13 +250,13 @@ impl Land {
             let (was, is) = (old.as_ref().and_then(|o| o.tile(i)), sight.tile(i));
             let stood = old.as_ref().and_then(|o| self.wonders.on(o, i));
             let another = stood != self.wonders.on(&sight, i);
-            let resource_changed = old.as_ref().and_then(|o| o.resource(i)) != sight.resource(i);
-            if was == is && !another && !resource_changed {
+            let mineral_changed = old.as_ref().and_then(|o| o.mineral(i)) != sight.mineral(i);
+            if was == is && !another && !mineral_changed {
                 continue;
             }
             let land = |t: Option<Known>| t.map(|(terrain, _, river)| (terrain, river));
             let new = land(was) != land(is) || another;
-            changed.push((i, new || resource_changed));
+            changed.push((i, new || mineral_changed));
             if !new {
                 continue;
             }
@@ -1179,5 +1179,29 @@ mod tests {
         assert_eq!(land.at(0., 0.), SEA);
         assert_eq!(land.at(400., 200.), far);
         assert!(squares < 180 * 180, "{squares}");
+    }
+
+    #[test]
+    fn mineral_reveal_marks_new_land_while_fog_toggle_does_not() {
+        use super::super::packets::Resource;
+        let mut land = Land::default();
+        let make = |live: bool, resources: Vec<(u32, Resource)>| Sight {
+            format: super::super::packets::FORMAT,
+            seat: PlayerId(0),
+            size: [3, 3],
+            tiles: vec![Some((Terrain::Hills, live, 0)); 9],
+            wonders: vec![],
+            resources,
+        };
+        let _ = land.see(make(true, vec![]));
+        // Revealing a mineral deposit on an explored tile must trigger replanting (`new == true`).
+        let (changed, another) = land.see(make(true, vec![(4, Resource::Iron)]));
+        assert!(!another);
+        assert_eq!(changed, vec![(4, true)]);
+        // Toggling sight/fog without changing the mineral must not mark the tile as new land.
+        let (changed, another) = land.see(make(false, vec![(4, Resource::Iron)]));
+        assert!(!another);
+        assert!(changed.iter().all(|&(_, new)| !new));
+        assert!(changed.contains(&(4, false)));
     }
 }

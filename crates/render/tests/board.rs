@@ -1544,3 +1544,265 @@ fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
         "switching to a seat without revealed resources must leave no outcrops"
     );
 }
+
+/// On flat land with a widest-base unit (`Tank`, base radius 20) standing on every mineral tile,
+/// outcrops stay visible beside the base and never pierce the stone base disc.
+#[test]
+fn mineral_deposits_clear_wide_unit_bases_and_stay_visible() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let tiles = vec![Some(("Grassland", true, 0u8)); (SIZE[0] * SIZE[1]) as usize];
+    let resources = [
+        (4 * SIZE[0] + 3, "Stone"),
+        (4 * SIZE[0] + 4, "Copper"),
+        (4 * SIZE[0] + 5, "Iron"),
+        (4 * SIZE[0] + 6, "Coal"),
+        (4 * SIZE[0] + 7, "Niter"),
+        (4 * SIZE[0] + 8, "Silicon"),
+    ];
+    let size = [
+        ((SIZE[0] as f32 + 0.5) * 62.353_83 / 2.).ceil() as u32,
+        (((SIZE[1] - 1) as f32 * 54. + 72.) / 2.).ceil() as u32,
+    ];
+    let dry = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
+    let make = |res: &[(i32, &str)]| {
+        let packet = serde_json::json!({
+            "format": FORMAT,
+            "seat": 0,
+            "size": SIZE,
+            "tiles": tiles,
+            "wonders": [],
+            "resources": res,
+        })
+        .to_string();
+        let mut board = small_board(&gpu, &packet, (size, dry.clone()));
+        let units: Vec<_> = resources
+            .iter()
+            .enumerate()
+            .map(|(idx, _)| {
+                serde_json::json!({
+                    "id": idx + 1,
+                    "kind": "Tank",
+                    "faction": "Rome",
+                    "color": [180, 48, 42, 255],
+                })
+            })
+            .collect();
+        board
+            .update_units(&serde_json::json!([0, units]).to_string())
+            .unwrap();
+        gpu.packs(&mut board);
+        let mut poses = Vec::new();
+        for (idx, &(tile, _)) in resources.iter().enumerate() {
+            let [mx, my] = middle(tile);
+            poses.extend_from_slice(&[
+                idx as f32,
+                tile as f32,
+                mx,
+                my,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+            ]);
+        }
+        assert_eq!(board.pose_units(&poses).len(), resources.len());
+        board
+    };
+    let view = [
+        middle(4 * SIZE[0] + 5)[0] + 30.,
+        middle(4 * SIZE[0] + 5)[1],
+        1.5,
+        90.,
+        0.,
+    ];
+    let mut plain = make(&[]);
+    let mut with_deposits = make(&resources);
+    let across = plain
+        .set_view([view[0], view[1]], view[2], view[3], view[4], [720., 450.])
+        .unwrap();
+    let img_plain = see(&gpu, &mut plain, view);
+    let img_deposits = see(&gpu, &mut with_deposits, view);
+    let pixel_diff = |a: image::Rgba<u8>, b: image::Rgba<u8>, thresh: u8| {
+        (0..3).any(|k| a[k].abs_diff(b[k]) > thresh)
+    };
+    for &(tile, kind) in &resources {
+        let [mx, my] = middle(tile);
+        let center_p = across.project_point3(glam::vec3(mx, my, 2.772));
+        let edge_p = across.project_point3(glam::vec3(mx + 19.0, my, 2.772));
+        let cx = (0.5 + 0.5 * center_p.x) * 1440. - 0.5;
+        let cy = (0.5 - 0.5 * center_p.y) * 900. - 0.5;
+        let base_px = ((0.5 + 0.5 * edge_p.x) * 1440. - 0.5 - cx).abs();
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for (dx, dy) in [(-31., -31.), (31., -31.), (-31., 31.), (31., 31.)] {
+            let p = across.project_point3(glam::vec3(mx + dx, my + dy, 0.));
+            let u = ((0.5 + 0.5 * p.x) * 1440. - 0.5).clamp(0., 1439.) as u32;
+            let v = ((0.5 - 0.5 * p.y) * 900. - 0.5).clamp(0., 899.) as u32;
+            x0 = x0.min(u);
+            y0 = y0.min(v);
+            x1 = x1.max(u);
+            y1 = y1.max(v);
+        }
+        let mut outside_diff = 0usize;
+        let mut inside_base_diff = 0usize;
+        for v in y0..=y1 {
+            for u in x0..=x1 {
+                let d = (u as f32 - cx).hypot(v as f32 - cy);
+                if pixel_diff(
+                    *img_plain.get_pixel(u, v),
+                    *img_deposits.get_pixel(u, v),
+                    14,
+                ) {
+                    if d < base_px - 2.0 {
+                        inside_base_diff += 1;
+                    } else {
+                        outside_diff += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            outside_diff >= 80,
+            "{kind} (tile {tile}) outcrop not visible beside Tank base: only {outside_diff} pixels"
+        );
+        assert_eq!(
+            inside_base_diff, 0,
+            "{kind} (tile {tile}) outcrop pierced Tank base disc: {inside_base_diff} changed pixels inside base"
+        );
+    }
+}
+
+/// Render mineral deposit stills at zoom 0.9 and closer on both Hills and flat land,
+/// alone, with an infantry unit (base 10.84), and with a widest-base unit (Tank, base 20).
+#[test]
+#[ignore = "draws pictures to look at"]
+fn mineral_deposit_stills() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let out_dir = PathBuf::from(
+        std::env::var("LEGATUM_DEPOSIT_SHOTS").unwrap_or_else(|_| "/tmp/deposit-stills".into()),
+    );
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let tiles: Vec<_> = (0..SIZE[0] * SIZE[1])
+        .map(|i| {
+            let (c, r) = (i % SIZE[0], i / SIZE[0]);
+            let t = if r == 4 && (3..=8).contains(&c) {
+                "Hills"
+            } else {
+                "Grassland"
+            };
+            Some((t, true, 0u8))
+        })
+        .collect();
+    let minerals = ["Stone", "Copper", "Iron", "Coal", "Niter", "Silicon"];
+    let mut resources: Vec<(i32, &str)> = Vec::new();
+    for (k, &m) in minerals.iter().enumerate() {
+        resources.push((4 * SIZE[0] + 3 + k as i32, m));
+    }
+    for (k, &m) in minerals.iter().enumerate() {
+        resources.push((5 * SIZE[0] + 3 + k as i32, m));
+    }
+    let size = [
+        ((SIZE[0] as f32 + 0.5) * 62.353_83 / 2.).ceil() as u32,
+        (((SIZE[1] - 1) as f32 * 54. + 72.) / 2.).ceil() as u32,
+    ];
+    let dry = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
+    let packet = serde_json::json!({
+        "format": FORMAT,
+        "seat": 0,
+        "size": SIZE,
+        "tiles": tiles,
+        "wonders": [],
+        "resources": resources,
+    })
+    .to_string();
+    let mut board = small_board(&gpu, &packet, (size, dry));
+
+    let aim_all = [
+        0.5 * (middle(4 * SIZE[0] + 5)[0] + middle(5 * SIZE[0] + 6)[0]),
+        0.5 * (middle(4 * SIZE[0] + 5)[1] + middle(5 * SIZE[0] + 6)[1]),
+    ];
+    let aim_west = [
+        middle(4 * SIZE[0] + 4)[0] + 15.,
+        0.5 * (middle(4 * SIZE[0] + 4)[1] + middle(5 * SIZE[0] + 4)[1]),
+    ];
+    let aim_east = [
+        middle(4 * SIZE[0] + 7)[0] + 15.,
+        0.5 * (middle(4 * SIZE[0] + 7)[1] + middle(5 * SIZE[0] + 7)[1]),
+    ];
+
+    let set_units = |board: &mut Board, kind: Option<&str>| {
+        let Some(kind) = kind else {
+            board.update_units("[0,[]]").unwrap();
+            board.pose_units(&[]);
+            return;
+        };
+        let units: Vec<_> = resources
+            .iter()
+            .enumerate()
+            .map(|(idx, _)| {
+                serde_json::json!({
+                    "id": idx + 1,
+                    "kind": kind,
+                    "faction": "Rome",
+                    "color": [180, 48, 42, 255],
+                })
+            })
+            .collect();
+        board
+            .update_units(&serde_json::json!([0, units]).to_string())
+            .unwrap();
+        gpu.packs(board);
+        let mut poses = Vec::new();
+        for (idx, &(tile, _)) in resources.iter().enumerate() {
+            let [mx, my] = middle(tile);
+            poses.extend_from_slice(&[
+                idx as f32,
+                tile as f32,
+                mx,
+                my,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+            ]);
+        }
+        assert_eq!(board.pose_units(&poses).len(), resources.len());
+    };
+
+    for (tag, unit_kind) in [
+        ("alone", None),
+        ("infantry", Some("Spearman")),
+        ("tank", Some("Tank")),
+    ] {
+        set_units(&mut board, unit_kind);
+        let shot09 = see(&gpu, &mut board, [aim_all[0], aim_all[1], 0.9, 50., 0.]);
+        shot09
+            .save(out_dir.join(format!("zoom09-{tag}.png")))
+            .unwrap();
+        let shot18 = see(&gpu, &mut board, [aim_all[0], aim_all[1], 1.8, 50., 0.]);
+        shot18
+            .save(out_dir.join(format!("close18-{tag}.png")))
+            .unwrap();
+    }
+    // Extra close-up inspection frames for widest-base Tank clearance (Stone/Copper/Iron and Coal/Niter/Silicon).
+    set_units(&mut board, Some("Tank"));
+    let west = see(&gpu, &mut board, [aim_west[0], aim_west[1], 2.4, 50., 0.]);
+    west.save(out_dir.join("close24-tank-stone-copper-iron.png"))
+        .unwrap();
+    let east = see(&gpu, &mut board, [aim_east[0], aim_east[1], 2.4, 50., 0.]);
+    east.save(out_dir.join("close24-tank-coal-niter-silicon.png"))
+        .unwrap();
+}
