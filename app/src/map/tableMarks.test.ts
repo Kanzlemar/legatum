@@ -4,13 +4,13 @@ import { hexToPixel, tileIndex } from '../hex';
 import type { Faction, Hex, PlayerView, UnitView } from '../types';
 import { CITY_TIERS, cityTier } from './cityArt';
 import { HEX_SIZE } from './grid';
-import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shortNames, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
 import { tableStandIn } from './tableStandIn';
 import { drawWonderBadges, WONDER_HIGH, wonderBoxes } from './wonderArt';
-import { Board, LEVEL_GROUND, worldToScreen, type Camera } from './view';
+import { Board, hexUnder, LEVEL_GROUND, worldToScreen, type Camera } from './view';
 
 vi.mock('./unitStandard', async (original) => ({ ...await original<object>(), drawUnitStandard: vi.fn() }));
 const none = {} as CanvasRenderingContext2D;
@@ -445,6 +445,23 @@ describe('the plates of towns', () => {
     expect(Math.abs(pill!.x + pill!.w / 2 - peak.x)).toBeLessThanOrEqual(pill!.w / 2 + 1e-9);
   });
 
+  it('a wonder\'s label has a short pin at the foot of its hex, and none over the top', () => {
+    const c = cam(), v = view([]);
+    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'Uluru';
+    const draw = (covers: Box[]) => {
+      const pills: Box[] = [], lines: { x: number; y: number }[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }), lineTo: (x: number, y: number) => lines.push({ x, y }), moveTo: (x: number, y: number) => lines.push({ x, y }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
+      drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, covers)();
+      return { pill: pills[0]!, lines };
+    };
+    const free = draw([]);
+    expect(free.lines).toHaveLength(0);
+    const { pill, lines: [from, to] } = draw([{ x: free.pill.x - 60, y: free.pill.y - 5, w: free.pill.w + 120, h: free.pill.h + 10 }]);
+    // From the wonder's own hex to the label, and no further than that hex is deep.
+    expect(hexUnder(c, W, H, from!.x, from!.y)).toEqual({ q: 5, r: 5 });
+    expect(from!.y).toBeLessThan(pill.y); expect(pill.y - from!.y).toBeLessThan(20);
+    expect(to!.y).toBeGreaterThanOrEqual(pill.y);
+  });
+
   it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {
     const raw = readFileSync('../assets/tabletop/wonders/high.u16'), size = raw.length / SHAPES.length;
     SHAPES.forEach((kind, k) => {
@@ -467,6 +484,16 @@ describe('the plates of towns', () => {
     const free = at([]), compass = { x: free.x - 20, y: free.y - 50, w: 80, h: 80 };
     expect(meet(at([compass]), compass)).toBe(0);
     expect(at([compass]).y).toBeGreaterThan(free.y);
+  });
+
+  it('show the start of a name in a crowd, and its first letter where that does not fit', () => {
+    expect(['Nagasaki', 'Pylos', 'St. Gallen', 'Ürümqi', 'Ur'].map(shortNames)).toEqual([['Naga.', 'N'], ['Pylos', 'P'], ['St.', 'S'], ['Ürüm.', 'Ü'], ['Ur', 'U']]);
+    // Every place taken but one, just wide enough for the letter: the plate stays, and shows the letter.
+    const rooms = place([{ q: 5, r: 5 }], [], cam()).rooms.map((r) => ({ ...r, must: false, asks: false, forms: [{ w: 200, h: 28 }, { w: 90, h: 28 }, { w: 50, h: 28 }] }));
+    const free = placePlates(rooms, [], new Map()).get(0)!, letter = placePlates([{ ...rooms[0]!, forms: [rooms[0]!.forms[2]!] }], [], new Map()).get(0)!;
+    const wall = [{ x: letter.x - 330, y: 0, w: 320, h: H }, { x: letter.x + 60, y: 0, w: 320, h: H }];
+    expect(free.form).toBe(0);
+    expect(placePlates(rooms, [], new Map(), wall).get(0)).toMatchObject({ form: 2 });
   });
 
   it('keep a stem to a town they do not lie right over', () => {

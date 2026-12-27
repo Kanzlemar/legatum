@@ -202,7 +202,7 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
       return sum;
     };
     const wonders = built.filter((r) => shared(reach, r) > 0), hidden = (side: PlateSide) => Math.max(0, ...wonders.map((r) => part(at(side), r)));
-    // Right over the town first, then cut to its name, then its name off to one side, and last its mark and first letter.
+    // Right over the town first, then cut to its name, then its name off to one side, and last its mark and the start of its name.
     const all = forms.flatMap((_, form) => {
       const close = OVER.map((s) => ({ ...s, form })), away = AWAY.map((s) => ({ ...s, form }));
       return form === 0 && forms.length > 1 && !must ? [close] : [close, away];
@@ -293,6 +293,12 @@ export function drawPlateStem(ctx: CanvasRenderingContext2D, { from, to }: NonNu
     ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
     ctx.beginPath(); ctx.arc(from.x, from.y, dot, 0, Math.PI * 2); ctx.fill();
   }
+}
+
+/** What a plate in a crowd shows of its city's name: four letters where they fit, or else the first alone. */
+export function shortNames(name: string): string[] {
+  const letters = [...name];
+  return [letters.length > 5 ? `${letters.slice(0, 4).join('').replace(/[ .]+$/, '')}.` : name, letters[0]!];
 }
 
 /** What a town covers for a mark beside it. The corners of its box are bare ground, as the town is round. */

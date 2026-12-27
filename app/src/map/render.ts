@@ -79,7 +79,7 @@ import { type ConfirmMark, drawConfirmMark } from './confirmMark';
 import { drawAirCandidates, drawAirLabels, drawAirOffscreen, drawAirRings, drawTileCandidates, type AirOverlay } from './airOverlay';
 import { shownPlane } from './aircraftHud';
 import { standardBox, traceStandard } from './unitStandard';
-import { bySeal, badgeRadius, badgeRect, drawPieceBadge, drawPlateStem, leftMark, pieceHeight, pieceRank, pieceSpot, placePlates, plateStem, restingBadges, slidePlate, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { bySeal, badgeRadius, badgeRect, drawPieceBadge, drawPlateStem, leftMark, pieceHeight, pieceRank, pieceSpot, placePlates, plateStem, restingBadges, shortNames, slidePlate, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { unworkedClaimIndexes } from './unworkedClaims';
 import { cityRing, clearOfTown, TOWN_GAP, wallTierOf } from './cityArt';
 
@@ -2305,7 +2305,7 @@ function platesOnTable(items: ReturnType<typeof cityBanners>, view: PlayerView, 
     const size = solid?.has(tileIndex(c.pos, view.width, view.height)) ? cityTier(c.population) : null, bare = !meters.length && !(c.visible && barHurt(c, c.hp)), must = matters(item) > 0 || !bare, calm = c.owner === view.me && !siege.has(c.id) && !spec.selected && !c.razing && !(c.visible && barHurt(c, c.hp));
     const whole = { w: cover.w + 2 * edge(c.id), h: cover.h + 2 * edge(c.id) };
     const name = { ...spec, pop: null, wallUpgrades: 0 };
-    const smaller = must && !calm ? [] : [...(calm && meters.length ? [spec] : []), ...(spec.pop !== null || spec.wallUpgrades ? [name] : []), { ...name, name: [...spec.name][0]!, capital: null, goal: null }];
+    const smaller = must && !calm ? [] : [...(calm && meters.length ? [spec] : []), ...(spec.pop !== null || spec.wallUpgrades ? [name] : []), ...shortNames(spec.name).map((short) => ({ ...name, name: short, capital: null, goal: null }))];
     names.set(c.id, [spec, ...smaller]);
     return { id: c.id, pos: c.pos, town: townBox(cam, w, h, c.pos, size), forms: [whole, ...smaller.map((s) => { const r = bannerRect(look, s, x, y, fs, dpr); return { w: r.w, h: r.h }; })], must, asks: siege.has(c.id) || spec.selected || meters.some((m) => m.bad), alarm: siege.has(c.id), rank: matters(item) };
   });

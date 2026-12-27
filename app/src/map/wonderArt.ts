@@ -6,7 +6,7 @@ import { ATLAS } from './style';
 import { centerX, centerY, HEX_SIZE, isFar } from './grid';
 import { hexAt, neighbors, tileIndex } from '../hex';
 import { clusterShift, YIELD_FILL } from './yieldIcons';
-import type { PieceBox } from './tableMarks';
+import { drawPlateStem, type PieceBox } from './tableMarks';
 import { LEVEL_GROUND, worldToScreen, type Camera } from './view';
 
 const images = new Map<Wonder, HTMLImageElement>();
@@ -170,7 +170,7 @@ export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, 
   const kept = table?.kept;
   const slots = table ? kept ? [table[kept.place]] : table.manned ? [table.under, table.over] : [table.over, table.under] : (yieldsOn ? [L.dy, L.dy * 1.5, 0] : [L.dy, -L.dy, L.dy * 1.5, 0]);
   // A visible gap from every cover, so a pill under a banner never reads as one of its rows.
-  const pad = Math.max(4, r * 0.12);
+  const pad = table ? 5 : Math.max(4, r * 0.12);
   const grow = (c: Cover) => ({ x: c.x - pad, y: c.y - pad, w: c.w + pad * 2, h: c.h + pad * 2 });
   const H = hard.map(grow), S = soft.map(grow);
   const area = (a: Cover, b: Cover) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -217,16 +217,17 @@ export const WONDER_HIGH: Record<Wonder, number> = {
   Uluru: 14, GrandCanyon: 5, VictoriaFalls: 18, MountFuji: 53, GiantsCauseway: 18, IguazuFalls: 21, HaLongBay: 32, GreatBarrierReef: 4,
 };
 
-/** Where the badge may stand on the 3D table, by how far its middle is from the hex's: clear over the wonder's top, or on the near edge of its hex, at its foot. While a piece stands there (`manned`) the foot comes first, whatever units are about. `kept` is the place it had, and how far to the side of its hex's middle. */
-interface TableSlots { over: number; under: number; manned: boolean; kept?: BadgeSpot }
+/** Where the badge may stand on the 3D table, by how far its middle is from the hex's: clear over the wonder's top, or on the near edge of its hex, at its foot. While a piece stands there (`manned`) the foot comes first, whatever units are about. `kept` is the place it had, and how far to the side of its hex's middle. `foot`: where the wonder meets the near edge. */
+interface TableSlots { over: number; under: number; manned: boolean; kept?: BadgeSpot; foot?: { x: number; y: number } }
 /** Where a wonder's badge stands on the 3D table: which of its two places, and how many px to the side. */
 export interface BadgeSpot { place: 'over' | 'under'; aside: number }
 function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): TableSlots {
-  const corners = Array.from({ length: 6 }, (_, k) => worldToScreen(cam, w, h, centerX(tile, view.width) + HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + HEX_SIZE * Math.cos(k * Math.PI / 3)).y);
+  const corner = (k: number, far = 1) => worldToScreen(cam, w, h, centerX(tile, view.width) + far * HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + far * HEX_SIZE * Math.cos(k * Math.PI / 3));
+  const corners = Array.from({ length: 6 }, (_, k) => corner(k).y);
   // From level ground: the ground at the middle of Mount Fuji's hex is its peak.
   const top = cam.table!.board.at(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), LEVEL_GROUND + WONDER_HIGH[view.tiles[tile].wonder!]).y;
   const over = Math.min(...corners, top) - 2 - height / 2 - cy, under = Math.max(...corners) - cy;
-  return { over, under, manned: view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) };
+  return { over, under, foot: corner(corners.indexOf(Math.max(...corners)), 0.66), manned: view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) };
 }
 
 /**
@@ -264,7 +265,10 @@ export function drawWonderBadges(ctx: CanvasRenderingContext2D, view: PlayerView
     const slots = cam.table ? tableBadgeSlots(view, cam, w, h, i, cy, L.height) : undefined;
     const at = wonderBadgeAt(x, cy, hexPx, L, yieldsOn, covers, units, slots && { ...slots, kept: moves ? spots?.get(i) : undefined });
     if (!at) continue;
-    if (slots) spots?.set(i, { place: at.y === cy + slots.over ? 'over' : 'under', aside: at.x - x });
+    const place = slots && at.y === cy + slots.under ? 'under' : 'over';
+    if (slots) spots?.set(i, { place, aside: at.x - x });
+    // At the foot it lies half in the next hex, so a short pin says which is its own.
+    if (slots?.foot && place === 'under') drawPlateStem(ctx, { from: slots.foot, to: at }, 'atlas');
     // A pill a resting counter would cover is drawn after the units (still under the banners), so it stays readable.
     if (at.overUnit) later.push(() => drawPill(ctx, at.x, at.y, L, kind, alpha, dpr));
     else drawPill(ctx, at.x, at.y, L, kind, alpha, dpr);

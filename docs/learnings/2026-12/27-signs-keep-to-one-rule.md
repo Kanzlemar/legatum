@@ -15,3 +15,8 @@
   two ways to be drawn is worse: a wonder's bonus moved between its own badge and the yield icons, so on the 3D table it is always the badge.
 - A plate that slides to its new place counts as movement for everything that keeps clear of it. Fed the plate's place in each frame of its slide,
   a badge on its way hopped aside and back with the camera still.
+- On the table a town is smaller than its painting on the 2D map. The badge of Mount Fuji kept clear of the painting of the town next to it, found
+  no room over the peak, and stood at the foot in every view. A mark that must keep clear of a town asks `tableMarks.ts::townCore`.
+- A plate cut short needs a form for every width. With four letters in place of one, three cities of a crowded front had no plate at all, so the
+  single letter stays as the last form (`shortNames`). A plate with the people's mark and no letter was tried: it looks broken, and three cities
+  of one people look alike.
