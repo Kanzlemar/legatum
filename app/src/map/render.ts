@@ -733,9 +733,22 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   }
   // The table has it on its page, under the pieces.
   if (!table) drawWonderArt(ctx, view, cam, w, h, dpr, inp.lens, overlays.yields, maskTowns);
+  const hxCenter = (hx: Hex) => hexToPixel(hx, HEX_SIZE);
+  const S2 = (hx: Hex) => {
+    const p = hxCenter(hx);
+    return worldToScreen(cam, w, h, p.x, p.y);
+  };
+  const far = isFar(hexPx);
+  const tableSpot = (u: UnitView) => {
+    const faction = factionOf.get(u.owner);
+    const spot = pieceSpot(cam, w, h, inp.modeledUnits?.get(u.id) ?? inp.paintedUnits?.get(u.id) ?? inp.unitPos.get(u.id) ?? hxCenter(u.pos), pieceHeight(view, u, faction));
+    // Zoomed out a city's own seal fills its hex, so its units sit at the seal's lower right.
+    if (far && vc.cityHexes.has(`${u.pos.q},${u.pos.r}`)) { const p = S2(u.pos); spot.badge = { x: p.x + sealRadius(hexPx) * 0.8 + 3, y: p.y + sealRadius(hexPx) * 0.7 + 3 }; }
+    return { faction, spot };
+  };
   // Improvements change the land itself: drawn on it, under every lens, overlay, unit and banner.
   const momentView: MomentView | null = moments ? {
-    toScreen: (p, rise) => worldToScreen(cam, w, h, p.x, p.y, rise), table: !!table, hexPx, zoom: z, dpr, far: isFar(hexPx), w, h, colorOf: mapBorderColor,
+    toScreen: (p, rise) => worldToScreen(cam, w, h, p.x, p.y, rise), table: !!table, hexPx, zoom: z, dpr, far, w, h, colorOf: mapBorderColor,
     eraOf: (owner) => Math.max(0, (view.players.find((p) => p.id === owner)?.era ?? 1) - 1),
     factionOf: (owner) => factionOf.get(owner),
     city: (id) => {
@@ -750,7 +763,13 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
       return { population: c.population, owner: c.owner, ring, placement };
     },
     unitAt: (id) => { const u = view.units.find((x) => x.id === id); return u ? inp.unitPos.get(id) ?? hexToPixel(u.pos, HEX_SIZE) : null; },
-    tokenHalf: isFar(hexPx) ? PIP_HALF : tokenHalf(hexPx),
+    ...(table ? {
+      unitGlint: (id: number) => {
+        const u = view.units.find((x) => x.id === id);
+        return u ? { at: tableSpot(u).spot.badge, r: badgeRadius(hexPx) * 1.15 } : null;
+      },
+    } : {}),
+    tokenHalf: far ? PIP_HALF : tokenHalf(hexPx),
     landmarkAt: (city, building) => { const l = landmarksOf(view).find((x) => x.city === city && x.building === building); return l ? hexToPixel(l.hex, HEX_SIZE) : null; },
     landmarkBoxes: fixedLandmarkBoxes, solidLandmarks,
   } : null;
@@ -770,14 +789,9 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   if (reveal?.improves) drawRevealed(ctx, dpr, w, h, reveal.improves, view, (v) => { displacedImpCovers = drawImprovements(ctx, v, cam, w, h, dpr, look, mapCovers, solidWorks); });
   else displacedImpCovers = drawImprovements(ctx, view, cam, w, h, dpr, look, mapCovers, solidWorks);
   // Detailed towns overhang neighbouring tiles. Restore visible roofs above improvements painted in screen space.
-  if (!isFar(hexPx) && vc.besideImprovement.size) {
+  if (!far && vc.besideImprovement.size) {
     terrain.stampTowns(ctx, cam, w, h, dpr, (tile) => !solidTowns?.has(tile) && vc.besideImprovement.has(tile) && view.tiles[tile]?.visible === true);
   }
-  const hxCenter = (hx: Hex) => hexToPixel(hx, HEX_SIZE);
-  const S2 = (hx: Hex) => {
-    const p = hxCenter(hx);
-    return worldToScreen(cam, w, h, p.x, p.y);
-  };
   // The lens tints the land under the roads, so a road stays whole across tinted tiles.
   if (inp.lensTiles?.length && !table) drawLens(ctx, inp.lensTiles, cam, w, h, view.width, dpr, look);
   // Roads: above terrain, natural wonders and improvements, below towns, built wonders and their sites, yield icons,
@@ -1152,7 +1166,6 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     byTile.set(k, { sorted, badgeUnitId: prev ? prev.badgeUnitId : airUnit.id });
   }
   const cityTiles = vc.cityHexes;
-  const far = isFar(hexPx);
   const tw = far ? PIP_HALF : tokenHalf(hexPx);
   const unitBottoms = new Map<number, number>();
   const liftedHits: { hex: Hex; rect: Rect }[] = [];
@@ -1193,10 +1206,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     const chosen = (u: UnitView) => u.id === inp.selectedUnit || u.id === selAir;
     const placed = order.flatMap((unit) => {
       const hp = fxNow ? hpAt(fxNow.plan, `u${unit.id}`, fxNow.t) : undefined, u = hp !== undefined && hp !== unit.hp ? { ...unit, hp } : unit;
-      const key = `${u.pos.q},${u.pos.r}`, faction = factionOf.get(u.owner);
-      const spot = pieceSpot(cam, w, h, inp.modeledUnits?.get(u.id) ?? inp.paintedUnits?.get(u.id) ?? inp.unitPos.get(u.id) ?? hxCenter(u.pos), pieceHeight(view, u, faction));
-      // Zoomed out a city's own seal fills its hex, so its units sit at the seal's lower right.
-      if (far && cityTiles.has(key)) { const p = S2(u.pos); spot.badge = { x: p.x + sealRadius(hexPx) * 0.8 + 3, y: p.y + sealRadius(hexPx) * 0.7 + 3 }; }
+      const { faction, spot } = tableSpot(u);
       const { x, y } = spot.badge;
       return x < -60 || x > w + 60 || y < -60 || y > h + 60 ? [] : [{ u, faction, spot }];
     });
