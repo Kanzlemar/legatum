@@ -1,3 +1,7 @@
+// On the tabletop, the shared idle clock also runs while a visible figure breathes.
+// MapCanvas ticks more slowly when only figures move.
+
+// 2D water glints
 // Idle life: a held frame of the map is never dead (trailer research, 2026-10-24: "something moves in every frame").
 // Light glints on the water and visible rivers now and then. Subtle by design: low contrast, slow, sparse, and only on tiles in view.
 // No ambient town smoke: smoke over a city always means it is damaged (smoulder.ts). The map loop redraws for idle
