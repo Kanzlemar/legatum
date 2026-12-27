@@ -63,7 +63,7 @@ impl Hump {
         let (a, b) = (dx / far + turn, dy / far - turn);
         let spur =
             swell(1.25 * a, 1.25 * b, self.salt) + 0.22 * swell(2.9 * a, 2.9 * b, self.salt + 1);
-        let t = (t * (1. + 0.65 * (0.5 - spur).max(0.) * smooth(0.1, 0.7, t))).min(1.);
+        let t = (t * (1. + 0.5 * (0.5 - spur).max(0.) * smooth(0.1, 0.7, t))).min(1.);
         self.high * (1. - t * t) * (1. - t * t)
     }
 }
@@ -87,8 +87,8 @@ fn humps(tile: usize, [w, h]: [i32; 2], hill: impl Fn(usize) -> bool) -> Vec<Hum
         all.push(Hump::new(
             spot(a, 13. + 9. * r(12 + k)),
             1.4 * (r(14 + k) - 0.5),
-            6.5 + 4.5 * r(16 + k),
-            [24. + 9. * r(18 + k), 16. + 6. * r(20 + k)],
+            6. + 4. * r(16 + k),
+            [28. + 9. * r(18 + k), 20. + 6. * r(20 + k)],
         ));
     }
     for e in 0..6 {
@@ -107,7 +107,7 @@ fn humps(tile: usize, [w, h]: [i32; 2], hill: impl Fn(usize) -> bool) -> Vec<Hum
             ],
             r(k + 2) - 0.5,
             7.5 + 6. * r(k + 3),
-            [31. + 10. * r(k + 4), 19. + 6. * r(k + 4)],
+            [33. + 8. * r(k + 4), 22. + 7. * r(k + 4)],
         ));
     }
     all
@@ -189,7 +189,7 @@ impl Hill {
             sum += z * z * z.sqrt();
         }
         let body = 0.95 * sum.powf(1. / 2.5);
-        let bumps = 1.6 * swell(x / 11., y / 11., 98) + 0.6 * swell(x / 5., y / 5., 99);
+        let bumps = 1.2 * swell(x / 11., y / 11., 98) + 0.4 * swell(x / 5., y / 5., 99);
         ((body + bumps * smooth(2., 7., body)) * share).max(0.)
     }
 
@@ -197,7 +197,10 @@ impl Hill {
     pub fn at(&self, x: f32, y: f32) -> f32 {
         let z = self.slope(x, y);
         let far = (x - self.middle[0]).hypot(y - self.middle[1]);
-        z + 0.8 * (self.level - z) * (1. - smooth(STAND[0], STAND[1], far))
+        let z = z + 0.8 * (self.level - z) * (1. - smooth(STAND[0], STAND[1], far));
+        // Nothing round a wide base may rise far over it.
+        let over = (z - self.level).max(0.);
+        z - over * over / (over + 0.6) * (1. - smooth(14., SIDE, far))
     }
 }
 
@@ -222,6 +225,8 @@ mod tests {
                     let (x, y) = (x as f32, y as f32);
                     let z = hill.at(hill.middle[0] + x, hill.middle[1] + y);
                     assert!(z >= 0.);
+                    // The widest base.
+                    assert!(x.hypot(y) > 20. || z < hill.level + 1.);
                     if x.hypot(y) < STAND[0] {
                         assert!((z - hill.level).abs() < 3., "{z} beside {}", hill.level);
                     }
