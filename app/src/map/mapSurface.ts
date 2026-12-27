@@ -48,7 +48,7 @@ interface WebMap extends TableRenderer, PageHost {
   get_ready(): boolean;
   draw_view(width: number, height: number, seconds: number): boolean;
   painting(): boolean;
-  gliding(): boolean;
+  ambient(): number;
   busy(): boolean;
   /** The GPU still works on a frame. */
   has_pending_frame(): boolean;
@@ -289,7 +289,12 @@ export async function createMapSurface(
     try { map.install_pack(name, files as PackFiles); packs.set(name, 'here'); return true; }
     catch (why) { letGo(Object.values(files)); missing(name, why); return false; }
   };
-  const back = () => { if (document.visibilityState !== 'hidden' && [...packs.values()].includes('failed')) again([...packs.keys()]); };
+  // Pause the tabletop clock across a hidden tab, including a short hide between two draws.
+  let seconds = 0, last: number | undefined;
+  const back = () => {
+    if (document.visibilityState === 'hidden') last = undefined;
+    else if ([...packs.values()].includes('failed')) again([...packs.keys()]);
+  };
   window.addEventListener('online', back);
   document.addEventListener('visibilitychange', back);
   const board = new Board(map), marks = new TablePage(), poser = unitPoser();
@@ -398,9 +403,14 @@ export async function createMapSurface(
       input.modeledWonders = wonders;
       marks.update(input, map);
       board.look(cam, input.width, input.height);
-      if (!map.draw_view(canvas.width, canvas.height, input.reducedMotion ? 0 : input.time / 1000)) return 'defer';
+      const time = input.time / 1000;
+      const next = input.reducedMotion ? 0 : last === undefined ? seconds || time : seconds + Math.max(0, time - last);
+      if (!map.draw_view(canvas.width, canvas.height, next)) return 'defer';
+      seconds = next;
+      last = input.reducedMotion ? undefined : time;
+      board.ambient = input.reducedMotion ? 0 : map.ambient();
       shown = true;
-      if (settling || map.painting() || map.gliding()) redraw();
+      if (settling || map.painting()) redraw();
       if (whole || !map.painting() && map.packs_wanted().every((name) => fails.has(name))) whole++;
       input.modeledCities = towns;
       input.modeledImprovements = works;

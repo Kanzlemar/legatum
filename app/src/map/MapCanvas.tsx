@@ -40,6 +40,7 @@ import { UNFURL_MS, newlyNamed, unfurlAt } from './ribbonUnfurl';
 import type { PingMark } from './pingDraw';
 import { arrowAt, battleCues, cuesAt, replayCues, ARROW_FADE_MS, ARROW_HOLD_MS, CUE_FADE_MS, CUE_HOLD_MS, type MapCue, type ReportArrow } from './cues';
 import { UNIT_ACTIONS, orderUnit } from '../orders';
+import { eligibleUpgradeTarget, pendingSpend } from '../ui/productionPurchases';
 import { occupationSelectionNotice } from '../ui/forecastWarnings';
 import type { CardAnchor } from '../ui/usePlacedCard';
 import { mapPlayerColor } from './style';
@@ -628,10 +629,17 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     const ids = new Set<number>();
     if (!view) return ids;
     const failed = new Set(orderErrors?.map((e) => e.index));
+    let spend: ReturnType<typeof pendingSpend> | null = null;
     for (const u of view.units) {
       if (u.owner !== view.me || !u.military) continue;
       if (!cityFireIsLethal(view, u)) continue;
-      if (upgradeSaves(view, u) && orders.some((o, i) => o.type === 'UpgradeUnit' && o.unit === u.id && !failed.has(i))) continue;
+      const upgradeIdx = orders.findIndex((o, i) => o.type === 'UpgradeUnit' && o.unit === u.id && !failed.has(i));
+      if (upgradeIdx >= 0) {
+        spend ??= pendingSpend(view, orders, orderErrors ?? []);
+        const bal = spend.available({ type: 'UpgradeUnit', unit: u.id }, upgradeIdx);
+        const liveTarget = eligibleUpgradeTarget(u, view, bal.gold, bal.supply, bal.machines);
+        if (upgradeSaves(view, u, liveTarget)) continue;
+      }
       ids.add(u.id);
     }
     return ids;
@@ -1413,7 +1421,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         fogRevealsRef.current = fogBuf.filter((r) => t - r.at < FOG_REVEAL_MS);
       }
       const activeFogs = fogRevealsRef.current;
-      const fogRevealLive = !still && activeFogs.length > 0;
+      const fogRevealLive = !still && !cam.current.table && activeFogs.length > 0;
       const fogRevealClean = lastFogBoxes.length > 0 && !fogRevealLive;
       const plan = !still ? f.anim?.plan ?? null : null;
       const fxT = plan && f.anim ? animT : -1;
@@ -1479,7 +1487,10 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       // Idle life (idleLife.ts) redraws the map a few times a second, never every frame, with map animations on.
       const idleLife = !still;
       const spriteIdleActive = idleLife && spriteEnabled && spriteCfg.idle && spriteIdleInView;
-      const idleTick = idleLife && (idleInView || spriteIdleActive) && t - lastIdle > 1000 / IDLE_FPS;
+      const modelRate = onTable ? cam.current.table!.board.ambient : 0;
+      const tableIdle = onTable && (idleInView || modelRate > 0);
+      const idleRate = idleInView || spriteIdleActive ? IDLE_FPS : Math.min(modelRate, IDLE_FPS);
+      const idleTick = idleLife && idleRate > 0 && t - lastIdle > 1000 / idleRate;
       if (idleTick) lastIdle = t;
       // Damaged cities smoulder while Map animations are on (about 20 frames a second is enough for smoke).
       let smoulderTick = false;
@@ -1491,7 +1502,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       const viewMoves = onTable && t - movedAt < VIEW_RESTS_MS;
       if (platesWait && !viewMoves) dirty.current = true;
       // A mark that lies on the leaned table has no box of its own to repaint.
-      if (onTable && (hoverDirty.current || orderConfirmLive || confirmClean || fogRevealLive || fogRevealClean)) dirty.current = true;
+      if (onTable && (hoverDirty.current || orderConfirmLive || confirmClean)) dirty.current = true;
       const hoverMoved = hoverDirty.current && !dirty.current;
       if (!dirty.current && !hoverMoved && !animating && !motionEnding && !pulse && !cueLive && !arrowLive && !pingLive && !ribbonLive && !celebrating && !orderConfirmLive && !confirmClean && !fogRevealLive && !fogRevealClean && !siegePulse && !smoulderTick && !idleTick) {
         // Only the terrain wants this frame: paint a stage of it and draw the map once a chunk is whole. Redrawing
@@ -1508,9 +1519,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       // WebGPU discards the presented texture. Only a fresh draw in this
       // same animation callback can be composited into an observer video.
       const recording3d = !!surface.current && canvas.hasAttribute('data-map-recording');
-      // The water shader uses the full frame clock. Let the existing idle
-      // cadence advance it only when water is visible in 3D.
-      const surfaceTick = idleTick && idleInView && onTable;
+      // Water and visible solid pieces share one slow tick. A clipped repaint leaves the GPU picture alone.
+      const surfaceTick = idleTick && tableIdle;
       const selectedAir = f.selection?.kind === 'air' ? f.selection.id : null;
       const pulseOnly = (!standing.current || standing.current.view === f.view) && !recording3d && !surfaceTick && !(spriteIdleActive && idleTick) && (pulse || siegePulse || smoulderTick || idleTick || hoverMoved || orderConfirmLive || confirmClean || fogRevealLive || fogRevealClean) && !dirty.current && !animating && !motionEnding && !cueLive && !arrowLive && !pingLive && !ribbonLive && !celebrating
         && (!pulse || !!lastRing) && (!(siegePulse || smoulderTick) || lastAmbient.length > 0);
@@ -1566,7 +1576,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
           const a = hexToPixel(path[i], HEX_SIZE);
           const b = hexToPixel(path[i + 1], HEX_SIZE);
           unitPos.set(id, { x: a.x + (b.x - a.x) * fr, y: a.y + (b.y - a.y) * fr });
-          walks?.set(id, { path, share: e });
+          walks?.set(id, { path, share: e, elapsed: k });
           if (unitMotion && k > 0 && k < 1) {
             unitMotion.set(id, glideMoveMotion(a, b, animT));
           }
@@ -1594,7 +1604,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         const e = 1 - Math.pow(1 - k, 3);
         const a = hexToPixel(gift.at, HEX_SIZE), b = hexToPixel(gift.scout.to, HEX_SIZE);
         unitPos.set(gift.scout.unit, { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e });
-        if (surface.current) (walks ??= new Map()).set(gift.scout.unit, { path: [gift.at, gift.scout.to], share: e });
+        if (surface.current) (walks ??= new Map()).set(gift.scout.unit, { path: [gift.at, gift.scout.to], share: e, elapsed: k });
       }
       if (pulseOnly) {
         perf.partialFrames++;
@@ -1785,6 +1795,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   // Keyboard panning.
   useEffect(() => {
     const keys = new Set<string>();
+    // Pressed since the last step: a short press may come and go before any frame is drawn.
+    const fresh = new Set<string>();
     let keyToken = 0;
     const clearKeys = () => {
       keys.clear();
@@ -1795,6 +1807,16 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       keys.clear();
       keyToken = 0;
       if (tok) cameraDriver.cancelIf(tok);
+    };
+    const step = () => {
+      fresh.clear();
+      const mid = { x: size.current.w / 2, y: size.current.h / 2 }, to = { ...mid };
+      if (keys.has('w') || keys.has('arrowup')) to.y += 14;
+      if (keys.has('s') || keys.has('arrowdown')) to.y -= 14;
+      if (keys.has('a') || keys.has('arrowleft')) to.x += 14;
+      if (keys.has('d') || keys.has('arrowright')) to.x -= 14;
+      Object.assign(cam.current, panned(cam.current, size.current, mid, to));
+      dirty.current = true;
     };
     const panKeys = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
     const down = (e: KeyboardEvent) => {
@@ -1811,23 +1833,20 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
             if (!cameraDriver.is(tok)) return;
             // Focus or an overlay may change while a pan key is still held down.
             if (!gameplayFocusAllowed(document.activeElement, 'arrowup')) { stop(); return; }
-            const mid = { x: size.current.w / 2, y: size.current.h / 2 }, to = { ...mid };
-            if (keys.has('w') || keys.has('arrowup')) to.y += 14;
-            if (keys.has('s') || keys.has('arrowdown')) to.y -= 14;
-            if (keys.has('a') || keys.has('arrowleft')) to.x += 14;
-            if (keys.has('d') || keys.has('arrowright')) to.x -= 14;
-            Object.assign(cam.current, panned(cam.current, size.current, mid, to));
-            dirty.current = true;
+            step();
             if (keys.size) setRaf(requestAnimationFrame(tick));
             else done();
           };
           setRaf(requestAnimationFrame(tick));
         });
       }
+      if (!keys.has(k)) fresh.add(k);
       keys.add(k);
     };
     const up = (e: KeyboardEvent) => {
-      keys.delete(e.key.toLowerCase());
+      const k = e.key.toLowerCase();
+      if (keys.has(k) && fresh.has(k) && gameplayFocusAllowed(document.activeElement, 'arrowup')) step();
+      keys.delete(k);
       if (!keys.size) stop();
     };
     const focusChanged = () => { if (!gameplayFocusAllowed(document.activeElement, 'arrowup')) stop(); };

@@ -66,8 +66,8 @@ import {
   type SeatStatus,
   type ServerStatus,
 } from './remote';
-import { StagingClient, type StagingState } from './staging';
-import { rememberPlayerName, online, type OnlineInfo } from './platform/online';
+import { StagingClient, canTakeSeat, type StagingState } from './staging';
+import { rememberPlayerName, savedPlayerName, online, type OnlineInfo } from './platform/online';
 import { hostedGameSave, hostingRecord, startHosting, stopHosting } from './net/hosting';
 import { RelayRefusal } from './net/browserHost';
 import { HOST_AWAY, HOST_OFFLINE, connectionFirst, roomBase } from './platform/relayLobby';
@@ -126,6 +126,8 @@ export interface NetState {
   mySeat: Seat | null;
   seats: SeatStatus[];
   turnSecondsLeft?: number | null;
+  /** The name of the player who paused the game, while it is paused (pause.ts). */
+  pausedBy?: string | null;
   conn: ConnState;
   /** Why a running game's connection is over (`conn` closed): the banner's reason, apart from any later notice. */
   closedReason?: string | null;
@@ -293,7 +295,8 @@ export interface State {
    */
   /** `allies`: Alliance offers queued with the declaration (joining the coalition against a race leader). */
   warPrompt: { seat: Seat; view: PlayerView; unit: number | null; target: Hex | null; team: number; ranged?: boolean; air?: boolean; allies?: number[] } | null;
-  diplomacyTakeover: { mode: 'offer'; id: number } | { mode: 'deal'; team: number; kind?: import('./types').TreatyKind | null; gold?: number; gpt?: number; resources?: import('./types').ResourceTerm[] } | { mode: 'war'; team: number } | null;
+  /** `offer`: an offer or a call to arms (they share ids) opened to answer. */
+  diplomacyTakeover: { mode: 'offer'; id: number } | { mode: 'deal'; team: number; /** The phone's Peace plate this counter-offer was opened from: back returns to it. */ from?: number; kind?: import('./types').TreatyKind | null; gold?: number; gpt?: number; resources?: import('./types').ResourceTerm[] } | { mode: 'war'; team: number } | null;
   /** The own military unit selected just before a foreign city: its card offers "Attack with" it. */
   attacker: number | null;
   /**
@@ -301,7 +304,7 @@ export interface State {
    * Undo"). Undo restores `before` while the seat's orders are still exactly `after`; any other
    * order edit, a seat change or a new turn clears it.
    */
-  notice: { id: number; text: string; seat: Seat; before: Order[]; after: Order[]; reopenTeam?: number; declaredWarTeam?: TeamId } | null;
+  notice: { id: number; text: string; seat: Seat; before: Order[]; after: Order[]; reopenOffer?: number; declaredWarTeam?: TeamId } | null;
   selection: Selection;
   mode: 'normal' | 'ranged' | 'move';
   /** A finished technology whose unlock card was reopened from its turn-report line (null: none). */
@@ -489,7 +492,7 @@ export interface State {
   continueAfterVictory(): void;
   /** Watch the staging room (host lobby and join screen). */
   enterStaging(host?: boolean): void;
-  exitStaging(): void;
+  exitStaging(leaveSeat?: boolean): void;
   takeStagingSeat(seat: number, name: string): boolean;
   releaseStagingSeat(seat: number): void;
   /** Host only: take a remote player out of a room seat; the seat stays closed. */
@@ -1754,6 +1757,34 @@ export const useGame = create<State>((set, get) => {
     if (net) set({ net: { ...net, mySeat: null, conn: 'closed', credentialRejected: false } });
   };
   let staging: StagingClient | null = null;
+  let stagingAutoSeatArmed = false;
+  let stagingAutoSeatInFlight = false;
+  const stagingTriedAutoSeats = new Set<number>();
+  const disarmAutoStagingSeat = () => {
+    stagingAutoSeatArmed = false;
+    stagingAutoSeatInFlight = false;
+    stagingTriedAutoSeats.clear();
+  };
+  const tryAutoTakeStagingSeat = (state: StagingState | null) => {
+    if (!staging || !state || !stagingAutoSeatArmed || stagingAutoSeatInFlight) return false;
+    if (staging.socketPhase !== 'open' || staging.seatPhase !== 'watching') return false;
+    if (get().net?.locked) {
+      // Locked room: wait for the player to enter the private code and take a seat.
+      disarmAutoStagingSeat();
+      return false;
+    }
+    const seat = state.config.seats.findIndex((_, i) => canTakeSeat(state, i) && !stagingTriedAutoSeats.has(i));
+    if (seat === -1) return false;
+    stagingTriedAutoSeats.add(seat);
+    stagingAutoSeatInFlight = true;
+    const guestName = savedPlayerName()?.slice(0, 24).trim() || 'Player';
+    if (staging.take(seat, guestName)) {
+      set({ error: null, stagingSeat: staging.seat, stagingRoomId: staging.confirmedRoomId });
+      return true;
+    }
+    stagingAutoSeatInFlight = false;
+    return false;
+  };
 
   /**
    * While a guest is cut off from a relayed game (the socket dropped or never opened), ask the room
@@ -1901,11 +1932,11 @@ export const useGame = create<State>((set, get) => {
         if (conn === 'open') readyObserver();
       },
       // In online play this browser has exactly one local seat (index 0).
-      seats: (seats, secondsLeft) => {
+      seats: (seats, secondsLeft, pausedBy) => {
         if (!live()) return;
         const me = seats.find((x) => x.seat === rc.seat);
         if (me && active()) set({ ready: [me.ready] });
-        setNet({ seats, turnSecondsLeft: secondsLeft ?? null });
+        setNet({ seats, turnSecondsLeft: secondsLeft ?? null, pausedBy: pausedBy ?? null });
         queueMicrotask(readyObserver);
       },
       // A teammate's ping: only this turn's, only from someone on this team.
@@ -2676,6 +2707,7 @@ export const useGame = create<State>((set, get) => {
 
     enterStaging: (host = false) => {
       if (staging) return;
+      disarmAutoStagingSeat();
       staging = new StagingClient({
         connection: (connected) => set((s) => ({
           stagingConnected: connected,
@@ -2683,44 +2715,77 @@ export const useGame = create<State>((set, get) => {
         })),
         claiming: (claiming) => set({ stagingClaiming: claiming, stagingSeat: staging?.seat ?? null }),
         leaving: (leaving) => set({ stagingLeaving: leaving }),
-        left: () => set({ stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: null }),
-        taken: (seat, roomId) => set({ stagingSeat: seat, stagingRoomId: roomId, stagingClaiming: false, error: null }),
-        state: (state) => set((s) => ({
-          staging: state, stagingSeat: staging?.seat ?? null, stagingRoomId: staging?.confirmedRoomId ?? null,
-          net: s.net ? { ...s.net, status: { ...s.net.status, staging: state } } : null,
-        })),
+        left: () => {
+          disarmAutoStagingSeat();
+          set({ stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: null });
+        },
+        taken: (seat, roomId) => {
+          disarmAutoStagingSeat();
+          set({ stagingSeat: seat, stagingRoomId: roomId, stagingClaiming: false, error: null });
+        },
+        state: (state) => {
+          set((s) => ({
+            staging: state, stagingSeat: staging?.seat ?? null, stagingRoomId: staging?.confirmedRoomId ?? null,
+            net: s.net ? { ...s.net, status: { ...s.net.status, staging: state } } : null,
+          }));
+          tryAutoTakeStagingSeat(state);
+        },
         started: (seat, _gameId, token) => {
           const name = staging?.name ?? `Player ${seat + 1}`;
           staging = null;
+          disarmAutoStagingSeat();
           set({ staging: null, stagingSeat: null, stagingRoomId: null, stagingClaiming: false, busy: 'Joining…' });
           connectRemote(seat, name, token);
         },
-        seatLost: (message) => set({ stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: message }),
-        closed: () => set((s) => ({
-          staging: null, stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: 'The host closed the game room.',
-          net: s.net ? { ...s.net, status: { ...s.net.status, staging: null } } : null,
-        })),
-        error: (message, code) => set((s) => ({
-          // A wrong code is shown in the code box, not as a second notice.
-          ...(code === 'wrong_join_code' || code === 'too_many_codes' || code === 'join_code_busy'
-            ? { joinCodeRejected: s.joinCodeText, joinCodeLockout: code === 'wrong_join_code' ? null : message, error: null }
-            : { error: message }),
-          stagingSeat: staging?.seat ?? null,
-          stagingRoomId: staging?.confirmedRoomId ?? null,
-          net: s.net && (code === 'join_code_needed' || code === 'wrong_join_code') ? { ...s.net, locked: true } : s.net,
-        })),
+        seatLost: (message) => {
+          disarmAutoStagingSeat();
+          set({ stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: message });
+        },
+        closed: () => {
+          disarmAutoStagingSeat();
+          set((s) => ({
+            staging: null, stagingSeat: null, stagingRoomId: null, stagingClaiming: false, error: 'The host closed the game room.',
+            net: s.net ? { ...s.net, status: { ...s.net.status, staging: null } } : null,
+          }));
+        },
+        error: (message, code) => {
+          const wasAutoTake = stagingAutoSeatInFlight;
+          stagingAutoSeatInFlight = false;
+          if (wasAutoTake && (code === 'seat_occupied' || code === 'not_open' || code === 'seat_reserved')) {
+            set({ stagingSeat: staging?.seat ?? null, stagingRoomId: staging?.confirmedRoomId ?? null });
+            if (tryAutoTakeStagingSeat(get().staging)) return;
+          } else {
+            disarmAutoStagingSeat();
+          }
+          set((s) => ({
+            // A wrong code is shown in the code box, not as a second notice.
+            // Likewise, an automatic claim discovering a locked room (e.g. invite link) reveals the code box cleanly.
+            ...(code === 'wrong_join_code' || code === 'too_many_codes' || code === 'join_code_busy'
+              ? { joinCodeRejected: s.joinCodeText, joinCodeLockout: code === 'wrong_join_code' ? null : message, error: null }
+              : wasAutoTake && code === 'join_code_needed'
+                ? { error: null }
+                : { error: message }),
+            stagingSeat: staging?.seat ?? null,
+            stagingRoomId: staging?.confirmedRoomId ?? null,
+            net: s.net && (code === 'join_code_needed' || code === 'wrong_join_code') ? { ...s.net, locked: true } : s.net,
+          }));
+        },
       }, undefined, undefined, host);
+      stagingAutoSeatArmed = !host && staging.seatPhase === 'watching';
       if (staging.seatPhase === 'claiming') set({ stagingSeat: staging.seat, stagingRoomId: null, stagingClaiming: true });
       staging.connect();
     },
 
-    exitStaging: () => {
-      staging?.disconnect();
+    exitStaging: (leaveSeat = false) => {
+      disarmAutoStagingSeat();
+      if (leaveSeat) staging?.leaveAndDisconnect();
+      else staging?.disconnect();
       staging = null;
       set({ staging: null, stagingSeat: null, stagingRoomId: null, stagingConnected: false, stagingClaiming: false, stagingLeaving: false });
     },
 
     takeStagingSeat: (seat, name) => {
+      disarmAutoStagingSeat();
       rememberPlayerName(name);
       if (!staging?.take(seat, name)) return false;
       set({ error: null, stagingSeat: staging.seat, stagingRoomId: staging.confirmedRoomId });
@@ -2753,6 +2818,7 @@ export const useGame = create<State>((set, get) => {
 
     leaveStagingSeat: () => {
       if (get().stagingSeat === null || get().stagingLeaving) return;
+      disarmAutoStagingSeat();
       set({ error: null });
       if (!staging?.leave()) set({ error: connectionFirst('leave') });
     },
@@ -3061,7 +3127,9 @@ export const useGame = create<State>((set, get) => {
       if (isReadOnlyObserver(s) || !view || s.busy || s.ready[s.seat]) return;
       const seatOrders = s.orders[s.seat] ?? [];
       const seatErrors = s.errors[s.seat] ?? [];
-      if (decision.kind === 'diplomacy') set({ selection: null, ...mapToolFields({ kind: 'idle' }), diplomacyOpen: true, diplomacyTeam: decision.team, diplomacyTab: 'inbox', reportOpen: false, techOpen: false });
+      // An offer or a call to arms opens on its own table; the phone shows it on the sender's page.
+      if (decision.kind === 'diplomacy' && !phoneWidth()) set({ selection: null, ...mapToolFields({ kind: 'idle' }), diplomacyOpen: false, diplomacyTakeover: { mode: 'offer', id: decision.id }, reportOpen: false, techOpen: false });
+      else if (decision.kind === 'diplomacy') set({ selection: null, ...mapToolFields({ kind: 'idle' }), diplomacyOpen: true, diplomacyTeam: decision.team, diplomacyTab: 'inbox', reportOpen: false, techOpen: false });
       else if (decision.kind === 'research') set({ selection: null, ...mapToolFields({ kind: 'idle' }), techOpen: true });
       else if (decision.kind === 'freeTechs') set({ selection: null, ...mapToolFields({ kind: 'idle' }), freeTechsOpen: true });
       else if (decision.kind === 'promotion') {

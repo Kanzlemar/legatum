@@ -11,6 +11,10 @@ const PILLAGED = 7u;
 const TREE = 6u;
 // `works::GIFTS`: an Ancient Ruin, whose gold and lit door catch the eye until it is claimed.
 const GIFTS = 5u;
+// `landmarks::PLOT`: a wonder on its plain plot, on land the seat does not know.
+const PLOT = 8u;
+// `scatter::PROP`: something small that belongs to the ground, and goes into the fog of war as a tree does.
+const PROP = 16u;
 
 struct Corner {
     @location(0) p: vec3f,
@@ -34,6 +38,7 @@ struct Stand {
     @location(9) owner: vec4f,
     // Multiplies its paint, half for no change. Then 1 in sight, 0 for what is only remembered.
     @location(10) tint: vec4f,
+    @location(11) blend: vec4u,
 }
 struct Solid {
     @builtin(position) clip: vec4f,
@@ -56,11 +61,39 @@ fn bone(k: u32, row: u32) -> mat3x4f {
     let at = vec2(k*3u,row);
     return mat3x4f(textureLoad(poses,at,0),textureLoad(poses,at+vec2(1u,0u),0),textureLoad(poses,at+vec2(2u,0u),0));
 }
+fn between(k: u32, rows: vec2u, part: f32) -> mat3x4f {
+    return bone(k,rows.x)*(1.-part)+bone(k,rows.y)*part;
+}
+fn pose(k: u32, s: Stand) -> mat3x4f {
+    let gun = s.blend.z != 0u;
+    let part = f32(s.blend.y)/255.;
+    if gun && k == 2u {
+        // Turn about the axle first, then follow the carriage through recoil or a fall.
+        let wheel = between(k,s.blend.zw,part);
+        let carriage = between(1u,s.rows,s.owner.w);
+        return mat4x4f(wheel[0],wheel[1],wheel[2],vec4f(0.,0.,0.,1.))*carriage;
+    }
+    let moving = between(k,s.rows,s.owner.w);
+    if s.blend.x == 0u { return moving; }
+    // It stands in pose zero, or in the last rows: two of breath (idle::prepare), or a clip that goes round.
+    let count = s.blend.w;
+    let end = textureDimensions(poses).y;
+    var rest = vec2u(0u);
+    var share = part;
+    if !gun && count == 1u { rest = vec2(end-2u,end-1u); }
+    if !gun && count > 1u {
+        let step = s.blend.y*count;
+        rest = end-count+vec2(step>>8u,((step>>8u)+1u)%count);
+        share = f32(step&255u)/256.;
+    }
+    let weight = f32(s.blend.x)/255.;
+    return moving*(1.-weight)+between(k,rest,share)*weight;
+}
 fn bent(h: Hold, s: Stand) -> mat3x4f {
     var m = mat3x4f();
     for (var i = 0; i < 4; i++) {
         if h.shares[i] == 0. { continue; }
-        m += h.shares[i]*(bone(h.bones[i],s.rows.x)*(1.-s.owner.w)+bone(h.bones[i],s.rows.y)*s.owner.w);
+        m += h.shares[i]*pose(h.bones[i],s);
     }
     return m;
 }
@@ -69,10 +102,20 @@ fn solid(p: vec3f, n: vec3f, c: Corner, s: Stand) -> Solid {
     let w = placed(p,s);
     return Solid(board.view*vec4(w,1.),w,vec4(turned(n,s.turn),c.n.w),c.uv,c.extra,s.owner.rgb,s.tint,s.at.xyz,0u);
 }
+// How deep in the fog of war a place on a tree or a prop is. Seen from the side, what stands up out of it is clear.
+fn fog_on_growth(p: vec3f, foot: vec3f) -> f32 {
+    let steep = smoothstep(.4,.75,normalize(board.eye-p).z);
+    return fog_on(p.xy,near(p.xy))*mix(1.-smoothstep(1.,7.,p.z-foot.z),1.,steep);
+}
 @vertex fn still(c: Corner, s: Stand) -> Solid {
     var v = solid(c.p,c.n.xyz,c,s);
     v.extra.z = max(v.extra.z,s.owner.w);
     v.fires = s.rows.x|(s.rows.y<<16u);
+    if v.fires == TREE || v.fires == PROP {
+        // What is lost in the fog goes back from the eye, so that it cuts no hole in a wonder that stands there.
+        let gone = 30.*smoothstep(.8,1.,fog_on_growth(v.p,v.foot));
+        v.clip = board.view*vec4(v.p+normalize(v.p-board.eye)*gone,1.);
+    }
     return v;
 }
 @vertex fn bending(c: Corner, h: Hold, s: Stand) -> Solid {
@@ -149,7 +192,7 @@ fn gilt(shine: f32, at: vec3f, foot: vec3f, paint: vec3f) -> vec3f {
     var fire = vec3(0.);
     if v.fires == GIFTS {
         if v.tint.w > .5 { fire = gilt(v.extra.y,v.p-v.foot,v.foot,c); }
-    } else if v.fires != 0u && v.fires != TREE {
+    } else if v.fires != 0u && v.fires != TREE && v.fires != PLOT && v.fires != PROP {
         let black = charred(v.fires,v.p-v.foot);
         // Soot is grey, whatever it lies on.
         let soot = mix(vec3(dot(c,vec3(.3,.6,.1))),c,select(1.,.45,(v.fires&7u) == PILLAGED));
@@ -167,5 +210,12 @@ fn gilt(shine: f32, at: vec3f, foot: vec3f, paint: vec3f) -> vec3f {
     let shade = lit(c,n,v.p,v.clip.xy,mix(.86,.32,v.extra.y),mix(.03,.05,v.extra.y),max(v.n.w,0.));
     // A wood hides the marks on its ground, so its crowns take them, each where the eye would find it below.
     let mark = marks_at(mix(v.p.xy,board.eye.xy,(v.p.z-v.foot.z)/(v.p.z-board.eye.z)))*f32(v.fires == TREE);
-    return vec4(mark.rgb+(shade+fire*(1.-shade))*(1.-mark.a),1.);
+    // The fog's edge takes trees and props too, or a wood seen from above would end in the outline of its hexes. Seen from the side
+    // their crowns stand out of it: pale ones would show against the wood behind them.
+    var veil = 0.;
+    if v.fires == TREE || v.fires == PROP { veil = fog_on_growth(v.p,v.foot); }
+    if v.fires == PLOT { veil = fog_on_plot(v.p-v.foot,v.p.xy); }
+    let color = mark.rgb+(shade+fire*(1.-shade))*(1.-mark.a);
+    if veil == 0. { return vec4(color,1.); }
+    return vec4(mix(color,fog(v.p),veil),1.-veil);
 }

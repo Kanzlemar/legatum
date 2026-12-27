@@ -25,6 +25,8 @@ interface FactionPair {
   price?: string;
   /** The Guide's fuller wording of the strength or price, when the sheet's headline leaves out exceptions and numbers a player can look up (the board-game rule: the card says the rule, the Guide the fine print). */
   strengthDetail?: string;
+  /** What the Guide adds about the faction goal, left out of a missions game. */
+  goalDetail?: string;
   priceDetail?: string;
   /** Icon-set names for the medallions on this row (src/assets/icons). */
   strengthIcon?: string;
@@ -177,10 +179,10 @@ export const FACTION_SHEETS: Record<Faction, FactionSheet> = {
     pairs: [
       { strength: `A city gains ${INDIA_NETWORK_PERCENT_PER_CITY}% Food and Production for every other Indian city within ${INDIA_NETWORK_RADIUS} tiles.`, price: `Cities lose ${INDIA_YIELD_PERCENT_PER_HEX}% of their yields for every tile beyond ${INDIA_CAPITAL_RADIUS} from your capital.`, priceDetail: `Corruption cuts all four yields by ${INDIA_YIELD_PERCENT_PER_HEX}% per tile beyond ${INDIA_CAPITAL_RADIUS} from the capital. At ${indiaZeroAt} tiles its Food, Gold and Science reach zero, though Production never falls below 3.`, strengthIcon: 'city', priceIcon: 'capital' },
       { strength: 'Your cities can be just 3 tiles apart, and each gets +1 Food.', strengthDetail: 'Cities can be founded 3 tiles apart, closer than anyone else. Every city gets +1 Food.', strengthIcon: 'yield-food' },
-      { strength: 'Revenue Office replaces the Market. Build one in every city to unlock the Imperial Diwan.', strengthDetail: `Revenue Office replaces the Market and keeps +3 Gold. Its city pays no city upkeep, but still counts toward the empire's city total. Build one in every owned city to unlock the Imperial Diwan; whoever holds its city scores ${factionGoalVp('India')} VP.`, strengthIcon: 'building-market-india', onCard: true },
+      { strength: 'Revenue Office replaces the Market. Build one in every city to unlock the Imperial Diwan.', strengthDetail: `Revenue Office replaces the Market and keeps +3 Gold. Its city pays no city upkeep, but still counts toward the empire's city total.`, goalDetail: `Build one in every owned city to unlock the Imperial Diwan; whoever holds its city scores ${factionGoalVp('India')} VP.`, strengthIcon: 'building-market-india', onCard: true },
       specialRow('India', 'unit-warelephant'),
     ],
-    counteredBy: 'Capture the Imperial Diwan to take its points. Contest the compact city network.',
+    counteredBy: 'Capture the Imperial Diwan, and India loses its points. Contest the compact city network.',
   },
   Byzantium: {
     tier: 'paid',
@@ -268,10 +270,15 @@ export const FACTION_SHEETS: Record<Faction, FactionSheet> = {
       {
         strength: 'Your land military units cost half as much.',
         strengthDetail: 'Mass Conscription halves the Production and Gold cost of land military units (melee, ranged and mounted; Scouts and Aircraft are unaffected).',
-        price: `Each land military unit costs 1 population and fights at −${RULES.russiaConscriptPenaltyPercent}% combat strength.`,
-        priceDetail: `A city needs population 2 or more to train or buy a land military unit, which takes 1 population. All your land military units fight at −${RULES.russiaConscriptPenaltyPercent}% combat strength, except Scouts and Aircraft.`,
+        price: 'Each land military unit costs 1 population.',
+        priceDetail: 'A city needs population 2 or more to train or buy a land military unit, which takes 1 population.',
         strengthIcon: 'unit-spearman',
         priceIcon: 'milestone-twenty-population',
+      },
+      {
+        price: `Your land military units fight at −${RULES.russiaConscriptPenaltyPercent}% combat strength.`,
+        priceDetail: `All your land military units fight at −${RULES.russiaConscriptPenaltyPercent}% combat strength, except Scouts and Aircraft.`,
+        priceIcon: 'title-strongest-army',
       },
       {
         strength: 'Your capital starts at population 2.',
