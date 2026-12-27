@@ -222,14 +222,17 @@ export const WONDER_HIGH: Record<Wonder, number> = {
 interface TableSlots { over: number; under: number; manned: boolean; kept?: BadgeSpot; towns?: readonly Cover[] }
 /** Where a wonder's badge stands on the 3D table: which of its two places, how many px to the side, and whether with a pin. */
 export interface BadgeSpot { place: 'over' | 'under'; aside: number; pin?: boolean }
+/** How much of a badge's pin shows, in px. */
+const PIN = 9;
 function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): TableSlots & { foot: { x: number; y: number } } {
-  const corner = (k: number, far = 1) => worldToScreen(cam, w, h, centerX(tile, view.width) + far * HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + far * HEX_SIZE * Math.cos(k * Math.PI / 3));
-  const corners = Array.from({ length: 6 }, (_, k) => corner(k).y);
+  const corners = Array.from({ length: 6 }, (_, k) => worldToScreen(cam, w, h, centerX(tile, view.width) + HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + HEX_SIZE * Math.cos(k * Math.PI / 3)).y);
   // From level ground: the ground at the middle of Mount Fuji's hex is its peak.
-  const top = cam.table!.board.at(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), LEVEL_GROUND + WONDER_HIGH[view.tiles[tile].wonder!]).y;
+  const high = (rise: number) => cam.table!.board.at(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), LEVEL_GROUND + rise), middle = high(0);
+  const top = high(WONDER_HIGH[view.tiles[tile].wonder!]).y;
   const over = Math.min(...corners, top) - 2 - height / 2 - cy, under = Math.max(...corners) - cy;
-  // `foot`: where the wonder meets the near edge.
-  return { over, under, foot: corner(corners.indexOf(Math.max(...corners)), 0.66), manned: view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) };
+  // `foot`: where the pin starts, under the wonder's middle and as near its foot as shows some of the pin over the badge.
+  const deep = (cy + under - middle.y) / 2, foot = { x: middle.x, y: Math.max(middle.y - deep, Math.min(middle.y + deep, cy + under - height / 2 - PIN)) };
+  return { over, under, foot, manned: view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) };
 }
 
 /**
@@ -269,7 +272,11 @@ export function drawWonderBadges(ctx: CanvasRenderingContext2D, view: PlayerView
     if (!at) continue;
     if (slots) spots?.set(i, { place: at.y === cy + slots.over ? 'over' : 'under', aside: at.x - x, pin: at.pin });
     // Sent to the foot by a town, it lies half in the next hex: a short pin says which is its own.
-    if (slots && at.pin) drawPlateStem(ctx, { from: slots.foot, to: at }, 'atlas');
+    if (slots && at.pin) {
+      // Seen low and from far the hex is too flat for the pin to show, and the badge stands a little lower.
+      at.y = Math.max(at.y, slots.foot.y + PIN + L.height / 2);
+      drawPlateStem(ctx, { from: slots.foot, to: at }, 'atlas');
+    }
     // A pill a resting counter would cover is drawn after the units (still under the banners), so it stays readable.
     if (at.overUnit) later.push(() => drawPill(ctx, at.x, at.y, L, kind, alpha, dpr));
     else drawPill(ctx, at.x, at.y, L, kind, alpha, dpr);

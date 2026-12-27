@@ -468,6 +468,27 @@ describe('the plates of towns', () => {
     for (const { pill: at, lines } of [banner, piece]) { expect(at.y).toBe(pill.y); expect(lines).toHaveLength(0); }
   });
 
+  it('the pin of a wonder\'s label shows at every lean and zoom, and moves smoothly with the view', () => {
+    const v = view([]), spots = new Map(), base = cam();
+    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'Uluru';
+    const middle = hexToPixel({ q: 5, r: 5 }, HEX_SIZE), board = new Board(tableStandIn(20, 20, LEVEL_GROUND, () => LEVEL_GROUND));
+    for (const lean of [20, 25, 35, 50, 70, 90]) for (const zoom of [0.75, 1, 1.25, 2, 2.6]) {
+      let last: { x: number; y: number } | null = null;
+      for (let turn = 25; turn <= 65; turn += 0.5) {
+        const c: Camera = { ...base, ...middle, zoom, table: { lean, turn, board } }, pills: Box[] = [], ends: { x: number; y: number }[] = [];
+        const ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }), moveTo: (x: number, y: number) => ends.push({ x, y }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
+        const wall = turn === 25 ? [{ x: 0, y: 0, w: W, h: worldToScreen(c, W, H, middle.x, middle.y).y - 8 }] : [];
+        drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [], [], new Set(), spots, turn !== 25, wall)();
+        const [dot] = ends, [pill] = pills;
+        expect(hexUnder(c, W, H, dot!.x, dot!.y)).toEqual({ q: 5, r: 5 });
+        // Its dot is clear of the label, with some line between them.
+        expect(pill!.y - dot!.y).toBeGreaterThan(8);
+        if (last) expect(Math.hypot(dot!.x - last.x, dot!.y - last.y)).toBeLessThan(1.5);
+        last = dot!;
+      }
+    }
+  });
+
   it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {
     const raw = readFileSync('../assets/tabletop/wonders/high.u16'), size = raw.length / SHAPES.length;
     SHAPES.forEach((kind, k) => {
