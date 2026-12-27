@@ -14,6 +14,7 @@ commits can reuse cached CI WASM builds; production deploys (`deploy-web.yml`) n
 """
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -118,44 +119,67 @@ def remove_path(path):
             pass
 
 
-def publish_entry(stage_dir, dest_dir, *, pre_rename_hook=None):
+def validate_publish_paths(stage, dest):
+    """Ensure `stage` is a distinct temporary sibling belonging to `dest` before any cleanup."""
+    if not (dest.name.startswith("engine-") or dest.name.startswith("map-")):
+        raise ValueError(f"unexpected cache destination name: {dest}")
+    stage_parent = stage.parent.resolve()
+    dest_parent = dest.parent.resolve()
+    if stage_parent != dest_parent or stage.resolve() == dest.resolve():
+        raise ValueError(f"stage {stage} must be a distinct sibling of {dest}")
+    expected_prefix = f".tmp-{dest.name}."
+    if not stage.name.startswith(expected_prefix):
+        raise ValueError(f"stage {stage.name!r} does not match expected prefix {expected_prefix!r}")
+
+
+def publish_entry(stage_dir, dest_dir, *, pre_rename_hook=None, post_invalid_hook=None):
     """Atomically publish `stage_dir` to exact destination `dest_dir`.
 
-    Uses `os.rename(stage, dest)` so a concurrent publisher can never nest `stage_dir`
-    inside an already-published `dest_dir`. Distinguishes a valid winning entry from an
-    incomplete/corrupt pre-existing directory (quarantining and replacing the latter),
-    and re-raises unexpected filesystem errors after cleaning up `stage_dir`.
+    Serializes validation and replacement per key with `fcntl.flock` on `<dest>.lock` (works
+    on both Linux and macOS), uses `os.rename(stage, dest)` so a concurrent publisher can
+    never nest `stage_dir` inside `dest_dir`, quarantines and replaces incomplete/corrupt
+    existing entries safely under the lock, and never deletes unrecognized `stage_dir` paths.
     """
     stage = pathlib.Path(stage_dir)
     dest = pathlib.Path(dest_dir)
+    # Reject unrecognized or swapped paths BEFORE touching or removing anything.
+    validate_publish_paths(stage, dest)
     if not is_valid_cache_entry(stage):
         remove_path(stage)
         raise RuntimeError(f"refusing to publish incomplete cache stage: {stage}")
 
+    lock_path = dest.parent / f"{dest.name}.lock"
     try:
-        for attempt in range(2):
-            if pre_rename_hook is not None and attempt == 0:
-                pre_rename_hook()
+        with lock_path.open("a+b") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:
-                os.rename(stage, dest)
-                return "published"
-            except OSError as err:
-                if err.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR):
-                    raise
-                if is_valid_cache_entry(dest):
-                    remove_path(stage)
-                    return "kept_existing"
-                if attempt == 1:
-                    raise
-                # Incomplete or corrupt existing entry: quarantine it atomically and retry once.
-                stale = dest.parent / f".stale-{dest.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-                try:
-                    os.rename(dest, stale)
-                except FileNotFoundError:
-                    pass
-                else:
-                    remove_path(stale)
-        raise RuntimeError(f"failed to publish cache entry to {dest}")
+                if pre_rename_hook is not None:
+                    pre_rename_hook()
+                for attempt in range(2):
+                    try:
+                        os.rename(stage, dest)
+                        return "published"
+                    except OSError as err:
+                        if err.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR):
+                            raise
+                        if is_valid_cache_entry(dest):
+                            remove_path(stage)
+                            return "kept_existing"
+                        if post_invalid_hook is not None and attempt == 0:
+                            post_invalid_hook()
+                        if attempt == 1:
+                            raise
+                        # Incomplete or corrupt existing entry: quarantine it atomically under lock.
+                        stale = dest.parent / f".stale-{dest.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                        try:
+                            os.rename(dest, stale)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            remove_path(stale)
+                raise RuntimeError(f"failed to publish cache entry to {dest}")
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
     except BaseException:
         remove_path(stage)
         raise

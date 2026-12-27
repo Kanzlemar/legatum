@@ -77,8 +77,7 @@ if [ -n "$cache_entry" ] && [ -d "$cache_entry/pkg" ] && [ -f "$cache_entry/mani
     echo "restored WASM package from exact-input cache ($cache_key)"
     exit 0
   fi
-  echo "discarding invalid WASM cache entry ($cache_key)" >&2
-  rm -rf "$cache_entry"
+  echo "ignoring invalid WASM cache entry ($cache_key); publish will replace under lock" >&2
 fi
 
 rm -rf "$out_dir"

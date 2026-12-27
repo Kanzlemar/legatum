@@ -300,15 +300,17 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
         with tempfile.TemporaryDirectory() as tmp:
             cache_dir = pathlib.Path(tmp)
             dest = cache_dir / "engine-racekey"
-            stage_a = self._make_valid_stage(cache_dir, ".tmp-engine-a", b"payload-a")
-            stage_b = self._make_valid_stage(cache_dir, ".tmp-engine-b", b"payload-b")
-            barrier = threading.Barrier(2)
+            stage_a = self._make_valid_stage(cache_dir, ".tmp-engine-racekey.aaa", b"payload-a")
+            stage_b = self._make_valid_stage(cache_dir, ".tmp-engine-racekey.bbb", b"payload-b")
+            # Synchronize before acquiring the per-key lock so both enter publish_entry together.
+            start = threading.Barrier(2)
             results = []
             errors = []
 
             def worker(stage):
                 try:
-                    res = wasm_cache_key.publish_entry(stage, dest, pre_rename_hook=barrier.wait)
+                    start.wait(timeout=10)
+                    res = wasm_cache_key.publish_entry(stage, dest)
                     results.append(res)
                 except BaseException as exc:
                     errors.append(exc)
@@ -325,7 +327,60 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             self.assertTrue(wasm_cache_key.is_valid_cache_entry(dest))
             # Neither publisher may nest its temp directory inside dest or leave stray temps behind.
             self.assertEqual(sorted(p.name for p in dest.iterdir()), ["key", "manifest", "pkg"])
-            self.assertEqual(sorted(p.name for p in cache_dir.iterdir()), ["engine-racekey"])
+            self.assertEqual(
+                sorted(p.name for p in cache_dir.iterdir()),
+                ["engine-racekey", "engine-racekey.lock"],
+            )
+
+    def test_publish_concurrent_repair_preserves_winner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = pathlib.Path(tmp)
+            dest = cache_dir / "engine-repairkey"
+            (dest / "pkg").mkdir(parents=True)
+            (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"corrupt-partial")
+
+            stage_a = self._make_valid_stage(cache_dir, ".tmp-engine-repairkey.aaa", b"winner-a")
+            stage_b = self._make_valid_stage(cache_dir, ".tmp-engine-repairkey.bbb", b"second-b")
+            a_paused = threading.Event()
+            b_started = threading.Event()
+            results = {}
+            errors = []
+
+            def worker_a():
+                try:
+                    def pause_before_quarantine():
+                        a_paused.set()
+                        b_started.wait(timeout=5)
+                        # Give B time to block on the per-key flock before A finishes quarantine + rename.
+                        threading.Event().wait(0.05)
+
+                    results["a"] = wasm_cache_key.publish_entry(
+                        stage_a, dest, post_invalid_hook=pause_before_quarantine
+                    )
+                except BaseException as exc:
+                    errors.append(exc)
+
+            def worker_b():
+                try:
+                    a_paused.wait(timeout=5)
+                    b_started.set()
+                    results["b"] = wasm_cache_key.publish_entry(stage_b, dest)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=worker_a)
+            t2 = threading.Thread(target=worker_b)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(results, {"a": "published", "b": "kept_existing"})
+            self.assertTrue(wasm_cache_key.is_valid_cache_entry(dest))
+            self.assertEqual((dest / "pkg" / "legatum_bg.wasm").read_bytes(), b"winner-a")
+            self.assertFalse(stage_a.exists())
+            self.assertFalse(stage_b.exists())
 
     def test_publish_recovers_from_incomplete_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -341,12 +396,34 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
                     (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"actual")
                     (dest / "manifest").write_text("0" * 64 + "  ./legatum_bg.wasm\n", encoding="utf-8")
 
-                stage = self._make_valid_stage(cache_dir, f".tmp-{case}", b"good-payload")
+                stage = self._make_valid_stage(cache_dir, f".tmp-engine-{case}.xyz", b"good-payload")
                 res = wasm_cache_key.publish_entry(stage, dest)
                 self.assertEqual(res, "published")
                 self.assertTrue(wasm_cache_key.is_valid_cache_entry(dest))
                 self.assertEqual((dest / "pkg" / "legatum_bg.wasm").read_bytes(), b"good-payload")
                 self.assertEqual(sorted(p.name for p in dest.iterdir()), ["key", "manifest", "pkg"])
+
+    def test_publish_refuses_unrecognized_stage_without_deleting_sentinel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = pathlib.Path(tmp)
+            dest = cache_dir / "engine-safe"
+            unrelated = cache_dir / "unrelated-dir"
+            unrelated.mkdir()
+            sentinel = unrelated / "keep-me.txt"
+            sentinel.write_text("do not delete\n", encoding="utf-8")
+
+            # Unrecognized stage name must raise without touching the directory or sentinel file.
+            with self.assertRaises(ValueError):
+                wasm_cache_key.publish_entry(unrelated, dest)
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "do not delete\n")
+
+            # Swapped (dest, stage) arguments must also raise without deleting the existing entry.
+            valid = self._make_valid_stage(cache_dir, "engine-existing", b"live-entry")
+            tmp_target = cache_dir / ".tmp-engine-existing.swap"
+            with self.assertRaises(ValueError):
+                wasm_cache_key.publish_entry(valid, tmp_target)
+            self.assertTrue(wasm_cache_key.is_valid_cache_entry(valid))
 
     def test_build_map_web_wrapper_caches_and_recovers_incomplete_entry(self):
         pkg_dir = ROOT / "app" / "src" / "wasm-pkg"

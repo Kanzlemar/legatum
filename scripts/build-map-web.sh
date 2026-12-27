@@ -115,8 +115,7 @@ if [ -n "$cache_entry" ] && [ -d "$cache_entry/pkg" ] && [ -f "$cache_entry/mani
     echo "restored 3D map WASM package from exact-input cache ($cache_key)"
     exit 0
   fi
-  echo "discarding invalid 3D map WASM cache entry ($cache_key)" >&2
-  rm -rf "$cache_entry"
+  echo "ignoring invalid 3D map WASM cache entry ($cache_key); publish will replace under lock" >&2
 fi
 
 mkdir -p "$pkg"
