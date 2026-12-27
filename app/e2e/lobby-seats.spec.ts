@@ -93,9 +93,9 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
   });
 }
 
-// Faction picker: the click is the selection. No hover preview, no confirm button, Close keeps the choice.
+// Faction picker: the click is the selection. No hover preview; the one button names the choice and keeps it.
 for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
-  test(`lobby: clicking a faction picks it live, hover never previews, and Close keeps the choice at ${width}x${height}`, async ({ page }) => {
+  test(`lobby: clicking a faction picks it live, hover never previews, and the button names and keeps the choice at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto('/?client=wasm');
     await page.getByRole('button', { name: /^Single Player/ }).click();
@@ -111,10 +111,8 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
       await stage.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     };
 
-    // There is no confirm button, only Close.
     await open();
-    await expect(stage.getByRole('button', { name: /^Play( as| Random)/ })).toHaveCount(0);
-    const close = stage.getByRole('button', { name: 'Close faction picker' });
+    const close = stage.getByTestId('faction-confirm');
     await expect(close).toBeVisible();
 
     // Hovering never changes the sheet or the seat, however long the pointer rests.
@@ -130,7 +128,7 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
     await expect(stage).toBeVisible();
     await expect(sheetName).toContainText('Mongols');
     await expect(tile(/Mongols/)).toHaveAttribute('aria-selected', 'true');
-    await expect(stage.getByTestId('faction-chosen')).toContainText('Mongols');
+    await expect(close).toContainText('Play as Mongols');
     await expect(seat).toHaveAccessibleName(/Mongols/);
 
     // Clicking another entry toggles the choice, Random included.
@@ -197,7 +195,7 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
     const other = page.getByRole('button', { name: '+ Add an AI empire' });
     const stage = page.locator('dialog[data-testid="faction-stage"][open]');
     const selectedTile = stage.locator('[role="option"][aria-selected="true"]');
-    const close = stage.getByRole('button', { name: 'Close faction picker' });
+    const close = stage.getByTestId('faction-confirm');
 
     for (const dismiss of [
       () => page.keyboard.press('Escape'),
@@ -223,7 +221,7 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
     const pick = async (seat: number, faction: (typeof FACTIONS)[number]) => {
       await page.getByRole('button', { name: new RegExp(`^Seat ${seat} faction:`) }).click();
       await page.getByRole('option', { name: FACTION_INFO[faction].name }).click();
-      await page.getByRole('button', { name: 'Close faction picker' }).click();
+      await page.locator('dialog[data-testid="faction-stage"][open]').getByTestId('faction-confirm').click();
     };
     for (let i = 0; i < 2; i++) await page.getByRole('button', { name: '+ Add an AI empire' }).click();
     const SEATS = 8;

@@ -66,7 +66,7 @@ it('touch: one tap on a faction picks it and shows its sheet, and the dialog sta
   expect(host.querySelector<HTMLDialogElement>('[data-testid="faction-stage"]')!.open).toBe(true);
   expect(host.querySelector('.fs-play')).toBeNull();
   // Closing is a separate, explicit step.
-  tap(host.querySelector<HTMLElement>('.fs-close')!);
+  tap(host.querySelector<HTMLElement>('.fs-confirm')!);
   expect(host.querySelector<HTMLDialogElement>('[data-testid="faction-stage"]')!.open).toBe(false);
   expect(change).toHaveBeenCalledOnce();
 });
