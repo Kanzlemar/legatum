@@ -746,3 +746,54 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
 }
+
+#[test]
+fn veteran_foundation_credits_retired_soldier_and_rechecks_after_income_recovers() {
+    let (a, _) = sites(&rome(5).build());
+    let mut v = at_peace(veteran(rome(5), 1, a, 100).build());
+    v.added_city_upkeep = 6;
+    v.economy.gold_per_turn.total = 0;
+    let p = hard(&v, 1);
+    let count = p.upkeep_unit_count();
+    let saved = p.engine_military_upkeep(count) - p.engine_military_upkeep(count - 1);
+    assert!(saved > 0);
+    let threshold = 2 * (v.added_city_upkeep - saved);
+    for (gold, income, expected) in [
+        (threshold - 1, 0, false),
+        (threshold, 0, true),
+        (0, 6, true),
+    ] {
+        v.economy.gold = gold;
+        v.economy.gold_per_turn.total = income;
+        let mut p = hard(&v, 1);
+        p.plan_settlers();
+        assert_eq!(founds(&p, 1), expected, "{gold} {income} {:?}", p.orders);
+    }
+}
+
+#[test]
+fn unavoidable_bankruptcy_does_not_add_partial_cuts_to_the_forced_loss() {
+    let mut v = at_peace(
+        rome(1)
+            .unit(1, ME, UnitKind::Spearman, Hex::new(14, 8))
+            .unit(2, ME, UnitKind::Spearman, Hex::new(16, 8))
+            .unit(3, ME, UnitKind::Spearman, Hex::new(18, 8))
+            .build(),
+    );
+    v.economy.gold = 0;
+    for (net, expected) in [(-20, 0), (-1, 1)] {
+        v.economy.gold_per_turn.total = net;
+        let mut p = hard(&v, 1);
+        p.trim_unfunded_army();
+        p.disband_if_this_turn_overspent();
+        assert_eq!(
+            p.orders
+                .iter()
+                .filter(|o| matches!(o, Order::DisbandUnit { .. }))
+                .count(),
+            expected,
+            "{net} {:?}",
+            p.orders
+        );
+    }
+}
