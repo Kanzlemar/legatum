@@ -7,3 +7,6 @@
 - What stands on a hex can be taller than the hex: a badge "over" Mount Fuji's hex lay on its face. `WONDER_HIGH` holds each wonder's height,
   and a test reads the wonders' own shapes to keep it true. The app's hex is 36 units, so heights in the pack are shares of 36.
 - Zoomed out, the names were placed clear of each other and not of the units' flags, which are drawn over them.
+- Anything that picks its place afresh in every frame hops while the view moves, because what lies over it changes with each step: plates, names,
+  the wonders' badges, medallions and yield icons all did. `hold.ts` keeps a mark's place through a movement, as a share of the hex. A mark with
+  two ways to be drawn is worse: a wonder's bonus moved between its own badge and the yield icons, so on the 3D table it is always the badge.
