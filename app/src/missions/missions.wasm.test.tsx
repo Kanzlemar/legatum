@@ -160,6 +160,7 @@ describe('the great deed', () => {
       actions: { ...view.actions!, wild: { blocker: null, sites: [], with_camp: 0, cities: 1 } } });
     expect(goalRow(celts('available'), [])).toBeNull();
     expect(goalRow(celts('active'), [])).toMatchObject({ kind: 'CallTheWild', vp: 0 });
+    for (const action of ['Swarm', 'Broadcast'] as const) expect(describeOrder({ type: 'Action', action: { action } }, view)).not.toContain('VP');
   });
 });
 
