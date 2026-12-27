@@ -7,7 +7,7 @@ import { centerX, centerY, HEX_SIZE, isFar } from './grid';
 import { hexAt, neighbors, tileIndex } from '../hex';
 import { clusterShift, YIELD_FILL } from './yieldIcons';
 import type { PieceBox } from './tableMarks';
-import { worldToScreen, type Camera } from './view';
+import { LEVEL_GROUND, worldToScreen, type Camera } from './view';
 
 const images = new Map<Wonder, HTMLImageElement>();
 const listeners = new Set<() => void>();
@@ -211,7 +211,7 @@ export function wonderBoxes(view: PlayerView, cam: Camera, w: number, h: number)
   });
 }
 
-/** As high as each wonder reaches on the 3D table with its trees, or a little more, in world units (its ground: `assets/tabletop/wonders/high.u16`). */
+/** As high as each wonder reaches over level ground on the 3D table with its trees, or a little more, in world units (its shape: `assets/tabletop/wonders/high.u16`). */
 export const WONDER_HIGH: Record<Wonder, number> = {
   Uluru: 14, GrandCanyon: 5, VictoriaFalls: 18, MountFuji: 53, GiantsCauseway: 18, IguazuFalls: 21, HaLongBay: 32, GreatBarrierReef: 4,
 };
@@ -222,7 +222,8 @@ interface TableSlots { over: number; under: number; manned: boolean; kept?: Badg
 export interface BadgeSpot { place: 'over' | 'under'; aside: number }
 function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): TableSlots {
   const corners = Array.from({ length: 6 }, (_, k) => worldToScreen(cam, w, h, centerX(tile, view.width) + HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + HEX_SIZE * Math.cos(k * Math.PI / 3)).y);
-  const top = worldToScreen(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), WONDER_HIGH[view.tiles[tile].wonder!]).y;
+  // From level ground: the ground at the middle of Mount Fuji's hex is its peak.
+  const top = cam.table!.board.at(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), LEVEL_GROUND + WONDER_HIGH[view.tiles[tile].wonder!]).y;
   const over = Math.min(...corners, top) - 2 - height / 2 - cy, under = Math.max(...corners) - cy;
   return { over, under, manned: view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) };
 }

@@ -10,7 +10,7 @@ import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
 import { tableStandIn } from './tableStandIn';
 import { drawWonderBadges, WONDER_HIGH, wonderBoxes } from './wonderArt';
-import { Board, worldToScreen, type Camera } from './view';
+import { Board, LEVEL_GROUND, worldToScreen, type Camera } from './view';
 
 vi.mock('./unitStandard', async (original) => ({ ...await original<object>(), drawUnitStandard: vi.fn() }));
 const none = {} as CanvasRenderingContext2D;
@@ -412,9 +412,30 @@ describe('the plates of towns', () => {
     expect(meet(put([piece], [left], new Map()), box)).toBe(0);
   });
 
+  const SHAPES = ['Uluru', 'GrandCanyon', 'VictoriaFalls', 'MountFuji', 'GiantsCauseway', 'IguazuFalls', 'HaLongBay', 'GreatBarrierReef'] as const;
+  it.each(SHAPES.flatMap((kind, k) => [[50, 0.9], [50, 1.25], [30, 1.25], [75, 1.25]].map(([lean, zoom]) => [kind, lean, zoom, k] as const)))('the label of %s stands just over the wonder\'s own shape, at lean %i and %fx', (kind, lean, zoom, k) => {
+    // The renderer's own ground there, wonder and all (`land.rs`, `wonders.rs`): its shape over level ground, 256 heights across two hex sizes.
+    expect(readFileSync('../crates/render/src/board/land.rs', 'utf8')).toContain(`pub const OPEN: f32 = ${LEVEL_GROUND};`);
+    const raw = readFileSync('../assets/tabletop/wonders/high.u16'), at = hexToPixel({ q: 5, r: 5 }, HEX_SIZE), side = 256;
+    const texel = (v: number) => Math.max(0, Math.min(side - 1, Math.round((v / (2 * HEX_SIZE) + 0.5) * side - 0.5)));
+    const high = (dx: number, dy: number) => (2 * raw.readUInt16LE(2 * ((k * side + texel(dy)) * side + texel(dx))) / 65535 - 0.5) * HEX_SIZE;
+    const inside = (dx: number, dy: number) => Math.max(Math.abs(dx), Math.abs(dx) / 2 + Math.sqrt(3) / 2 * Math.abs(dy)) < 0.93 * Math.sqrt(3) / 2 * HEX_SIZE;
+    const on = new Board(tableStandIn(20, 20, 80, (x, y) => LEVEL_GROUND + (inside(x - at.x, y - at.y) ? high(x - at.x, y - at.y) : 0)));
+    const c: Camera = { ...at, zoom, table: { lean, turn: 0, board: on } }, v = view([]), pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
+    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = kind;
+    drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [])();
+    // The highest point of the hex on the screen, wonder or bare edge, right under the label.
+    let top = Infinity;
+    for (let dy = -HEX_SIZE; dy <= HEX_SIZE; dy++) for (let dx = -HEX_SIZE; dx <= HEX_SIZE; dx++) if (inside(dx, dy) && Math.abs(dx * zoom) < pills[0]!.w / 2) top = Math.min(top, worldToScreen(c, W, H, at.x + dx, at.y + dy).y);
+    const gap = top - (pills[0]!.y + pills[0]!.h);
+    // The falls and the Causeway have a crest along the far edge, which may stand up behind the lower half of the label.
+    expect(gap).toBeGreaterThan(['VictoriaFalls', 'GiantsCauseway', 'IguazuFalls'].includes(kind) ? -13 : -2);
+    expect(gap).toBeLessThan(12);
+  });
+
   it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {
-    const raw = readFileSync('../assets/tabletop/wonders/high.u16'), order = ['Uluru', 'GrandCanyon', 'VictoriaFalls', 'MountFuji', 'GiantsCauseway', 'IguazuFalls', 'HaLongBay', 'GreatBarrierReef'] as const, size = raw.length / order.length;
-    order.forEach((kind, k) => {
+    const raw = readFileSync('../assets/tabletop/wonders/high.u16'), size = raw.length / SHAPES.length;
+    SHAPES.forEach((kind, k) => {
       let top = 0;
       for (let i = k * size; i < (k + 1) * size; i += 2) top = Math.max(top, raw.readUInt16LE(i));
       const room = WONDER_HIGH[kind] - (2 * top / 65535 - 0.5) * HEX_SIZE;
@@ -425,7 +446,7 @@ describe('the plates of towns', () => {
     (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'MountFuji';
     drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [])();
     const at = hexToPixel({ q: 5, r: 5 }, HEX_SIZE);
-    expect(pills[0]!.y + pills[0]!.h).toBeLessThan(worldToScreen(c, W, H, at.x, at.y, WONDER_HIGH.MountFuji).y);
+    expect(pills[0]!.y + pills[0]!.h).toBeLessThan(board.at(c, W, H, at.x, at.y, LEVEL_GROUND + WONDER_HIGH.MountFuji).y);
   });
 
   it('a wonder\'s label goes to the foot of its hex when something lies over it', () => {
