@@ -47,7 +47,11 @@ def group_of(target, ai_tests):
         return "ai-tests-1"  # examples with tests, bins
     if pkg == "legatum-sim":
         return "sim"
-    return "platform"  # wasm, server, archive, analysis, and any new crate
+    if pkg in ("legatum-native", "legatum-client"):
+        return "native"
+    if pkg in ("legatum-wasm", "legatum-archive", "legatum-analysis"):
+        return "wasm"
+    return "platform"  # render, map-web, painted-map-web, rl, and any new crate
 
 
 def groups():
