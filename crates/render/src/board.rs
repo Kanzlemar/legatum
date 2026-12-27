@@ -22,6 +22,7 @@ mod pages;
 pub mod peaks;
 mod plan;
 mod relief;
+mod rises;
 pub mod scatter;
 mod spray;
 pub mod towns;

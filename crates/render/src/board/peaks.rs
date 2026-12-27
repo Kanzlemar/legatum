@@ -46,7 +46,7 @@ pub struct Mountain {
     own: bool,
 }
 
-type Edge = [[f32; 2]; 2];
+pub type Edge = [[f32; 2]; 2];
 
 /// How far a mountain's foot reaches past its edge, at the least and at the most.
 const SPILL: [f32; 2] = [-5., 13.];
@@ -124,7 +124,7 @@ fn stripes([x, y]: [f32; 2], way: [f32; 2], size: f32, salt: i32) -> [f32; 2] {
 }
 
 /// How far a place lies from a line, and the way there from its nearest point.
-fn off([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> (f32, [f32; 2], f32) {
+pub fn off([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> (f32, [f32; 2], f32) {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let t = ((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / (dx * dx + dy * dy);
     let t = t.clamp(0., 1.);
