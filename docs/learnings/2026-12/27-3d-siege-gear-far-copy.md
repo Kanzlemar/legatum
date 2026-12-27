@@ -1,0 +1,10 @@
+## 2026-12-27: Siege gear has to read in its far copy
+
+- **Design the far copy first.** The board draws the near copy above 3.4 device pixels a map unit, so at 1.25x every screen shows the far
+  one, and a plain screen shows it at 2.4x too. A part that tells a piece apart needs about 0.8 units there. Thinner rope vanishes.
+- **A stripe finer than a pixel turns a cord into beads.** Wound rope suits the Catapult's thick springs. The slings need a plain pale cord.
+- **Compare outlines, not boxes.** The gear stands about 16 to 24 degrees askew in its own pack, so a straight box that fits its extents still
+  sticks out at the corners. `tools/art/siege-gear/build.py` holds each new outline inside the old one in all 360 directions, for the whole
+  piece and again for the part under 3.2 units, which is what meets a unit's base.
+- The pack's triangles run counter-clockwise from outside in left-handed axes. A preview with the usual rule draws the inside of every
+  piece, and it looks plausible: dark, with the wheels cut off.

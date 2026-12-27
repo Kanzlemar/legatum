@@ -1,0 +1,81 @@
+{
+  "references": "app/src/assets/siege-props/<name>-128.png",
+  "painted_box_in_128_xywh": {
+    "ladders": [
+      33,
+      8,
+      62,
+      110
+    ],
+    "siege-tower": [
+      22,
+      8,
+      87,
+      110
+    ],
+    "catapult": [
+      8,
+      8,
+      112,
+      112
+    ],
+    "trebuchet": [
+      28,
+      8,
+      72,
+      112
+    ],
+    "bombard": [
+      8,
+      47,
+      112,
+      73
+    ]
+  },
+  "painted_catapult_css_px_wide_at_1.25": 36,
+  "model_css_px_at_1.25": {
+    "ladders": [
+      14,
+      24
+    ],
+    "siege-tower": [
+      19,
+      27
+    ],
+    "catapult": [
+      19,
+      21
+    ],
+    "trebuchet": [
+      20,
+      27
+    ],
+    "bombard": [
+      20,
+      15
+    ]
+  },
+  "size_exception": "The models miss the usual 10% of the painting's size. A hex has no room for more beside its unit, so scale stays 1 and no model grows in plan. Only the Ladders and the Catapult grow in height.",
+  "smallest_telling_part_in_far_copy": 0.8,
+  "parts": {
+    "ladders": "Two leaning ladders of unequal height, six and five pale rungs with clear gaps, two dark props, a wicker screen at the foot of the taller one.",
+    "siege-tower": "A tapering body of rust and ochre hides with no frame over them in the far copy, a breastwork of planks, a dark door with a half-raised bridge below it, four wheels.",
+    "catapult": "A low four-post frame on four broad wheels, two pale rope springs, a pale arm thrown up to the left, a dark pouch hanging on two cords.",
+    "trebuchet": "A tall frame of two A shapes, one long thin arm, a long narrow sling, a dark counterweight clear of the frame, four small wheels.",
+    "bombard": "The first shape. Green-brown bronze barrel, clearly lighter gilt bands, a dark bore, an oak bed on four wheels."
+  },
+  "contrast": "At least 0.8 of the painting's spread of brightness inside the outline.",
+  "limits": {
+    "triangles": [
+      650,
+      300
+    ],
+    "bytes": 417000,
+    "high": {
+      "ladders": 18,
+      "siege-tower": 23.87,
+      "catapult": 18,
+      "trebuchet": 23.84
+    }
+  }
+}
