@@ -288,7 +288,7 @@ def catapult(near):
     tip = np.array((-7.3, 0, 17.3))
     m.beam((1.9, 0, 6.4), tip, (1.7, 1.15), (1.7, 1.15), "pale")
     for s in (-1, 1):
-        m.beam(tip, (-7.3 + 0.95 * s, 0, 11.9), 0.55 if near else 0.8, 0.45 if near else 0.7, "cord", skip=("foot", "head"))
+        m.beam(tip, (-7.3 + 0.95 * s, 0, 11.9), 0.55 if near else 0.82, 0.45 if near else 0.82, "cord", skip=("foot", "head"))
     pouch = lambda r, d, z: [(-7.3 + i * r, j * d, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
     m.solid([pouch(0.65, 0.5, 10.1), pouch(1.3, 0.62, 12.1)], "dark")
     m.wheels((-4.7, 3.9), 3.85, 2.2, near, 0.1)
@@ -326,7 +326,7 @@ def trebuchet(near):
     m.solid([box(1.45, 1.7, 4.2), box(1.65, 1.9, 8.6)], "dark")
     # The sling hangs long and narrow, and ends in its own small pouch.
     for s in (-1, 1):
-        m.beam(tip, (-7.45 + 0.72 * s, 0, 11.2), 0.5 if near else 0.8, 0.4 if near else 0.75, "cord", skip=("foot", "head"))
+        m.beam(tip, (-7.45 + 0.72 * s, 0, 11.2), 0.5 if near else 0.82, 0.4 if near else 0.82, "cord", skip=("foot", "head"))
     m.beam((-8.35, 0, 10.6), (-6.55, 0, 10.6), 0.8, 1.4, "dark")
     m.wheels((-4.0, 5.3), 3.8, 1.55, near, -0.1)
     if near:
