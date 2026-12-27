@@ -4,7 +4,7 @@ import { hexToPixel, tileIndex } from '../hex';
 import type { Faction, Hex, PlayerView, UnitView } from '../types';
 import { CITY_TIERS, cityTier } from './cityArt';
 import { HEX_SIZE } from './grid';
-import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shortNames, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateNow, plateStem, restingBadges, shortNames, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
@@ -558,15 +558,27 @@ describe('the plates of towns', () => {
       }
     });
 
-    it('grow at once, so that no frame lies on a piece', () => {
-      const town = box(100, 100, 40, 40), piece = unit(box(155, 69, 30, 40), box(155, 69, 20, 20)), sides = new Map<number, PlateSide | null>(), slides = new Map<number, PlateSlide>();
-      const drawn = (left: number, now: number) => {
-        const at = placePlates(rooms(town), [piece], sides, [box(0, 0, left, 500), box(165, 0, 500, 500)]).get(0)!, off = slidePlate(slides, 0, sides.get(0)!, town, at, now);
-        return { ...at, x: at.x + (off?.x ?? 0), y: at.y + (off?.y ?? 0) };
+    it.each([
+      ['grows where it is', { left: 75, right: 165 }, { left: 60, right: 165 }, box(155, 69, 30, 40), box(155, 69, 20, 20)],
+      ['moves and grows', { left: 110, right: 195 }, { left: 40, right: 130 }, box(165, 69, 30, 40), box(165, 69, 30, 40)],
+    ])('cover no piece in any frame while one %s', (_, first, then, rect, badge) => {
+      const town = box(100, 100, 40, 40), piece = unit(rect, badge);
+      const run = (long: boolean) => {
+        const sides = new Map<number, PlateSide | null>(), slides = new Map<number, PlateSlide>(), all = long ? rooms(town) : short(rooms(town));
+        const frames = [[first, 0], ...[500, 516, 560, 620, 648, 660, 700].map((now) => [then, now]), ...[900, 916, 980, 1060].map((now) => [first, now])] as [typeof first, number][];
+        return frames.map(([{ left, right }, now]) => {
+          const plate = placePlates(all, [piece], sides, [box(0, 0, left, 500), box(right, 0, 500, 500)]).get(0)!;
+          return plateNow(slides, 0, sides.get(0)!, town, plate, now);
+        });
       };
-      expect(drawn(75, 0)).toMatchObject({ x: 95, w: 50 });
-      for (const now of [500, 516, 700]) { const at = drawn(60, now); expect(at.w).toBe(90); expect(meet(at, piece.rect)).toBe(0); }
-      for (const now of [900, 916]) expect(drawn(75, now)).toMatchObject({ x: 95, w: 50 });
+      const long = run(true), plain = run(false);
+      expect(long.map((f) => f.at.w)).toContain(90);
+      long.forEach(({ at, slides }, i) => {
+        expect(meet(at, piece.rect)).toBe(0);
+        // On its way it is the plate that it was before there were longer ones.
+        expect(slides).toBe(plain[i]!.slides);
+        if (slides) expect(at).toEqual(plain[i]!.at);
+      });
     });
 
     it('leave every plate its town, side and form in a crowd, view after view', () => {

@@ -138,6 +138,8 @@ const NAMES = 12;
 export interface PlateRoom { id: number; pos: Hex; town: Rect; forms: readonly { w: number; h: number }[]; must: boolean; asks?: boolean; alarm?: boolean; longer?: { w: number; h: number } }
 /** What a plate keeps clear of: a unit's piece with its badge, or a natural wonder with its. The whole piece counts as much as a badge while the player has it in hand (`held`). */
 export interface PieceBox { pos: Hex; rect: Rect; badge: Rect; held?: boolean }
+/** Where a plate lies, in which form, and for one drawn longer where it lies in its smallest. */
+export type Plate = Rect & { form: number; short?: Rect & { form: number } };
 const GAP = 3;
 const shared = (a: Rect, b: Rect) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
 const part = (a: Rect, b: Rect) => shared(a, b) / (b.w * b.h);
@@ -156,8 +158,8 @@ const weight = (r: PlateRoom) => r.alarm ? 2 : r.must ? 1 : 0;
  * form grow `longer` into free space; that never moves or shortens another. Their form is then the one after the last. While the view moves
  * they keep their length too, but for one that lies where a town just come into view has its plate.
  */
-export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBox[], sides: Map<number, PlateSide | null>, panels: readonly Rect[] = [], motion: 'moves' | 'rests' | 'still' = 'rests', built: readonly Rect[] = []): Map<number, Rect & { form: number }> {
-  const placed = new Map<number, Rect & { form: number }>();
+export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBox[], sides: Map<number, PlateSide | null>, panels: readonly Rect[] = [], motion: 'moves' | 'rests' | 'still' = 'rests', built: readonly Rect[] = []): Map<number, Plate> {
+  const placed = new Map<number, Plate>();
   const around = rooms.map(({ pos, town }) => {
     const garrison = units.filter((u) => hexEq(u.pos, pos)).map((u) => u.rect);
     return { garrison, top: Math.min(town.y, ...garrison.map((r) => r.y)), bottom: Math.max(town.y + town.h, ...garrison.map((r) => r.y + r.h)) };
@@ -257,7 +259,7 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     if (motion === 'moves') {
       if (was?.longer === undefined || fresh.some((p) => shared(put(i, was), p) > 0)) continue;
       sides.set(id, was);
-      placed.set(id, put(i, was));
+      placed.set(id, { ...put(i, was), short: put(i, side) });
       continue;
     }
     const blocked = [...units.flatMap((u) => [u.rect, u.badge]), ...rooms.flatMap((o) => o.id === id ? [] : [o.town, ...(placed.has(o.id) ? [placed.get(o.id)!] : [])]), ...panels, ...built];
@@ -271,7 +273,7 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     const push = pushes.find((longer) => clear(put(i, { ...side, longer })));
     if (push === undefined) continue;
     sides.set(id, { ...side, longer: push });
-    placed.set(id, put(i, { ...side, longer: push }));
+    placed.set(id, { ...put(i, { ...side, longer: push }), short: put(i, side) });
   }
   return placed;
 }
@@ -280,7 +282,7 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
 export interface PlateSlide { side: string; x: number; y: number; dx: number; dy: number; since: number }
 const SLIDE_MS = 150;
 
-/** How far from its place `at` a plate is drawn `now`: one that has changed sides slides over, and one that only grows `longer` is there at once, as is each without a clock. */
+/** How far from its place `at` a plate is drawn `now`: one that has changed sides slides over. Without a clock it is there at once. */
 export function slidePlate(slides: Map<number, PlateSlide>, id: number, { side, push, lift, form }: PlateSide, town: Rect, at: Rect, now: number | null): Point | null {
   const key = [side, push, lift, form].join(), x = at.x + at.w / 2 - town.x - town.w / 2, y = at.y - town.y, last = slides.get(id);
   const left = last && now !== null ? Math.max(0, 1 - (now - last.since) / SLIDE_MS) ** 2 : 0, off = { x: left * (last?.dx ?? 0), y: left * (last?.dy ?? 0) };
@@ -290,6 +292,12 @@ export function slidePlate(slides: Map<number, PlateSlide>, id: number, { side, 
     slides.set(id, { side: key, x, y, dx: off.x, dy: off.y, since: now });
   } else slides.set(id, { side: key, x, y, dx: last?.dx ?? 0, dy: last?.dy ?? 0, since: last?.since ?? -Infinity });
   return off.x || off.y ? off : null;
+}
+
+/** Where a plate is drawn `now`, and whether it is on its way. It slides in its smallest form and grows longer once it is there, so that on its way it covers no more. */
+export function plateNow(slides: Map<number, PlateSlide>, id: number, side: PlateSide, town: Rect, plate: Plate, now: number | null): { at: Plate; slides: boolean } {
+  const short = plate.short ?? plate, off = slidePlate(slides, id, side, town, short, now);
+  return off ? { at: { ...short, x: short.x + off.x, y: short.y + off.y }, slides: true } : { at: plate, slides: false };
 }
 
 /** How much of a line lies before it leaves a box for good, from 0 to 1. Null if it never meets it. */
