@@ -236,7 +236,11 @@ pub struct Fish {
 
 impl Fish {
     pub fn new(d: &Device, light: &BindGroupLayout, ground: &[BindGroupLayout; 2]) -> Self {
-        let parts = [include_str!("light.wgsl"), include_str!("fish.wgsl")];
+        let parts = [
+            include_str!("light.wgsl"),
+            include_str!("ground.wgsl"),
+            include_str!("fish.wgsl"),
+        ];
         let module = gpu::module(d, "fish", &parts);
         let groups = [Some(light), Some(&ground[0]), Some(&ground[1])];
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -253,7 +257,8 @@ impl Fish {
         let color = wgpu::ColorTargetState {
             format: gpu::PICTURE,
             blend: Some(BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
+            // The picture's alpha says how deep the fog lies there (finish.wgsl).
+            write_mask: wgpu::ColorWrites::COLOR,
         };
         let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fish"),

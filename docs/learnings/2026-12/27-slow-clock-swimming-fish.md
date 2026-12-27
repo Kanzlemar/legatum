@@ -10,7 +10,9 @@
 - A moving thing that must stay in its hex needs its whole swept body checked, not its path: remembered water next door has the
   same height, so the depth test does not hide what strays there.
 - The page counts water in view with the 2D map's glints, which stop at the far zoom. A 3D effect that needs the full 8 Hz there
-  has to say so itself (`Board::swims`); `ambient` alone gets 4 Hz.
+  has to say so itself: `Board::ambient` is the rate that is asked for.
+- What is drawn over the ground after it has to fade by `fog_on` itself and leave the picture's alpha alone, or it lies on top of the
+  fog of war at the edge of known land.
 - `Board::unsettled` is set by any town, road or work anywhere. Something worked out from the land for each hex has to be kept, and
   dropped by the rectangles `ground.lay` gives back, as the trees are. Looking for every school's water again on each change took
   41 ms in the optimised WASM build for 20 hexes with Aquaculture. Turning a work's squares once for a hex, not at each place

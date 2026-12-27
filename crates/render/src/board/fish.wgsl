@@ -1,7 +1,5 @@
-// The fish on the water, after light.wgsl. They are soft dark shapes under the surface: the lit water stays, and each only
-// tints it. There is no line anywhere.
-@group(1) @binding(4) var clamped: sampler;
-@group(2) @binding(2) var marks: texture_2d<f32>;
+// The fish on the water, after light.wgsl and ground.wgsl. They are soft dark shapes under the surface: the lit water stays,
+// and each only tints it. There is no line anywhere.
 
 struct Fish {
     @builtin(position) clip: vec4f,
@@ -26,10 +24,8 @@ struct Fish {
 }
 
 @fragment fn fish_color(v: Fish) -> @location(0) vec4f {
-    // Borders, routes and rings on the water stay on top.
-    let uv = (v.p-board.marks.xy)/max(board.marks.zw,vec2(.001));
-    let mark = textureSampleLevel(marks,clamped,uv,0.).a;
-    let clear = v.turned.y*(1.-select(smoothstep(.3,.8,mark),0.,board.marks.z == 0. || any(uv < vec2(0.)) || any(uv > vec2(1.))));
+    // Borders, routes and rings on the water stay on top, and it goes into the fog of war with the water.
+    let clear = v.turned.y*(1.-smoothstep(.3,.8,marks_at(v.p).a))*(1.-fog_on(v.p,near(v.p)));
     let pixel = max(fwidth(v.at.x),fwidth(v.at.y));
     if v.own.w > .5 {
         // Two low rings that spread and die away. The side toward the sun is a little paler and the other a little darker.
