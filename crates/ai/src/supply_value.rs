@@ -425,14 +425,55 @@ pub(crate) fn short_cached(view: &PlayerView, cache: &SupplyDemandCache) -> bool
             .is_some_and(|resource| unmet_cached(view, cache, resource) > 0)
 }
 
+/// Effective active production for `c` after applying any `SetProduction` / `SetProductionQueue`
+/// orders in `orders`, distinguishing an explicit empty-queue clear (`Some(None)`) from no order.
+pub(crate) fn effective_city_producing(
+    c: &CityView,
+    orders: &[legatum_core::Order],
+) -> Option<legatum_core::ProductionItem> {
+    orders
+        .iter()
+        .rev()
+        .find_map(|o| match o {
+            legatum_core::Order::SetProduction { city, item } if *city == c.id => Some(Some(*item)),
+            legatum_core::Order::SetProductionQueue { city, queue } if *city == c.id => {
+                Some(queue.first().copied())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| c.detail.as_ref().and_then(|d| d.producing))
+}
+
 /// In `industry` mode, how many units of `resource` to keep free for foundational industrial
 /// buildings (`Forge` on Iron, `Factory` on Coal) before ordinary ground units or upgrades take
 /// the last spare supply. Returns `0` outside `industry` mode.
+#[cfg(test)]
 pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -> i32 {
+    industry_building_reserve_after(view, &[], resource)
+}
+
+/// Like [`industry_building_reserve`], accounting for `Forge`/`Factory` starts, clears, and
+/// purchases already committed in `orders` so an already-ordered building is not reserved twice.
+pub(crate) fn industry_building_reserve_after(
+    view: &PlayerView,
+    orders: &[legatum_core::Order],
+    resource: Resource,
+) -> i32 {
     if !view.rule_experiments.industry {
         return 0;
     }
     const TARGET_CORE: i32 = 3;
+    let city_bought = |cid: legatum_core::CityId, b: BuildingKind| {
+        orders.iter().any(|o| {
+            matches!(
+                o,
+                legatum_core::Order::BuyItem {
+                    city,
+                    item: legatum_core::ProductionItem::Building { building }
+                } if *city == cid && *building == b
+            )
+        })
+    };
     match resource {
         Resource::Coal => {
             if view
@@ -461,14 +502,16 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
                 .any(|s| s.resource == Resource::Iron && s.supplied.total > 0);
             for c in view.cities.iter().filter(|c| c.owner == view.me) {
                 let Some(d) = c.detail.as_ref() else { continue };
+                let producing = effective_city_producing(c, orders);
                 let has_factory = d
                     .buildings
                     .iter()
                     .any(|b| data::building_satisfies(*b, BuildingKind::Factory));
-                let building_factory = d.producing
+                let building_factory = producing
                     == Some(legatum_core::ProductionItem::Building {
                         building: BuildingKind::Factory,
-                    });
+                    })
+                    || city_bought(c.id, BuildingKind::Factory);
                 if has_factory || building_factory {
                     have_or_building += 1;
                     continue;
@@ -477,10 +520,11 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
                     .buildings
                     .iter()
                     .any(|b| data::building_satisfies(*b, BuildingKind::Forge));
-                let building_forge = d.producing
+                let building_forge = producing
                     == Some(legatum_core::ProductionItem::Building {
                         building: BuildingKind::Forge,
-                    });
+                    })
+                    || city_bought(c.id, BuildingKind::Forge);
                 if has_forge && c.population >= factory_pop {
                     ready_forge_cities += 1;
                 } else if ((has_forge || building_forge) && c.population >= factory_pop - 1)
@@ -512,14 +556,16 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
             let forge_pop = data::building_min_population(BuildingKind::Forge);
             for c in view.cities.iter().filter(|c| c.owner == view.me) {
                 let Some(d) = c.detail.as_ref() else { continue };
+                let producing = effective_city_producing(c, orders);
                 let has_forge = d
                     .buildings
                     .iter()
                     .any(|b| data::building_satisfies(*b, BuildingKind::Forge));
-                let building_forge = d.producing
+                let building_forge = producing
                     == Some(legatum_core::ProductionItem::Building {
                         building: BuildingKind::Forge,
-                    });
+                    })
+                    || city_bought(c.id, BuildingKind::Forge);
                 if has_forge || building_forge {
                     have_or_building += 1;
                     continue;
@@ -528,10 +574,11 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
                     .buildings
                     .iter()
                     .any(|b| data::building_satisfies(*b, BuildingKind::Workshop));
-                let building_ws = d.producing
+                let building_ws = producing
                     == Some(legatum_core::ProductionItem::Building {
                         building: BuildingKind::Workshop,
-                    });
+                    })
+                    || city_bought(c.id, BuildingKind::Workshop);
                 if (has_ws || building_ws) && c.population >= forge_pop {
                     ready_ws_cities += 1;
                 }
@@ -544,9 +591,10 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
 }
 
 /// In `industry` mode, how many additional `Machines` slots to reserve for Bombers once
-/// `AirPower` is known or being researched. Counts based Bombers, cities currently producing or
-/// ordered to produce a Bomber, and Bombers bought this turn so queued Bombers never reserve a
-/// second slot, and requires at least one working Factory city with open hangar space.
+/// `AirPower` is known or being researched. Counts based Bombers, cities whose effective
+/// production after `orders` is a Bomber (respecting explicit empty-queue clears), and Bombers
+/// bought this turn so queued Bombers never reserve a second slot, and requires at least one
+/// working Factory city with open hangar space.
 pub(crate) fn industry_bomber_machines_reserve(
     view: &PlayerView,
     orders: &[legatum_core::Order],
@@ -565,11 +613,39 @@ pub(crate) fn industry_bomber_machines_reserve(
     let Some(ind) = view.industry.as_ref() else {
         return 0;
     };
+    let hangar_cap = if view
+        .research
+        .known
+        .contains(&legatum_core::TechId::StealthTechnology)
+    {
+        data::STEALTH_AIR_BASE_CAP
+    } else {
+        data::AIR_BASE_CAP
+    };
     let has_factory_hangar = ind.factory_cities.iter().any(|&cid| {
-        view.cities
-            .iter()
-            .find(|c| c.id == cid)
-            .is_some_and(|c| crate::air::city_has_hangar_space(view, c))
+        view.cities.iter().find(|c| c.id == cid).is_some_and(|c| {
+            let based = view
+                .aircraft
+                .iter()
+                .filter(|a| a.owner == view.me && a.city == c.id)
+                .count();
+            let building_air = effective_city_producing(c, orders).is_some_and(|item| {
+                matches!(item, legatum_core::ProductionItem::Unit { unit } if data::is_aircraft(unit))
+            });
+            let bought_air = orders
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        legatum_core::Order::BuyItem {
+                            city,
+                            item: legatum_core::ProductionItem::Unit { unit }
+                        } if *city == c.id && data::is_aircraft(*unit)
+                    )
+                })
+                .count();
+            based + usize::from(building_air) + bought_air < hangar_cap
+        })
     });
     if !has_factory_hangar {
         return 0;
@@ -584,22 +660,7 @@ pub(crate) fn industry_bomber_machines_reserve(
         .cities
         .iter()
         .filter(|c| c.owner == view.me)
-        .filter(|c| {
-            orders
-                .iter()
-                .rev()
-                .find_map(|o| match o {
-                    legatum_core::Order::SetProduction { city, item } if *city == c.id => {
-                        Some(*item)
-                    }
-                    legatum_core::Order::SetProductionQueue { city, queue } if *city == c.id => {
-                        queue.first().copied()
-                    }
-                    _ => None,
-                })
-                .or_else(|| c.detail.as_ref().and_then(|d| d.producing))
-                .is_some_and(is_bomber_item)
-        })
+        .filter(|c| effective_city_producing(c, orders).is_some_and(is_bomber_item))
         .count();
     let bought = orders
         .iter()
@@ -1142,5 +1203,39 @@ mod tests {
             ];
         }
         assert_eq!(industry_building_reserve(&v, Resource::Coal), 0);
+    }
+
+    #[test]
+    fn industry_empty_queue_clear_restores_bomber_machines_reserve() {
+        let mut v = ready_view(2);
+        v.rule_experiments.industry = true;
+        v.research
+            .known
+            .extend([TechId::Combustion, TechId::Flight, TechId::AirPower]);
+        v.cities[0].detail.as_mut().unwrap().producing = Some(legatum_core::ProductionItem::Unit {
+            unit: UnitKind::Bomber,
+        });
+        v.industry = Some(legatum_core::industry::IndustryView {
+            steel_supply: 2,
+            steel_used: 0,
+            machines_supply: 2,
+            machines_used: 0,
+            machines_reserved: 1,
+            factory_cities: vec![legatum_core::CityId(1), legatum_core::CityId(2)],
+            active_corridors: Vec::new(),
+        });
+        v.supply = vec![supply(Resource::Oil, 2, 1)].into();
+
+        // With the Bomber still queued in city 1, the 1-Bomber target is already satisfied.
+        assert_eq!(industry_bomber_machines_reserve(&v, &[]), 0);
+
+        // Explicitly clearing city 1's queue restores both spare Machines in `supply::budget` and
+        // must restore the 1-Bomber reserve instead of falling back to `d.producing`.
+        let clear = vec![legatum_core::Order::SetProductionQueue {
+            city: legatum_core::CityId(1),
+            queue: Vec::new(),
+        }];
+        assert_eq!(crate::supply::spare_after_with_machines(&v, &clear).1, 2);
+        assert_eq!(industry_bomber_machines_reserve(&v, &clear), 1);
     }
 }

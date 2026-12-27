@@ -973,7 +973,7 @@ fn refine_gold_spending(
                 } else if view.rule_experiments.industry
                     && matches!(res, Resource::Iron | Resource::Coal)
                 {
-                    crate::supply_value::industry_building_reserve(view, res)
+                    crate::supply_value::industry_building_reserve_after(view, orders, res)
                 } else {
                     0
                 };
@@ -1092,7 +1092,7 @@ fn refine_gold_spending(
                     let floor = if view.rule_experiments.industry
                         && matches!(res, Resource::Iron | Resource::Coal)
                     {
-                        crate::supply_value::industry_building_reserve(view, res)
+                        crate::supply_value::industry_building_reserve_after(view, orders, res)
                     } else {
                         0
                     };
