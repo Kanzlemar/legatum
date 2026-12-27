@@ -3236,6 +3236,27 @@ fn unit_portfolio(
         let moves = data::unit_moves_for(faction, u.kind).max(1);
         let charges = u.ranged == 0 || crate::composition::charges(u.kind);
         if charges {
+            // During resistance a hit on a besieger can save the new garrison
+            // even without winning the duel. Let the defense search price it.
+            if profile.v2
+                && faction == legatum_core::Faction::Rome
+                && let Some(city) = own_city
+                && real_view
+                    .cities
+                    .iter()
+                    .any(|c| c.id == city.id && c.detail.as_ref().is_some_and(|d| d.resistance > 0))
+            {
+                for e in &foes {
+                    if e.military
+                        && e.pos.distance(city.pos) == 1
+                        && u.pos.distance(e.pos) == 1
+                        && forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee)
+                            .is_some()
+                    {
+                        push_unique(&mut out, Order::MoveUnit { unit, to: e.pos });
+                    }
+                }
+            }
             if let Some(c) = enemy_city
                 && c.pos.distance(u.pos) <= moves
                 && forecast_attack_mode_quiet(arena_view, unit, c.pos, AttackMode::Melee).is_some()
@@ -7318,6 +7339,62 @@ mod tests {
             ok_solid && mean_solid == 50,
             "jtd=3 must adopt solid multi-mode gain: ok={ok_solid}, mean={mean_solid}"
         );
+    }
+
+    #[test]
+    fn roman_defense_search_can_chip_a_stronger_besieger() {
+        let city = off(6, 6);
+        let foe = off(7, 6);
+        let side = city
+            .ring(1)
+            .into_iter()
+            .find(|h| h.distance(foe) == 1)
+            .unwrap();
+        for (faction, depth, pinned, resistance, expected) in [
+            (Faction::Rome, 3, false, 1, true),
+            (Faction::Rome, 3, false, 0, false),
+            (Faction::Rome, 2, false, 1, false),
+            (Faction::Rome, 3, true, 1, false),
+            (Faction::India, 3, false, 1, false),
+        ] {
+            let mut v = ViewBuilder::new(20, 14)
+                .faction(faction)
+                .city(1, ME, city, 3)
+                .unit(1, ME, UnitKind::Spearman, city)
+                .unit(2, ME, UnitKind::Spearman, side)
+                .unit(10, ENEMY, UnitKind::Knight, foe)
+                .build();
+            v.diplomacy.legacy = true;
+            v.cities[0].detail.as_mut().unwrap().resistance = resistance;
+            let unit = UnitId(2);
+            let theater = Theater {
+                kind: TheaterKind::Defend,
+                center: city,
+                city: Some(CityId(1)),
+                enemy: ENEMY,
+                units: vec![unit],
+            };
+            let arena = Arena::from_view(&v, &theater, 7, 6);
+            let av = legatum_core::player_view(&arena.state, ME);
+            let to = arena.to_arena(foe).unwrap();
+            let opts = unit_portfolio(
+                &arena,
+                &av,
+                &v,
+                unit,
+                &theater,
+                &Order::SkipUnit { unit },
+                pinned,
+                PreservationWeights::from_decisions(&crate::DecisionParams::default()),
+                TacticsProfile::from_depth(depth),
+                &BTreeSet::new(),
+            );
+            assert_eq!(
+                opts.contains(&Order::MoveUnit { unit, to }),
+                expected,
+                "{faction:?} {depth} {pinned} {opts:?}"
+            );
+        }
     }
 
     #[test]
