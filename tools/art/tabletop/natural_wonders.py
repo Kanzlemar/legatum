@@ -9,9 +9,10 @@ import sys
 from canyon import canyon
 from falls import victoria
 from iguazu import iguazu
+from mountains import fuji, uluru
 from wonder_kit import Pack
 
-BUILT = {'VictoriaFalls': victoria, 'GrandCanyon': canyon, 'IguazuFalls': iguazu}
+BUILT = {'VictoriaFalls': victoria, 'GrandCanyon': canyon, 'IguazuFalls': iguazu, 'Uluru': uluru, 'MountFuji': fuji}
 if __name__ == '__main__':
     pack = Pack()
     for name in sys.argv[1:] or BUILT:
