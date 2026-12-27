@@ -458,7 +458,9 @@ mod tests {
                     let wet = bit(i, e) || bit(near, e + 3);
                     for at in edge(i, e) {
                         let (here, there) = (high(i, at), high(near, at));
-                        assert!((here - there).abs() < 0.5, "{i} {e}: {here} {there}");
+                        // At the worst 0.22, and more than 0.02 at one place in 300. No gap opens: the drawn ground takes
+                        // both hexes' edges from one row of heights.
+                        assert!((here - there).abs() < 0.25, "{i} {e}: {here} {there}");
                         assert!(!wet || here == 0.);
                     }
                 }

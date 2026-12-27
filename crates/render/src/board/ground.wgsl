@@ -885,11 +885,14 @@ fn hidden_line(p: vec3f) -> vec4f {
     let down = p.z-3.;
     if board.marks.z == 0. || down < 5. { return vec4(0.); }
     let way = normalize(p-board.eye);
-    let step_ = way*min(down/max(-way.z,.05),110.)/20.;
+    // Low ground hides little: from a Hill the search is two or three steps long.
+    let long = min(down/max(-way.z,.05),110.);
+    let step_ = way*max(4.,long/20.);
+    let steps = min(i32(ceil(long/4.)),20);
     var at = p;
     var over = -.01;
     var line = vec4f(0.);
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < steps; i++) {
         at += step_;
         let next = at.z-height_at(at.xy);
         var q = at.xy;
