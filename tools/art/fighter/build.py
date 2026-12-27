@@ -2,7 +2,8 @@
 
 The original generator is unavailable. Read the shipped source from Git so a second
 run cannot apply the changes twice. The stone, stand, guns, propeller, rig and clips
-stay in place, and so does every outline except the canopy's.
+stay in place, and so does every outline except the canopy's. The stand's tip now
+follows the aircraft.
 """
 
 import hashlib
@@ -164,7 +165,7 @@ def canopy(near):
         )
 
     turn = np.linspace(0, np.pi, sides + 1)
-    along = shape[:, 0] if near else shape[[0, 2, 4, 6, 8], 0]
+    along = shape[:, 0] if near else shape[[0, 2, 3, 4, 6, 8], 0]
     glass = shell(along[:, None], turn[None], 0)
     parts = [
         sheet(
@@ -280,7 +281,13 @@ def main():
         flies = (bones == held).all(1)
         assert (flies == (bones[:, 0] == 1)).all()
         above = flies[faces].all(1)
-        base = v[~flies]
+        base, grip = v[~flies], bones[~flies].copy()
+        # The stand is the last piece. Its foot stays on the stone, and its tip moves
+        # with the aircraft, so the fall cannot push it out through the canopy.
+        pin = np.arange(len(base)) >= len(base) - 16
+        tip = pin & (base["p"][:, 2] > 20)
+        assert tip.sum() == 8 and np.abs(base["p"][pin][:, :2]).max() < 0.6
+        grip[tip] = held
         stone = np.cumsum(~flies)[faces[~above]] - 1
 
         tri = rebuild(v, faces[above], a == 0)
@@ -298,7 +305,7 @@ def main():
         out["mesh.v"] += plane.tobytes() + base.tobytes()
         both = np.concatenate([named.reshape(-1), stone.reshape(-1) + len(plane)])
         out["mesh.i"] += both.astype("<u2").tobytes()
-        out["skin.v"] += np.tile(held, (len(plane), 1)).tobytes() + bones[~flies].tobytes()
+        out["skin.v"] += np.tile(held, (len(plane), 1)).tobytes() + grip.tobytes()
     out["paint.webp"] = paint(source("paint.webp"))
     for name, data in out.items():
         (PACK / name).write_bytes(data)
