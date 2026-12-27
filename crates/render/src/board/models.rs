@@ -25,7 +25,8 @@ pub struct Stand {
     /// Multiplies its paint, 128 for no change. Then 255 in sight, 0 for what is only remembered.
     pub tint: [u8; 4],
     /// Standing weight and breath. On the field gun the last three bytes instead
-    /// carry the wheel interpolation and its two rows, independent of the crew.
+    /// carry the wheel interpolation and its two rows, independent of the crew. On what grows, how it gives way to the
+    /// wind (`wind::give`).
     pub blend: [u8; 4],
 }
 
@@ -184,6 +185,7 @@ impl Models {
         let parts = [
             include_str!("light.wgsl"),
             include_str!("ground.wgsl"),
+            include_str!("wind.wgsl"),
             include_str!("models.wgsl"),
         ];
         let module = gpu::module(d, "models", &parts);

@@ -245,6 +245,13 @@ fn views(folder: &Path) -> Vec<(String, [f32; 5])> {
     text.lines().map(view).collect()
 }
 
+/// How wide, how high and how sharp `LEGATUM_SCREEN` says, or `other`.
+fn screen(other: &str) -> [f32; 3] {
+    let screen = std::env::var("LEGATUM_SCREEN").unwrap_or(other.into());
+    let mut screen = screen.split(' ').map(|n| n.parse().unwrap());
+    std::array::from_fn(|_| screen.next().unwrap())
+}
+
 /// Draws the packets in the folder `LEGATUM_BOARD`. `LEGATUM_SCREEN` is its screen: how wide, how high and how
 /// sharp, "1440 900 2" if it doesn't say.
 #[test]
@@ -252,9 +259,7 @@ fn views(folder: &Path) -> Vec<(String, [f32; 5])> {
 fn pictures() {
     let folder = PathBuf::from(std::env::var("LEGATUM_BOARD").unwrap());
     let gpu = gpu().unwrap();
-    let screen = std::env::var("LEGATUM_SCREEN").unwrap_or("1440 900 2".into());
-    let mut screen = screen.split(' ').map(|n| n.parse::<f32>().unwrap());
-    let [wide, high, density] = std::array::from_fn(|_| screen.next().unwrap());
+    let [wide, high, density] = screen("1440 900 2");
     let mut board = packets(&gpu, &folder);
     for (name, [x, y, zoom, lean, turn]) in views(&folder) {
         board
@@ -267,8 +272,8 @@ fn pictures() {
     }
 }
 
-/// Draws a film's frames from the folder's first view, a quarter of the screen each. `film.bin` holds every unit's row for
-/// each frame in turn.
+/// Draws a film's frames from the folder's first view, a quarter of the screen each unless `LEGATUM_SCREEN` says. `film.bin` holds every unit's row for
+/// each frame in turn. `LEGATUM_RATE` is its frames a second, 60 if it doesn't say: what moves by itself has 8.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() {
@@ -276,16 +281,19 @@ fn film() {
     let gpu = gpu().unwrap();
     let mut board = packets(&gpu, &folder);
     let (_, [x, y, zoom, lean, turn]) = views(&folder).remove(0);
+    let [wide, high, density] = screen("720 450 2");
+    let size = [wide, high].map(|v| (v * density) as u32);
     board
-        .set_view([x, y], zoom, lean, turn, [720., 450.])
+        .set_view([x, y], zoom, lean, turn, [wide, high])
         .unwrap();
     let read = |name: &str| -> Vec<f32> {
         bytemuck::pod_collect_to_vec(&std::fs::read(folder.join(name)).unwrap())
     };
     let still = read("poses.bin").len();
+    let rate = std::env::var("LEGATUM_RATE").map_or(60., |n| n.parse().unwrap());
     for (n, rows) in read("film.bin").chunks(still).enumerate() {
         board.pose_units(rows);
-        gpu.picture_at(&mut board, [1440, 900], n as f32 / 60.)
+        gpu.picture_at(&mut board, size, n as f32 / rate)
             .save(folder.join(format!("frame-{n:04}.png")))
             .unwrap();
     }

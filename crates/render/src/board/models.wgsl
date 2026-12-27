@@ -34,6 +34,7 @@ struct Stand {
     @location(9) owner: vec4f,
     // Multiplies its paint, half for no change. Then 1 in sight, 0 for what is only remembered.
     @location(10) tint: vec4f,
+    // What doesn't bend has the wind here (`wind::give`).
     @location(11) blend: vec4u,
 }
 struct Solid {
@@ -86,21 +87,22 @@ fn bent(h: Hold, s: Stand) -> mat3x4f {
     return m;
 }
 fn placed(p: vec3f, s: Stand) -> vec3f { return s.at.xyz+turned(p*s.at.w,s.turn); }
-fn solid(p: vec3f, n: vec3f, c: Corner, s: Stand) -> Solid {
-    let w = placed(p,s);
+fn solid(w: vec3f, n: vec3f, c: Corner, s: Stand) -> Solid {
     return Solid(board.view*vec4(w,1.),w,vec4(turned(n,s.turn),c.n.w),c.uv,c.extra,s.owner.rgb,s.tint,s.at.xyz,0u);
 }
 @vertex fn still(c: Corner, s: Stand) -> Solid {
-    var v = solid(c.p,c.n.xyz,c,s);
+    var v = solid(blown(placed(c.p,s),s.at.xyz,s.blend),c.n.xyz,c,s);
     v.extra.z = max(v.extra.z,s.owner.w);
     v.fires = s.rows.x|(s.rows.y<<16u);
     return v;
 }
 @vertex fn bending(c: Corner, h: Hold, s: Stand) -> Solid {
     let m = bent(h,s);
-    return solid(vec4(c.p,1.)*m,vec4(c.n.xyz,0.)*m,c,s);
+    return solid(placed(vec4(c.p,1.)*m,s),vec4(c.n.xyz,0.)*m,c,s);
 }
-@vertex fn still_sun(c: Corner, s: Stand) -> @builtin(position) vec4f { return board.sun_view*vec4(placed(c.p,s),1.); }
+@vertex fn still_sun(c: Corner, s: Stand) -> @builtin(position) vec4f {
+    return board.sun_view*vec4(blown(placed(c.p,s),s.at.xyz,s.blend),1.);
+}
 @vertex fn bending_sun(c: Corner, h: Hold, s: Stand) -> @builtin(position) vec4f {
     return board.sun_view*vec4(placed(vec4(c.p,1.)*bent(h,s),s),1.);
 }
