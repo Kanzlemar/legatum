@@ -1023,8 +1023,10 @@ test.describe('optional Rust map surface', () => {
       await center();
       await map(page).focus();
       const still = await camera();
-      await page.keyboard.press('ArrowRight', { delay: 200 });
+      // Held until the map moves: with software drawing one frame can take longer than any fixed press.
+      await page.keyboard.down('ArrowRight');
       await expect.poll(async () => (await camera()).x).toBeGreaterThan(still.x);
+      await page.keyboard.up('ArrowRight');
       const lenses: Record<string, unknown> = {};
       const radios = page.getByRole('radiogroup', { name: 'Map lens' }).getByRole('radio');
       for (let i = await radios.count() - 1; i >= 0; i--) {
