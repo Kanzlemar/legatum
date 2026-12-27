@@ -1251,7 +1251,7 @@ fn a_thin_shadow_is_one_unbroken_line() {
 
 /// Open sea in sight, but for one hex that is remembered and one that is not explored.
 fn sea(gpu: &Gpu, [remembered, hidden]: [i32; 2]) -> Board {
-    let tile = |i| (i != hidden).then(|| ("Coast", i != remembered, 0));
+    let tile = |i| (i != hidden).then_some(("Coast", i != remembered, 0));
     let tiles: Vec<_> = (0..SIZE[0] * SIZE[1]).map(tile).collect();
     let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
     let size = [

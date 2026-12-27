@@ -80,3 +80,12 @@ The page combines those requests with water on its existing slow idle tick.
 Foot soldiers and riders breathe at slightly different rates. The renderer makes two variations of their standing pose
 when the pack loads. Both leave the legs and stone untouched. Guns, vehicles, ships and the rigid mounts stay still.
 A follow-up can give each class its own authored standing clip.
+
+## Fish
+
+A small school swims just below the surface of each Fish hex in sight (`crates/render/src/board/fish.rs`, `fish.wgsl`). The
+renderer draws the fish itself, so there is no pack. The page sends the tiles where the seat sees Fish now, and the board
+checks its sight again: remembered water has none. The school goes round open water in its own hex, clear of the shore, the
+Fishing Boats and the pens of Aquaculture. A ship on the hex hides the fish under it. Now and then a faint ring marks the water. There is
+no jump: it would last about five frames of the slow clock. On a stopped clock the fish are there and hold still. From
+far off, where a fish is a few pixels long, the school is not drawn and asks for no frame.
