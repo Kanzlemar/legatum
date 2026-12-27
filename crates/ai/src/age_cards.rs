@@ -735,23 +735,32 @@ impl Planner<'_> {
             })
     }
 
-    /// Food a turn an Inca Tribute would take: every non-resisting, non-razing, annexed city's
-    /// local surplus above its people's upkeep (Tribute suspends road-network food sharing).
+    /// Food a turn an Inca Tribute would take: every city's surplus above its people's upkeep.
+    /// On Hard, uses local non-razing annexed city surplus (subtracting `#3378` road
+    /// `shared_food` because Tribute suspends food sharing); Easy and Normal preserve the legacy
+    /// calculation.
     fn food_tribute_income(&self) -> i32 {
+        let hard = self.difficulty == legatum_core::AiDifficulty::Hard;
         self.ctx
             .own_cities
             .iter()
-            .filter(|c| !c.razing)
+            .filter(|c| !hard || !c.razing)
             .filter_map(|c| {
                 c.detail
                     .as_ref()
                     .filter(|d| {
                         d.resistance == 0
-                            && d.disposition == legatum_core::provinces::CityDisposition::Annexed
+                            && (!hard
+                                || d.disposition
+                                    == legatum_core::provinces::CityDisposition::Annexed)
                     })
                     .map(|d| {
-                        let local_food = d.yields.total.food - d.shared_food;
-                        (local_food - legatum_core::data::FOOD_PER_POP * c.population).max(0)
+                        let food = if hard {
+                            d.yields.total.food - d.shared_food
+                        } else {
+                            d.yields.total.food
+                        };
+                        (food - legatum_core::data::FOOD_PER_POP * c.population).max(0)
                     })
             })
             .sum()
@@ -2667,5 +2676,46 @@ mod tests {
         assert_eq!(p_shared.food_tribute_income(), 10);
         let pay_shared = p_shared.age_payment().expect("5t local Food Tribute fires");
         assert_eq!((pay_shared.wins, pay_shared.near_win), (false, true));
+    }
+
+    #[test]
+    fn food_tribute_income_keeps_easy_normal_legacy_behavior() {
+        use legatum_core::Faction;
+
+        // Peaceful Inca with one ready 50-Food Tribute: pop-5 city (upkeep 10) has 20 local Food
+        // and exports 10 by road (`shared_food = -10`, displayed total = 10), no surplus elsewhere.
+        // Normal keeps the legacy displayed-total calculation (income = 0 -> skips PayAgeCard),
+        // while Hard restores local surplus (income = 10, 5t <= 20t -> emits PayAgeCard).
+        let mut v = at_peace(neighbours().faction(Faction::Inca).build());
+        v.cities[0].population = 5; // upkeep = 10
+        let d = v.cities[0].detail.as_mut().unwrap();
+        d.shared_food = -10;
+        d.yields.total.food = 10; // 20 local + (-10) road export
+        age_card(&mut v, 2, Objective::Tribute, 0, 50);
+        v.eras[0].objectives[0].price = Some(Price::Food { amount: 50 });
+        v.objective_progress[0].ready = Some(true);
+        v.objective_progress[0].blocker = None;
+        standing(&mut v, 4);
+
+        let mut normal = planner(&v, 7);
+        assert_eq!(normal.difficulty, AiDifficulty::Normal);
+        assert!(normal.age_card_safe());
+        assert_eq!(normal.food_tribute_income(), 0);
+        normal.plan_age_cards();
+        assert_eq!(
+            pay_order(&normal.orders),
+            None,
+            "Normal Inca must keep legacy food_tribute_income (0) and skip PayAgeCard"
+        );
+
+        let mut hard = hard_planner(&v, 7);
+        assert!(hard.age_card_safe());
+        assert_eq!(hard.food_tribute_income(), 10);
+        hard.plan_age_cards();
+        assert_eq!(
+            pay_order(&hard.orders),
+            Some((2, Vec::new())),
+            "Hard Inca must use local surplus (10, 5t <= 20t) and emit PayAgeCard"
+        );
     }
 }
