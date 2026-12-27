@@ -976,6 +976,16 @@ impl Planner<'_> {
                     // Guarded legal camp: ranged units shoot from range; melee/mounted attack
                     // immediately whenever the trade is favourable (not only on 1-hit kills),
                     // or stage adjacent up to 2 units.
+                    // Expand through guards only while a small Rome has no soft
+                    // opening target. Preserve the normal assault plan otherwise.
+                    let fallback = v.turn <= 50
+                        && homes.len() < 3
+                        && !at_war_rival
+                        && self.rome_opening_city().is_none_or(|city| city.walls)
+                        && !self
+                            .orders
+                            .iter()
+                            .any(|o| matches!(o, Order::DeclareWar { .. }));
                     let mut sent = 0usize;
                     for u in combat {
                         if sent >= 2 {
@@ -989,23 +999,37 @@ impl Planner<'_> {
                             }
                             continue;
                         }
+                        if !fallback {
+                            if u.pos.distance(pos) <= u.max_moves.max(1)
+                                && self.reaches_this_turn(u, pos)
+                            {
+                                if let Some(f) = self.melee_forecast(u, pos)
+                                    && Self::rome_guard_trade(u, &f)
+                                {
+                                    self.unit_order(
+                                        u.id,
+                                        Order::MoveUnit {
+                                            unit: u.id,
+                                            to: pos,
+                                        },
+                                    );
+                                    sent += 1;
+                                }
+                                continue;
+                            }
+                            if let Some(to) = self.campaign_staging_spot(u, pos, 1)
+                                && !self.mil_dest.contains(&to)
+                            {
+                                self.go_to(u, to);
+                                sent += 1;
+                            }
+                            continue;
+                        }
                         let Some(g) = guard else { continue };
-                        // Keep the opening melee wing marching on its unwalled
-                        // target. A camp on the way or an attack now is still useful.
-                        let detour = data::unit_class(u.kind)
-                            == Some(legatum_core::UnitClass::Melee)
-                            && self.rome_opening_city().is_some_and(|c| {
-                                !c.walls && pos.distance(c.pos) >= u.pos.distance(c.pos)
-                            });
                         let outer = g.max_moves.max(g.range) + 1;
                         if u.pos.distance(pos) > outer.max(u.max_moves) {
-                            if !detour
-                                && g.owner.is_barbarian()
+                            if g.owner.is_barbarian()
                                 && u.occupation_lock.is_none()
-                                && !self
-                                    .orders
-                                    .iter()
-                                    .any(|o| matches!(o, Order::DeclareWar { .. }))
                                 && forecast_attack_mode_quiet(v, u.id, pos, AttackMode::Melee)
                                     .is_some_and(|f| Self::rome_guard_trade(u, &f))
                                 && let Some(to) = self.campaign_staging_spot(u, pos, outer)
@@ -1016,9 +1040,6 @@ impl Planner<'_> {
                         } else if let Some(path) = self.rome_guard_route(u, g) {
                             let to = *path.last().expect("nonempty guard route");
                             if to != pos {
-                                if detour {
-                                    continue;
-                                }
                                 self.mil_dest.insert(to);
                             }
                             self.unit_order(
@@ -1034,7 +1055,9 @@ impl Planner<'_> {
                         }
                     }
                     // The generic kill pass cannot re-evaluate the final river edge.
-                    taken.push(pos);
+                    if fallback || sent > 0 {
+                        taken.push(pos);
+                    }
                 }
             }
         }
@@ -5368,6 +5391,7 @@ fn rome_advances_into_guard_reach_but_not_crossfire() {
             b = b.unit(4, PlayerId::BARBARIAN, UnitKind::Spearman, Hex::new(14, 7));
         }
         let mut v = b.build();
+        v.diplomacy.legacy = false;
         v.barbarian_camps.push(BarbarianCampView {
             pos: camp,
             visible: true,
@@ -5453,7 +5477,7 @@ fn rome_stages_only_for_a_favorable_guard_fight() {
 }
 
 #[test]
-fn rome_opening_skips_camp_detours_but_keeps_immediate_attacks() {
+fn rome_guard_approach_only_replaces_a_blocked_opening() {
     use crate::fixture::{ENEMY, ME, ViewBuilder, planner};
     use legatum_core::{AiDifficulty, CityId, PlayerId, view::BarbarianCampView};
     let camp = Hex::new(18, 8);
@@ -5464,8 +5488,8 @@ fn rome_opening_skips_camp_detours_but_keeps_immediate_attacks() {
         (6, side, false, false),
         (3, side, true, true),
         (2, side, false, true),
-        (3, beyond, false, true),
-        (6, beyond, false, true),
+        (3, beyond, false, false),
+        (6, beyond, false, false),
     ] {
         let home = Hex::new(10, 8);
         let mut v = ViewBuilder::new(48, 24)
