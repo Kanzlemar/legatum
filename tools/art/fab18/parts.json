@@ -1,0 +1,16 @@
+{
+  "reference": "app/src/assets/landmarks/building-fab18-256.png",
+  "crop": [10, 72, 237, 139],
+  "painted_css_px": {"1.25": [69, 40], "2.4": [132, 77]},
+  "scale": "The painting is drawn 59.4 map units wide with a margin. The model's pad is 54.8 across and stays so.",
+  "parts_in_crop_fraction_xywh": {
+    "west block, roof and walls": [0.14, 0.25, 0.47, 0.66],
+    "east block, roof and walls": [0.41, 0.01, 0.46, 0.62],
+    "open gap between them, with two bridges": [0.44, 0.31, 0.27, 0.33],
+    "stacks along the inner and front roof edge, two pairs and two threes": [[0.41, 0.33], [0.49, 0.46], [0.67, 0.07], [0.74, 0.14]],
+    "tank yards in front, two": [[0.55, 0.77, 0.25, 0.23], [0.76, 0.6, 0.18, 0.2]]
+  },
+  "colours_rgb": {"walls in sun": [168, 162, 150], "walls in shade": [111, 111, 110], "roofs": [149, 142, 132]},
+  "counts": {"blocks": 2, "bridges": 2, "tank yards": 2},
+  "targets": "Two blocks stand out at 1.25x: a front storey 3 higher than the halls behind, and the front wall 2.5 further forward. One thick pipe a side and one along the bridge. The gap, the pad's edge and the yard where units stand stay as they were."
+}
