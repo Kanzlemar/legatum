@@ -174,7 +174,7 @@ export function TileCard({ view, hex, anchor, routeWarning, blockedReason, reinf
       {resource && !t.wonder && !t.landmark && (
         <div className={`resource-line ${isStrategic(resource) ? 'strategic' : 'bonus'}`}>
           <ul className="tilecard-benefits">
-            {resourceBenefitLines(resource, view.research.known, watching ? owner?.faction : faction, watching, owner ? empireOfPlayer(view, owner.id) : undefined).map((line) => <li key={line}><Amounts text={line} /></li>)}
+            {resourceBenefitLines(resource, view.research.known, watching ? owner?.faction : faction, watching, owner ? empireOfPlayer(view, owner.id) : undefined, !!view.industry).map((line) => <li key={line}><Amounts text={line} /></li>)}
           </ul>
           {resourceStatus && <div className={`tilecard-status ${(t.improvement?.pillaged || (isDormant(t, view.me, faction, view.research?.known) && !isStrategic(resource))) ? 'bad' : ''}`} data-testid="tile-improvement"><Amounts text={resourceStatus} /></div>}
         </div>
@@ -182,6 +182,7 @@ export function TileCard({ view, hex, anchor, routeWarning, blockedReason, reinf
       {terrainImprovementStatus && (
         <div className={`tilecard-status ${t.improvement?.pillaged ? 'bad' : ''}`} data-testid="tile-terrain-improvement"><Amounts text={terrainImprovementStatus} /></div>
       )}
+      {!!t.improvement?.fertilizer_food && <div className="tilecard-status"><Amounts text={`Fertilizer Works · +${t.improvement.fertilizer_food} Food`} /></div>}
       {routeWarning && <div className={isCalmRouteNote(routeWarning) ? 'tilecard-warn route-note' : 'tilecard-warn'} role={isCalmRouteNote(routeWarning) ? undefined : 'alert'} data-testid="route-warning">{routeWarning}</div>}
       {blockedReason && <div className="tilecard-row blocked" role="status" data-testid="tile-blocked-reason"><Amounts text={blockedReason} /></div>}
       {reinforcement && (reinforcement.late

@@ -44,10 +44,12 @@ export const RESOURCE_USERS: Partial<Record<Resource, string>> = {
   Silicon: 'your Future units',};
 
 /** Who needs a resource, in the viewer's faction's building names. */
-export const resourceUsers = (resource: Resource, faction?: Faction | string): string | undefined => RESOURCE_USERS[resource]?.replace(/\bForges\b/, forgesName(faction as Faction | undefined));
+export const resourceUsers = (resource: Resource, faction?: Faction | string, industry = false): string | undefined =>
+  industry && resource === 'Niter' ? 'your gunpowder units and Fertilizer Works' : RESOURCE_USERS[resource]?.replace(/\bForges\b/, forgesName(faction as Faction | undefined));
 
 /** Plain language for the units and key building newly using this resource in the current era. */
-export function resourceUsersThisEra(resource: Resource, era: number, faction?: Faction | string): string {
+export function resourceUsersThisEra(resource: Resource, era: number, faction?: Faction | string, industry = false): string {
+  if (industry && resource === 'Niter') return era === 3 ? 'Musketmen, Arquebusiers and Cuirassiers' : 'Fertilizer Works and gunpowder units';
   const forges = forgesName(faction as Faction | undefined);
   if (resource === 'Iron') return era === 1
     ? `Phalangites, Composite Archers, Cataphracts, ${forges} and Siege`
@@ -222,7 +224,7 @@ export const supplyRuleText = (r: Resource, faction?: string): string => `Each $
  * watches (`watching`) reads the same lines without "your", with the
  * name of the empire that holds the tile (`holder`).
  */
-export function resourceBenefitLines(r: Resource, known: readonly TechId[], faction?: string, watching = false, holder?: string): string[] {
+export function resourceBenefitLines(r: Resource, known: readonly TechId[], faction?: string, watching = false, holder?: string, industry = false): string[] {
   const info = RESOURCE_INFO[r];
   const gain = nileYields(faction, improvementGain(r, known));
   const bonus = YIELD_WORD.filter(([k]) => gain[k]).map(([k, word]) => `+${gain[k]} ${word}`).join(', ');
@@ -230,7 +232,7 @@ export function resourceBenefitLines(r: Resource, known: readonly TechId[], fact
   if (info.class === 'Strategic') {
     lines.push(`Supplies ${supplyPerDeposit(faction)} ${info.name} inside ${!watching ? 'your' : holder ? possessiveName(holder) : 'an empire’s'} borders, ${supplyPerDeposit(faction) + supplyPerMine(faction)} with ${aWorks(r)}`);
     // What the resource is for, so a first-time player can tell Niter from Coal by the card alone.
-    const users = resourceUsers(r, faction);
+    const users = resourceUsers(r, faction, industry);
     if (users) lines.push(`Used by ${watching ? users.replace(/^your /, '') : users}`);
   }
   return lines;
@@ -285,7 +287,7 @@ export function tileYields(faction: Faction, tile: Pick<TileView, 'terrain' | 'r
     : tile.resource && imp.kind === improvementKindFor(tile.resource)
       ? improvedTileBonus(tile.resource, !!imp.upgraded, !!imp.railways)
       : improvedTerrainBonus(imp.kind, !!imp.upgraded, !!imp.railways);
-  return nileYields(faction, { food: t.food + riverFood + b.food, production: t.production + b.production, gold: t.gold + b.gold, science: t.science + b.science });
+  return nileYields(faction, { food: t.food + riverFood + b.food + (imp?.fertilizer_food ?? 0), production: t.production + b.production, gold: t.gold + b.gold, science: t.science + b.science });
 }
 
 /** The Nile (core `economy::nile`) and Inca Mit'a (core `economy::mita_city`): Egypt has no Production (+50% Food); Inca has no Gold (+25% Production). */

@@ -42,7 +42,7 @@ import { shortReason } from '../whereToBuild';
 import { cityAfterTombOrder, yieldsAfterTombOrder } from '../tombForecast';
 import { ClassLabel, classSentence, classWord } from './ClassLabel';
 import './CityPanel.css';
-import { isPermanentlyUnavailable, missingForQueue, heldProgress, nestBuildingUpgrades, progressText, siteOption, unavailableText, unitLines, withUnavailable, type BuildingLineNode } from './productionChoices';
+import { industryForecast, isPermanentlyUnavailable, missingForQueue, heldProgress, nestBuildingUpgrades, progressText, siteOption, unavailableText, unitLines, withUnavailable, type BuildingLineNode } from './productionChoices';
 import { feel } from '../feel';
 import { answerDecision } from '../notice';
 import { upperFirst } from '../plural';
@@ -135,7 +135,11 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
   const place = useGame((s) => s.place);
   const applyPlacePick = useRef<() => void>(() => {});
   useEffect(() => applyPlacePick.current(), [place?.pick]);
-  const setImproveHover = (hover: CityView['pos'] | null) => { const s = useGame.getState(); if (s.improve.hover?.q !== hover?.q || s.improve.hover?.r !== hover?.r) s.set({ improve: { ...s.improve, hover } }); };
+  const setImproveHover = (hover: CityView['pos'] | null, fertilizer?: boolean) => {
+    const s = useGame.getState();
+    if (s.improve.hover?.q !== hover?.q || s.improve.hover?.r !== hover?.r || s.improve.fertilizer !== fertilizer)
+      s.set({ improve: { ...s.improve, hover, fertilizer } });
+  };
   useEffect(() => () => { const s = useGame.getState(); if (s.improve.hover || s.improve.pick) s.set({ improve: { hover: null, pick: null } }); }, []);
   /** Why the card just clicked can't be built. A queue confirmation never inserts a line: it shows on the Queue button itself. */
   const [notice, setNotice] = useState<{ city: number; key: string; text: string; tone: 'good' | 'bad' } | null>(null);
@@ -783,7 +787,9 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
     const tile = imp?.tile ?? (unplaced ? undefined : site?.tile);
     const picked = !!tile && !!improve.pick && hexEq(improve.pick, tile);
     // Map-first: an improvement card lights its target tile on the map while hovered or focused.
-    const mapHover = tile ? { onPointerEnter: () => setImproveHover(tile), onPointerMove: () => setImproveHover(tile), onPointerLeave: () => setImproveHover(null), onFocus: () => setImproveHover(tile), onBlur: () => setImproveHover(null) } : {};
+    const target = tile ?? o.fertilizer_farms?.[0];
+    const lightTiles = () => target && setImproveHover(target, o.fertilizer_farms?.length ? true : undefined);
+    const mapHover = target ? { onPointerEnter: lightTiles, onPointerMove: lightTiles, onPointerLeave: () => setImproveHover(null), onFocus: lightTiles, onBlur: () => setImproveHover(null) } : {};
     const preview = o.improvement;
     const info = imp ? IMPROVEMENT_INFO[imp.improvement] : null;
     // "+2 Production when built" (the number already includes a known upgrade), "+2 Production and +1 Iron supply when built" on the improvement of a strategic deposit,
@@ -814,7 +820,7 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
     const hallDetail = o.item.kind === 'Building' && o.item.building === 'YamRelayStation' ? hallCardText() : null;
     const detail = [fullCopy, effect, hallDetail, site && isGreatWork(site.building) ? `Only one empire can complete it. ${rivalBuilders.length ? `Known builders: ${rivalBuilders.join(', ')}.` : 'No known rival builder.'}` : null].filter(Boolean).join(' ');
     const cardLineBase = site && isGreatWork(site.building) ? `${summaryOf(o.item, owner?.faction).replace(/^World wonder: /, '').replace(/^whoever holds its tile scores (\+\d+ VP)$/, '$1 to its tile holder')}${rivalBuilders.length ? ` · also building: ${rivalBuilders.join(', ')}` : ''}` : [keeps, terrainChange || gains || summaryOf(o.item, owner?.faction)].filter(Boolean).join(' · ');
-    const cardLine = industryFood(o.item) ? `${cardLineBase} · −1 Food` : cardLineBase;
+    const cardLine = industryForecast(o, city.id, view.industry) ?? (industryFood(o.item) ? `${cardLineBase} · −1 Food` : cardLineBase);
     const costLine = <span className="prod-cost">{progress ? <><span className="prod-progress">{progress}</span>{progressAt}</> : <>{costInFactionYield(owner?.faction ?? 'India', o.cost)} <YieldIcon k={costYield(owner?.faction ?? 'India') === 'Food' ? 'food' : 'production'} size={11} /></>}{o.supply_need && <span className="prod-supply-need" title={`${needText(o.supply_need)} for as long as it exists. ${supplyRuleText(o.supply_need, view.players.find((p) => p.id === view.me)?.faction)}`}><Amounts text={needText(o.supply_need)} /></span>}</span>;
     // A build that can't start has no turns to give: the reason on the card, or the tomb line above the list, says why.
     const stopped = resourceBlocked || (!active && !!d.walls_blocked && isWallsWork(o.item)) || (tombStopped && o.turns <= 0);

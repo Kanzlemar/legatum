@@ -37,7 +37,7 @@ export function isMissing(view: Pick<PlayerView, 'units' | 'me' | 'research'>, s
 }
 
 /** "Missing Niter: your gunpowder units and Banks need it." */
-export const missingText = (r: Resource, faction?: string): string => `Missing ${RESOURCE_INFO[r].name}: ${resourceUsers(r, faction) ?? 'your buildings and units'} need it.`;
+export const missingText = (r: Resource, faction?: string, industry = false): string => `Missing ${RESOURCE_INFO[r].name}: ${resourceUsers(r, faction, industry) ?? 'your buildings and units'} need it.`;
 
 /** Lead with the unclaimed deposits, then name the empires that hold others. */
 export function holdersText(view: Pick<PlayerView, 'tiles' | 'players' | 'me' | 'width' | 'cities' | 'units'>, r: Resource): string {
@@ -100,8 +100,8 @@ export interface MissingNote { users: string; holders: string; target: Hex | nul
 const asChoice = (list: string): string => list.replace(/ and (?=[^,]*$)/, ' or ');
 
 /** What the spare supply can still pay for, under the Spare row: "Enough for 3 more of these, in any mix: Musketmen, Arquebusiers or Banks." */
-export function spareText(s: SupplyView, era: number | undefined, faction?: string, levy: number | null = null): string {
-  const users = era === undefined ? resourceUsers(s.resource, faction) ?? 'buildings and units' : resourceUsersThisEra(s.resource, era, faction);
+export function spareText(s: SupplyView, era: number | undefined, faction?: string, levy: number | null = null, industry = false): string {
+  const users = era === undefined ? resourceUsers(s.resource, faction, industry) ?? 'buildings and units' : resourceUsersThisEra(s.resource, era, faction, industry);
   const list = asChoice(users.replace(/^your /, ''));
   if (s.spare > 0) return s.spare === 1 ? `Enough for one more of these: ${list}.` : `Enough for ${s.spare} more ${list}, in any mix.`;
   return levy !== null ? levyClause(s.resource, levy) : fixClause(s.resource, suppliesAny(s), faction);
@@ -133,11 +133,12 @@ function UsedRow({ e, className }: { e: UsedEntry; className?: string }) {
   </div>;
 }
 
-export function SupplyTip({ s, idleEntries: entries, used, view, missing, era }: { s: SupplyView; idleEntries?: IdleEntry[]; used?: { users: UsedEntry[]; held: UsedEntry[] }; view?: Pick<PlayerView, 'cities' | 'players' | 'me'>; missing?: MissingNote; era?: number }) {
+export function SupplyTip({ s, idleEntries: entries, used, view, missing, era }: { s: SupplyView; idleEntries?: IdleEntry[]; used?: { users: UsedEntry[]; held: UsedEntry[] }; view?: Pick<PlayerView, 'cities' | 'players' | 'me' | 'industry'>; missing?: MissingNote; era?: number }) {
   const faction = view?.players.find((p) => p.id === view.me)?.faction;
+  const industry = !!view?.industry;
   const levy = view ? levyUntil(view, s) : null;
   const name = RESOURCE_INFO[s.resource].name;
-  if (!s.revealed) return <div className="bd supply-tip supply-reveal-tip"><div className="bd-title">{revealHint(s.resource)}</div><div className="bd-note supply-users">Used for this era: {resourceUsersThisEra(s.resource, era ?? 0, faction)}.</div></div>;
+  if (!s.revealed) return <div className="bd supply-tip supply-reveal-tip"><div className="bd-title">{revealHint(s.resource)}</div><div className="bd-note supply-users">Used for this era: {resourceUsersThisEra(s.resource, era ?? 0, faction, industry)}.</div></div>;
   const idle = s.idle ?? [];
   const list = entries ?? idle.map((label) => ({ label, hex: null }));
   const users = used?.users ?? s.used.parts.map(([label, count]) => ({ label, count, targets: [] }));
@@ -179,7 +180,7 @@ export function SupplyTip({ s, idleEntries: entries, used, view, missing, era }:
       : !none && !missing && <div className="bd-row bd-total"><span>Spare</span><span>{Math.max(0, s.spare)}</span></div>}
     {missing && idle.length > 0 && <div className="bd-note">{idleRule}</div>}
     {/* With no deposit, the line below already says the fix. */}
-    {!missing && idle.length === 0 && !noDeposit && <div className="bd-note supply-users supply-spare-note"><Amounts text={spareText(s, era, faction, levy)} /></div>}
+    {!missing && idle.length === 0 && !noDeposit && <div className="bd-note supply-users supply-spare-note"><Amounts text={spareText(s, era, faction, levy, industry)} /></div>}
     {!noDeposit
       ? <BreakdownTable b={depositRows(s, view, faction)} title={`${name} supplied`} unit="supplied" plain signedLabels={signedRows(s)} />
       : noDepositLine && <div className="bd-note">{noDepositLine}</div>}
@@ -210,12 +211,12 @@ export const takenText = (view: Pick<PlayerView, 'players' | 'me'>, s: SupplyVie
 function missingNote(view: PlayerView, s: SupplyView): MissingNote {
   const r = s.resource;
   const taken = takenText(view, s);
-  return { users: `${(resourceUsers(r, viewerFaction(view)) ?? 'your buildings and units').replace(/^./, (c) => c.toUpperCase())} need it.`, holders: taken ?? holdersText(view, r), target: taken !== null ? null : depositHolders(view, r).nearest };
+  return { users: `${(resourceUsers(r, viewerFaction(view), !!view.industry) ?? 'your buildings and units').replace(/^./, (c) => c.toUpperCase())} need it.`, holders: taken ?? holdersText(view, r), target: taken !== null ? null : depositHolders(view, r).nearest };
 }
 
 /** The same in one line: "Missing Niter: your gunpowder units and Banks need it. Switzerland holds 1 Niter deposit you have seen." */
 const missingLine = (view: PlayerView, s: SupplyView): string =>
-  `${missingText(s.resource, viewerFaction(view))} ${takenText(view, s) ?? holdersText(view, s.resource)}`;
+  `${missingText(s.resource, viewerFaction(view), !!view.industry)} ${takenText(view, s) ?? holdersText(view, s.resource)}`;
 
 /** The viewer's era resource: from the research view's 0-based era, the same era the era chip shows. */
 const eraResourceOf = (view: Pick<PlayerView, 'research'>): Resource | null => eraResource(view.research.era);

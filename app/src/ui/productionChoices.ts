@@ -1,7 +1,7 @@
 import { BUILDING_KINDS, UNIT_KINDS, UNIT_STATS, availableToPlayer, itemName, sameItem, unitStatsFor } from '../data';
 import type { GrowthProgress } from '../cityProgress';
 import { vowelSound } from '../plural';
-import type { Faction, ProductionItem, ProductionOption, UnavailableOption, UnitKind } from '../types';
+import type { CityId, Faction, IndustryView, ProductionItem, ProductionOption, UnavailableOption, UnitKind } from '../types';
 
 /**
  * Fold only real upgrade paths with no loss of combat or movement capability. A line leads with the
@@ -121,8 +121,21 @@ export function upgradeChain(options: readonly ProductionOption[], unavailable: 
   return { parent: path[path.length - 2]!, missing: missingForQueue(path, buildings, queue, wallsLeft) };
 }
 
+/** Show the engine's local forecast alongside the permanent commitment on both pickers. */
+export function industryForecast(o: ProductionOption, city: CityId, industry?: IndustryView | null): string | null {
+  if (o.fertilizer_food != null) {
+    const farms = o.fertilizer_farms?.length;
+    return `+${o.fertilizer_food} Food${farms ? ` from ${farms} Farm${farms === 1 ? '' : 's'}` : ''} · +2 per working Farm · uses 1 Niter`;
+  }
+  if (o.plant_machines_after == null || !industry) return null;
+  const link = industry.active_corridors?.find(c => c.from === city && !c.blocked_at);
+  return `−1 Steel permanently · +2 Niter · Machines ${industry.machines_supply} → ${o.plant_machines_after}${link ? ` · ends ${link.production} Production by road` : ''}`;
+}
+
 /** Faction exclusions use structured eligibility; reason wording can change independently. */
 export function isPermanentlyUnavailable(u: UnavailableOption, faction: Faction | undefined): boolean {
+  // The engine sends these disabled options only with Strategic Industry enabled.
+  if (u.item.kind === 'Building' && (u.item.building === 'FertilizerWorks' || u.item.building === 'HaberBoschPlant')) return false;
   return faction !== undefined && !availableToPlayer(faction, u.item);
 }
 
