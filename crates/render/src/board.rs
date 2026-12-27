@@ -407,7 +407,7 @@ impl Board {
     ) -> Result<(), &'static str> {
         let part = self.land.shores(size, place, texels)?;
         self.ground.write_shore(d, q, size, place, texels);
-        self.pages.change(part);
+        self.pages.change(seen_from(part));
         // A work stands clear of the water. None reaches out of its hex.
         let width = self.size()[0];
         let away = |tile: u32| {
@@ -513,9 +513,7 @@ impl Board {
             }
         }
         for part in self.land.settle(yards) {
-            // The paint looks at the ground a little way round it.
-            let [x0, y0, x1, y1] = part;
-            self.pages.change([x0 - 8., y0 - 8., x1 + 8., y1 + 8.]);
+            self.pages.change(seen_from(part));
         }
         let either = before.keys().chain(self.works.keys());
         let moved: Vec<u32> = either
@@ -1802,6 +1800,12 @@ impl Board {
             }
         }
     }
+}
+
+/// All the ground whose paint may change when the land in this part rises or sinks: paint looks this far round itself, from
+/// as far as a stroke strays (`raised` in ground.wgsl).
+fn seen_from([x0, y0, x1, y1]: land::Rect) -> land::Rect {
+    [x0 - 24., y0 - 24., x1 + 24., y1 + 24.]
 }
 
 /// The hexes whose row is not the same in both lists. Each list is in order of its hexes.
