@@ -42,6 +42,7 @@ const YARDS = 16u;
 const BUILT = 15u;
 const ULURU = 1u;
 const CANYON = 2u;
+const BAY = 7u;
 const REEF = 8u;
 
 // ---- where things are
@@ -665,7 +666,7 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
 
 // The ground of a natural wonder has a paint of its own. It gives way to the land round it on a ragged line, before its
 // heights do at the hex's edge (`share` in wonders.rs).
-// A reef's covers the sea by its own share, wherever there is sea.
+// A reef's and a bay's cover the sea by their own share, wherever there is sea.
 fn wondered(ground: vec3f, at: vec2f, wonder: u32, scale: f32) -> vec3f {
     let level = max(log2(512./(72.*scale)),0.);
     let own = textureSampleLevel(wonders,clamped,at/72.+.5,wonder-1u,level);
@@ -688,7 +689,7 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
     let channel = clamp(.46+here.inside*select(.167,.45,here.inside > 0.),0.,1.);
     var base = pow(land(p,hex,n.hex,lay_at(p,scale),scale),vec3(2.2));
     let wonder = n.hex.z>>4u;
-    if wonder != 0u && wonder != REEF && wonder != BUILT { base = wondered(base,p-middle(hex),wonder,scale); }
+    if wonder != 0u && wonder != BAY && wonder != REEF && wonder != BUILT { base = wondered(base,p-middle(hex),wonder,scale); }
     // Burnt soil hides what was trodden.
     if (n.hex.x&BURNT) == 0u { base = worn(base,p,p-middle(hex),n.hex.w,scale); }
     let road = roaded(base,p,p-middle(hex),n.hex,wonder,scale);
@@ -741,7 +742,7 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
         let quiet = (1.-river.wet)*(1.-mouth);
         base = mix(base,vec3(.80,.90,.87),min(swells.x+swells.y,1.)*quiet*sea);
         base = mix(base,vec3(.052,.074,.072),shoreline*quiet*.8);
-        if wonder == REEF { base = mix(base,wondered(base,p-middle(hex),wonder,scale),sea); }
+        if wonder == REEF || wonder == BAY { base = mix(base,wondered(base,p-middle(hex),wonder,scale),sea); }
     }
     // The line round each hex, on land and sea.
     base *= 1.-.21*(1.-river.wet)*(1.-smoothstep(.16,.42+.5*pixel,n.apart))*min(1.,.5*scale);

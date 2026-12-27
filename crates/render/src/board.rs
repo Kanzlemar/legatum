@@ -32,7 +32,6 @@ use crate::{forest, geom, noise, view::View};
 use glam::Mat4;
 use landmarks::{Landmark, Place};
 use legatum_core::types::{ImprovementKind, PlayerId, Terrain};
-use legatum_core::wonders::Wonder;
 use models::{Crowd, Models, Stand};
 use packets::{City, Improvement, Sight, Site, Unit};
 use scatter::Tree;
@@ -413,6 +412,13 @@ impl Board {
     ) -> Result<(), &'static str> {
         let part = self.land.shores(size, place, texels)?;
         self.ground.write_shore(d, q, size, place, texels);
+        self.shored(part);
+        self.unsettled = true;
+        Ok(())
+    }
+
+    /// The shores of a part of the map are new.
+    fn shored(&mut self, part: land::Rect) {
         self.pages.change(part);
         // A work stands clear of the water. None reaches out of its hex.
         let width = self.size()[0];
@@ -426,8 +432,6 @@ impl Board {
                 town.of.0.clear();
             }
         }
-        self.unsettled = true;
-        Ok(())
     }
 
     pub fn update_cities(&mut self, json: &str) -> Result<(), String> {
@@ -1040,6 +1044,12 @@ impl Board {
 
     fn lay(&mut self, d: &Device, q: &Queue, most: usize) {
         if std::mem::take(&mut self.unsettled) {
+            for (place, texels) in self.land.open_bays() {
+                let size = self.land.shore_size();
+                let bytes = texels.as_flattened();
+                self.ground.write_shore(d, q, size, place, bytes);
+                self.shored(land::shore_part(place.map(|v| v as usize)));
+            }
             self.settle();
         }
         self.build(d, q);
@@ -1642,10 +1652,7 @@ impl Board {
                 if let Some(model) = model {
                     let [x, y] =
                         geom::center(tile as i32 % land.width(), tile as i32 / land.width());
-                    let foot = match wonder {
-                        Wonder::GreatBarrierReef => land::SEA,
-                        _ => land::OPEN,
-                    };
+                    let foot = wonders::foot(wonder);
                     let flows = wonders::flows(wonder);
                     let body = Stand {
                         rows: [if flows { wonders::WATER } else { 0 }, 0],

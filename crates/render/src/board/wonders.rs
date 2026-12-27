@@ -1,5 +1,10 @@
 //! Natural wonders: ground with a shape and a paint of its own, one hex each.
-use super::{pack::Pack, packets::Sight, relief::smooth};
+use super::{
+    land::{OPEN, SEA},
+    pack::Pack,
+    packets::Sight,
+    relief::smooth,
+};
 use crate::geom::{self, HEX_SIZE};
 use legatum_core::wonders::Wonder;
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_3};
@@ -31,7 +36,7 @@ pub fn paints() -> [String; KINDS.len()] {
 }
 
 /// How high each wonder's ground lies over open ground, in map units, row by row from the north-west. The reef's is what
-/// stands out of the sea.
+/// stands out of the sea, and so is the bay's.
 #[derive(Default)]
 pub struct Shapes(Vec<(Wonder, Vec<f32>)>);
 
@@ -67,8 +72,8 @@ impl Shapes {
     }
 
     /// Whether a wonder lies in the sea, which covers all of it but its highest parts.
-    pub fn reef(&self, wonder: usize) -> bool {
-        self.0[wonder].0 == Wonder::GreatBarrierReef
+    pub fn wet(&self, wonder: usize) -> bool {
+        foot(self.0[wonder].0) != OPEN
     }
 
     /// How high the ground of one lies at a place from its hex's middle, with these roads. One that goes round by the back
@@ -78,7 +83,7 @@ impl Shapes {
         use Wonder::*;
         let ringed = matches!(
             self.0[wonder].0,
-            VictoriaFalls | GiantsCauseway | IguazuFalls | HaLongBay
+            VictoriaFalls | GiantsCauseway | IguazuFalls
         );
         let round = ringed.then(|| along(at, roads)).flatten();
         let Some(bearing) = round else {
@@ -169,6 +174,38 @@ pub fn stand(wonder: Wonder) -> [f32; 2] {
         Wonder::GreatBarrierReef => [1.4, -9.4],
         _ => [0.; 2],
     }
+}
+
+/// How high open ground or the sea lies where the model of one stands.
+pub fn foot(wonder: Wonder) -> f32 {
+    match wonder {
+        Wonder::GreatBarrierReef | Wonder::HaLongBay => SEA,
+        _ => OPEN,
+    }
+}
+
+/// How far inland of a bay's shore a place lies, from its hex's middle, less than 0 in the water. The bay is open toward each
+/// side where the sea is, in the order of a hex's edges. Elsewhere it has an uneven shore, and it leaves a road its ground.
+pub fn bay(at: [f32; 2], sea: [bool; 6], roads: u8) -> f32 {
+    let side = |k: usize| {
+        let (s, c) = (k as f32 * FRAC_PI_3).sin_cos();
+        let (out, along) = (at[0] * c + at[1] * s, at[1] * c - at[0] * s);
+        let own = 1.7 * k as f32;
+        let uneven = 1.9 * (0.19 * along + own).sin() + 1.2 * (0.43 * along + 2.3 * own).sin();
+        let strand = if sea[k] { -5. } else { 5.2 + uneven };
+        out - (geom::HEX_W / 2. - strand)
+    };
+    // The sides run into one another in a curve.
+    let both = |a: f32, b: f32| {
+        let near = (1. - (a - b).abs() / 9.).max(0.);
+        a.max(b) + near * near * 9. / 4.
+    };
+    let shore = (0..6).map(side).fold(f32::MIN, both);
+    let road = along(at, roads).map_or(f32::MIN, |bearing| {
+        let [x, y] = ring(bearing);
+        4.6 - (at[0] - x).hypot(at[1] - y)
+    });
+    shore.max(road)
 }
 
 /// Whether the model of one has water that never stands still.

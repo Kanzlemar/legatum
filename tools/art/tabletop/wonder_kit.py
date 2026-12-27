@@ -256,10 +256,14 @@ class Pack:
                     extra=extra, tris=self.tree_i[i0:i0 + n].reshape(-1, 3).astype(np.int64), open=v['open'] / 127.)
 
     def ground(self, name, paint, high):
-        """A wonder's own paint and heights."""
+        """A wonder's own paint, with how much of it covers the sea if it lies there, and its heights."""
         held = io.BytesIO()
         Image.fromarray((paint.clip(0, 1) * 255).round().astype(np.uint8)).save(held, 'WEBP', lossless=True, exact=True, method=4)
         self.files[f'{name}.webp'] = held.getvalue()
+        if high is not None:
+            self.heights(name, high)
+
+    def heights(self, name, high):
         size = HIGH * HIGH * 2
         at = self.list['wonders'].index(name) * size
         rows = ((high / HEX + .5) / 2 * 65535).round().clip(0, 65535).astype('<u2').tobytes()
