@@ -29,7 +29,9 @@ MOST_BYTES = 40_000
 WALL, FRONT, OUTER, INNER = 14.02, 16.5, 21.4, 9.22
 FORWARD = FRONT - WALL
 ROOF, UPPER = 9.44, 12.45
-STEP = 12.9  # the upper storey starts here: further in, the lances of charging cavalry would go through its corner
+STEP = 13.4  # the upper storey's inner side, clear of the tails and pikes of units that strike from the yard
+# Its footprint, clockwise seen from above. The corner behind the wing is cut off for the same reason.
+STOREY = np.array([(STEP, 11.0), (19.6, 11.0), (OUTER, 13.7), (OUTER, FRONT), (STEP, FRONT)])
 
 # Paint already on the sheet, in its pixels, as (left, top, right, bottom): near model, then far.
 PAINT = {
@@ -49,7 +51,9 @@ PAINT = {
 # The corners of parts taken away or moved, by (first, last) in each source level: near, then far.
 GONE = (
     [(268, 292), (726, 1062), (1526, 1606), (1822, 1846), (2280, 2616), (3084, 3164)],
-    [(196, 216), (336, 436), (675, 695), (815, 915)],
+    [(196, 216), (336, 436), (675, 695), (815, 915)]
+    # The bridges' ends, hidden in the walls, make room for the cut corners.
+    + [(k + a, k + a + 4) for k in (1030, 1050, 1070, 1110, 1130, 1150) for a in (0, 16)],
 )
 MOVED = (  # doors, their canopies, the sign and the wall's joints, which go with the front wall
     [(292, 304), (1606, 1634), (1846, 1858), (3164, 3192)],
@@ -110,7 +114,7 @@ class Parts:
             }[f]
             self.quad(p, n, self.patch(top) if f == "t" and top else side)
 
-    def pipe(self, name, path, r):
+    def pipe(self, name, path, r, cap=False):
         """A round pipe near by and a square one far off, along straight runs with mitred bends."""
         path = np.asarray(path, float)
         way = np.diff(path, axis=0)
@@ -136,6 +140,37 @@ class Parts:
                 normal = side * np.cos(t)[:, None] + np.array([0, 0, 1]) * np.sin(t)[:, None]
                 self.add(p, normal, texels(np.array([u0, u1, u1, u0]), np.array([v0, v0, v1, v1])), [[0, 1, 2], [0, 2, 3]])
             self.boxes.append((name, path[k : k + 2].min(0) - r, path[k : k + 2].max(0) + r))
+        if cap:  # close the start, which is wider than the pipe it takes over from
+            t = np.cos(a)[:, None], np.sin(a)[:, None]
+            p = path[0] + wide * (across[0] * t[0] + np.array([0, 0, 1]) * t[1])
+            uv = texels((u0 + u1) / 2 + np.cos(a), (v0 + v1) / 2 + np.sin(a))
+            self.add(p, -way[0], uv, [[0, j, j + 1] for j in range(1, n - 1)])
+
+    def storey(self, plan, z, rim, thick):
+        """Walls on any convex plan, a rim on top of them and a roof sunk inside it."""
+        after = np.roll(plan, -1, 0)
+        way = (after - plan) / np.linalg.norm(after - plan, axis=1, keepdims=True)
+        out = np.stack([way[:, 1], -way[:, 0]], 1)
+        # Each corner moves in along both walls that meet there.
+        before = np.roll(out, 1, 0)
+        inner = plan - thick * (out + before) / (1 + (out * before).sum(1))[:, None]
+        for k in range(len(plan)):
+            j = (k + 1) % len(plan)
+            a, b, c, d = plan[k], plan[j], inner[j], inner[k]
+            n = np.array([*out[k], 0])
+            self.quad([(*a, rim), (*b, rim), (*b, z), (*a, z)], n, self.patch("wall"))
+            self.quad([(*a, rim), (*b, rim), (*c, rim), (*d, rim)], (0, 0, 1), self.patch("rim"))
+            self.quad([(*d, rim), (*c, rim), (*c, UPPER), (*d, UPPER)], -n, self.patch("wall"))
+        u, v, U, V = self.patch("roof")
+        share = (inner - inner.min(0)) / np.ptp(inner, axis=0)
+        self.add(
+            np.c_[inner, np.full(len(inner), UPPER)],
+            (0, 0, 1),
+            texels(u + (U - u) * share[:, 0], v + (V - v) * share[:, 1]),
+            [[0, j, j + 1] for j in range(1, len(inner) - 1)],
+        )
+        self.boxes.append(("upper storey", (*plan.min(0), z), (*plan.max(0), rim)))
+        self.boxes.append(("upper roof", (*inner.min(0), UPPER - 0.2), (*inner.max(0), UPPER)))
 
     def unit(self, name, x, y, X, Y, z, high):
         """A large roof unit, with two fans in its top near by."""
@@ -186,32 +221,23 @@ def block(far):
     b.box("outer rim", (21.16, 13.78, 9.4), (21.64, end, 10.15), "et" if far else "ent", "rim")
     b.box("old rim", (21.64, 13.78, 9.4), (23.33, 14.26, 10.15), "st" if far else "nst", "rim")
     # The upper storey, with a rim of its own round a sunk roof.
-    lo, hi, rim, thick = (STEP, 11.0), (OUTER, FRONT), 12.95, 0.45
-    b.box("upper storey", (*lo, 9.4), (*hi, rim), "nsew", "wall")
-    (x, y), (X, Y) = lo, hi
-    s, t, S, T = x + thick, y + thick, X - thick, Y - thick
-    b.box("upper roof", (s, t, UPPER - 0.2), (S, T, UPPER), "t", "roof")
-    outer, inner = [(x, y), (X, y), (X, Y), (x, Y)], [(s, t), (S, t), (S, T), (s, T)]
-    for k, n in enumerate([(0, 1, 0), (-1, 0, 0), (0, -1, 0), (1, 0, 0)]):
-        j = (k + 1) % 4
-        b.quad([(*outer[k], rim), (*outer[j], rim), (*inner[j], rim), (*inner[k], rim)], (0, 0, 1), b.patch("rim"))
-        b.quad([(*inner[k], rim), (*inner[j], rim), (*inner[j], UPPER), (*inner[k], UPPER)], n, b.patch("wall"))
+    b.storey(STOREY, 9.4, 12.95, 0.45)
     # One trunk pipe from the wing's own pipe, along the roof and into the upper storey.
-    b.pipe("trunk", [(19.2, 0.36, 10.08), (19.2, 3.42, 10.08), (17.1, 3.42, 10.08), (17.1, 11.2, 10.08)], 0.65)
-    b.unit("roof unit", 19.3, 7.3, 22.3, 9.9, ROOF, 1.5)
+    b.pipe("trunk", [(19.2, 0.36, 10.08), (19.2, 3.42, 10.08), (17.1, 3.42, 10.08), (17.1, 11.2, 10.08)], 0.65, cap=True)
+    b.unit("roof unit", 20.1, 0.8, 22.5, 3.4, ROOF, 1.1)
     if far:
-        b.unit("upper unit", 13.9, 12.5, 20.4, 15.1, UPPER, 1.35)
+        b.unit("upper unit", 14.3, 13.2, 20.2, 15.6, UPPER, 1.35)
     else:
-        b.unit("upper unit", 13.9, 12.5, 16.5, 15.1, UPPER, 1.35)
-        b.unit("upper unit", 17.8, 12.5, 20.4, 15.1, UPPER, 1.35)
-        b.pipe("upper pipe", [(16.3, 13.8, 12.98), (18.0, 13.8, 12.98)], 0.5)
+        b.unit("upper unit", 14.3, 13.2, 16.7, 15.6, UPPER, 1.35)
+        b.unit("upper unit", 17.8, 13.2, 20.2, 15.6, UPPER, 1.35)
+        b.pipe("upper pipe", [(16.5, 14.4, 12.98), (18.0, 14.4, 12.98)], 0.5)
     return b
 
 
 def link(far):
     """The trunk pipe on top of the front bridge, into both blocks."""
     b = Parts(far)
-    b.pipe("link pipe", [(-9.4, 11.9, 8.62), (9.4, 11.9, 8.62)], 0.64)
+    b.pipe("link pipe", [(-9.4, 11.9, 8.5), (9.4, 11.9, 8.5)], 0.6)
     return b
 
 
@@ -262,7 +288,7 @@ def check_parts(b, l):
     holds = {
         "hall": [hall], "hall roof": at["hall"], "foot": at["hall"], "front rim": at["hall"], "inner rim": at["hall"],
         "outer rim": at["hall"], "old rim": [hall], "upper storey": [hall], "upper roof": at["upper storey"],
-        "upper unit": at["upper roof"], "upper pipe": at["upper unit"], "roof unit": [hall], "link pipe": [hall],
+        "upper unit": at["upper roof"], "upper pipe": at["upper unit"], "roof unit": [wing], "link pipe": [hall],
     }  # fmt: skip
     for name, hosts in holds.items():
         for lo, hi in at.get(name, []):
