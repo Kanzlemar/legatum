@@ -2131,25 +2131,32 @@ fn score_arena(
         let army_val = stats.strength.max(stats.ranged) * 10;
         let end_u = end.units.get(&u.id).filter(|e| e.owner == u.owner);
         if u.owner == me {
-            // A surviving Roman melee promotion also creates the option to found
-            // after healing. Count that option once, independent of higher levels.
+            // Roman melee veterans can found only at full health. Losing one
+            // forfeits the option, but a fresh promotion still has to survive
+            // recovery. Discount that gain in proportion to missing HP.
             if my_faction == legatum_core::Faction::Rome
-                && start.turn <= 100
+                && start.turn <= data::FIRST_THIRD_TURNS
                 && !start
                     .setup
                     .rule_experiments
                     .rule_off(legatum_core::experiments::FactionRule::RomeVeteranCities)
                 && data::unit_class(u.kind) == Some(legatum_core::UnitClass::Melee)
             {
-                let remains = end_u.is_some_and(|e| {
-                    legatum_core::rules::promotion::level_for_rules(
-                        start.setup.rule_experiments.faction_rules_off,
-                        my_faction,
-                        e.xp,
-                    ) >= 1
-                });
-                total += (i64::from(remains) - i64::from(u_level >= 1))
-                    * i64::from(data::unit_stats(legatum_core::UnitKind::Settler).cost);
+                let price = i64::from(data::unit_stats(legatum_core::UnitKind::Settler).cost);
+                match end_u {
+                    None if u_level >= 1 => total -= price,
+                    Some(e)
+                        if u_level == 0
+                            && legatum_core::rules::promotion::level_for_rules(
+                                start.setup.rule_experiments.faction_rules_off,
+                                my_faction,
+                                e.xp,
+                            ) >= 1 =>
+                    {
+                        total += price * i64::from(e.hp) / i64::from(data::UNIT_HP)
+                    }
+                    _ => {}
+                }
             }
             match end_u {
                 None => {
@@ -5786,9 +5793,31 @@ mod tests {
         promoted.units.get_mut(&id).unwrap().xp = threshold_for(Faction::Rome, 1).unwrap();
         let delta = |a: &GameState| score(a, &promoted) - score(a, a);
         assert_eq!(delta(&start), price);
+        let mut wounded = promoted.clone();
+        wounded.units.get_mut(&id).unwrap().hp = data::UNIT_HP / 2;
+        let mut recruit = wounded.clone();
+        recruit.units.get_mut(&id).unwrap().xp = 0;
+        assert_eq!(score(&start, &wounded) - score(&start, &recruit), price / 2);
         let mut higher = promoted.clone();
         higher.units.get_mut(&id).unwrap().xp = threshold_for(Faction::Rome, 2).unwrap();
         assert_eq!(score(&promoted, &higher), score(&promoted, &promoted));
+        // Compare identical losses across the cutoff to isolate the extra
+        // founding option from the ordinary military value of the casualty.
+        let loss = |state: &GameState, turn| {
+            let mut before = state.clone();
+            before.turn = turn;
+            let mut after = before.clone();
+            after.units.remove(&id);
+            score(&before, &after) - score(&before, &before)
+        };
+        assert_eq!(loss(&promoted, 100) - loss(&promoted, 101), -price);
+        assert_eq!(loss(&start, 100), loss(&start, 101));
+        let mut archer = promoted.clone();
+        archer.units.get_mut(&id).unwrap().kind = UnitKind::Archer;
+        assert_eq!(loss(&archer, 100), loss(&archer, 101));
+        let mut greek = promoted.clone();
+        greek.player_mut(me).faction = Faction::Athens;
+        assert_eq!(loss(&greek, 100), loss(&greek, 101));
         start.turn = 101;
         assert_eq!(delta(&start), 0);
         start.turn = 100;
