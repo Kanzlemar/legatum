@@ -3,11 +3,11 @@
 // where that map has them. The host sends the shores and rivers.
 @group(1) @binding(0) var heights: texture_2d<f32>;
 @group(1) @binding(1) var lay: texture_2d<f32>;
-// A hex: 0 unknown, 1 remembered or 2 in sight, and `BURNT` where its work was pillaged, with eight
-// times a bit for each side that faces the unknown, from the east clockwise. Its painted ground (`NONE` at sea). `WOOD`, `HILLS` or `PEAKS`, and four times its
-// field: 1 a farm, 2 a watered farm, 3 grazing. Sixteen times its natural wonder, from 1. Its roads, a bit for each edge from the east clockwise, with `TOWN` and `WALLED`, and
-// 256 times its yard: which way its land work is turned, from 1, and eight times the work's layer in `yards`. For a town,
-// how large it stands, in hundredths.
+// A hex: 0 unknown, 1 remembered or 2 in sight, with `BURNT` where its work was pillaged and `EDGE` beside land the seat
+// does not know or the end of the map. Its painted ground (`NONE` at sea). `WOOD`, `HILLS` or `PEAKS`, and four times its
+// field: 1 a farm, 2 a watered farm, 3 grazing. Sixteen times its natural wonder, from 1. Its roads, a bit for each edge
+// from the east clockwise, with `TOWN` and `WALLED`, and 256 times its yard: which way its land work is turned, from 1, and
+// eight times the work's layer in `yards`. For a town, how large it stands, in hundredths.
 @group(1) @binding(2) var hexes: texture_2d<u32>;
 // Distance inland, distance inside a river's bank, share of shallow sea, half that river's width.
 @group(1) @binding(3) var shore: texture_2d<f32>;
@@ -33,6 +33,7 @@ const WOOD = 1u;
 const HILLS = 2u;
 const PEAKS = 3u;
 const BURNT = 4u;
+const EDGE = 8u;
 const TOWN = 64u;
 const WALLED = 128u;
 // Natural wonders, in the order of their pack. Then every one an empire built (`GROUND` in landmarks.rs).
@@ -761,23 +762,34 @@ fn fog(p: vec3f) -> vec3f {
     let light = clamp(.5+(.62*low+.42*high)*mix(.5,1.,smoothstep(.3,1.2,pixels.x)),0.,1.);
     return mix(vec3(.745,.700,.605),vec3(.950,.925,.855),light);
 }
-// How deep the fog lies at a place, from the sides of its hex that face the unknown: all of it right at the edge and past
-// it, then gone within the hex, further in here and there.
+// How deep the fog lies at a place, by how much of what lies round it is unknown: the hexes whose middles are within 70
+// units, the nearer the more. That share is a third where three hexes meet round a corner of known land and more along its
+// sides, so all the fog lies there and past them. Further in its lines run smooth, and do not follow the hexes.
 fn fog_on(p: vec2f, n: Near) -> f32 {
-    let open = n.hex.x>>3u;
     if n.hex.x == 0u { return 1.; }
-    if open == 0u { return 0.; }
-    let at = p-middle(n.at);
-    var d = 99.;
-    for (var i = 0u; i < 6u; i++) {
-        if ((open>>i)&1u) == 0u { continue; }
-        let a = f32(i)*1.0471976;
-        let t = vec2(cos(a),sin(a));
-        let side = vec2(-t.y,t.x);
-        let far = distance(at,t*31.176915+side*clamp(dot(at,side),-18.,18.));
-        d = min(d,select(far,0.,dot(at,t) > 31.176915));
+    if (n.hex.x&EDGE) == 0u { return 0.; }
+    let row = i32(round(p.y/DOWN));
+    var hidden = 0.;
+    var all = 0.;
+    for (var r = row-1; r <= row+1; r++) {
+        let col = i32(round(p.x/ACROSS-.5*f32(r&1)));
+        for (var c = col-1; c <= col+1; c++) {
+            let off = p-middle(vec2(c,r));
+            let near_by = max(1.-dot(off,off)/4900.,0.);
+            let share = near_by*near_by*near_by;
+            all += share;
+            if hex_at(vec2(c,r)).x == 0u { hidden += share; }
+        }
     }
-    return 1.-smoothstep(0.,15.+13.*raw_swell(p*.055).x+6.*raw_swell(p*.17).x,d);
+    let ragged = clamp(.5+2.*raw_swell(p*.027).x+1.3*raw_swell(p*.075+9.).x,0.,1.);
+    return smoothstep(mix(.13,.035,ragged),mix(.325,.15,ragged),hidden/all);
+}
+// The same on the plain plot of a wonder on unknown land, `at` from its middle. It ends in fog all round.
+fn fog_on_plot(at: vec3f, p: vec2f) -> f32 {
+    let far = max(abs(at.x),max(abs(dot(at.xy,vec2(.5,.8660254))),abs(dot(at.xy,vec2(.5,-.8660254)))));
+    let deep = 31.176915-far;
+    // What is built on it stands out of the fog.
+    return (1.-smoothstep(0.,13.+12.*raw_swell(p*.055).x,deep))*(1.-smoothstep(.3,2.,at.z));
 }
 
 // ---- in every frame

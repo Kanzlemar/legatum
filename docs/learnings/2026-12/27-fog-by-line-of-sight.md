@@ -9,7 +9,13 @@ there, so all three show one unbroken picture and the seams vanish at every lean
   and draws the outline again.
 - The contact shade in `finish.wgsl` works from depth, so it darkened the hidden skirt. The fog marks itself with a low alpha,
   which weakens that shade.
-- Which sides of a hex face the unknown is one set of bits in the hex texture. The ground and the trees both read it. Fading
-  only the ground left woods ending in the outline of their hexes.
+- The ground and the trees both take their fade from `fog_on`. Fading only the ground left woods ending in the outline of
+  their hexes.
 - The 2D map's own fog marks (the parchment veil that lifts off new land, the thin lines at the edge of sight and of known land,
   the vignette) are drawn by the page over the 3D picture. Each had to be switched off there, or it put hex shapes back on the fog.
+- A fog edge measured from the hexes' sides repeats their zigzag, whatever noise is added: over open sea it looked scalloped.
+  `fog_on` weighs how much of the land round a place is unknown instead, so its lines run smooth across several hexes.
+- Something in full fog still hides what is behind it. A fogged tree in front of a wonder cut its own outline out of the
+  wonder, so `still` in `models.wgsl` moves such a tree back along the line of sight.
+- A check that samples a picture must count its samples. The check for the fog off the map looked only at places outside the
+  picture and passed with none. Make each leak once on purpose and see the test fail.

@@ -9,6 +9,8 @@ const FIRE = vec2f(28.8,16.4);
 const PILLAGED = 7u;
 // `scatter::TREE`: a tree, which burns with nothing and shows the page's marks.
 const TREE = 6u;
+// `landmarks::PLOT`: a wonder on its plain plot, on land the seat does not know.
+const PLOT = 5u;
 
 struct Corner {
     @location(0) p: vec3f,
@@ -67,10 +69,20 @@ fn solid(p: vec3f, n: vec3f, c: Corner, s: Stand) -> Solid {
     let w = placed(p,s);
     return Solid(board.view*vec4(w,1.),w,vec4(turned(n,s.turn),c.n.w),c.uv,c.extra,s.owner.rgb,s.tint,s.at.xyz,0u);
 }
+// How deep in the fog of war a place on a tree is. Seen from the side, what stands up out of it is clear.
+fn fog_on_tree(p: vec3f, foot: vec3f) -> f32 {
+    let steep = smoothstep(.4,.75,normalize(board.eye-p).z);
+    return fog_on(p.xy,near(p.xy))*mix(1.-smoothstep(1.,7.,p.z-foot.z),1.,steep);
+}
 @vertex fn still(c: Corner, s: Stand) -> Solid {
     var v = solid(c.p,c.n.xyz,c,s);
     v.extra.z = max(v.extra.z,s.owner.w);
     v.fires = s.rows.x|(s.rows.y<<16u);
+    if v.fires == TREE {
+        // A tree lost in the fog goes back from the eye, so that it cuts no hole in a wonder that stands there.
+        let gone = 30.*smoothstep(.8,1.,fog_on_tree(v.p,v.foot));
+        v.clip = board.view*vec4(v.p+normalize(v.p-board.eye)*gone,1.);
+    }
     return v;
 }
 @vertex fn bending(c: Corner, h: Hold, s: Stand) -> Solid {
@@ -136,7 +148,7 @@ fn firelight(fires: u32, at: vec3f, n: vec3f, paint: vec3f, black: f32) -> vec3f
     var c = own.rgb;
     c = mix(c,c*pow(v.owner,vec3(2.2)),v.extra.x)*v.tint.rgb*1.9921875;
     var fire = vec3(0.);
-    if v.fires != 0u && v.fires != TREE {
+    if v.fires != 0u && v.fires != TREE && v.fires != PLOT {
         let black = charred(v.fires,v.p-v.foot);
         // Soot is grey, whatever it lies on.
         let soot = mix(vec3(dot(c,vec3(.3,.6,.1))),c,select(1.,.45,(v.fires&7u) == PILLAGED));
@@ -157,10 +169,8 @@ fn firelight(fires: u32, at: vec3f, n: vec3f, paint: vec3f, black: f32) -> vec3f
     // The fog's edge takes trees too, or a wood seen from above would end in the outline of its hexes. Seen from the side
     // their crowns stand out of it: pale ones would show against the wood behind them.
     var veil = 0.;
-    if v.fires == TREE {
-        let steep = smoothstep(.4,.75,normalize(board.eye-v.p).z);
-        veil = fog_on(v.p.xy,near(v.p.xy))*mix(1.-smoothstep(1.,7.,v.p.z-v.foot.z),1.,steep);
-    }
+    if v.fires == TREE { veil = fog_on_tree(v.p,v.foot); }
+    if v.fires == PLOT { veil = fog_on_plot(v.p-v.foot,v.p.xy); }
     let color = mark.rgb+(shade+fire*(1.-shade))*(1.-mark.a);
     if veil == 0. { return vec4(color,1.); }
     return vec4(mix(color,fog(v.p),veil),1.-veil);

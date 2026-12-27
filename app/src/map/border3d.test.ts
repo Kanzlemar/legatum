@@ -34,7 +34,7 @@ it('draws the same borders on the 3D table as on the painted map, with a lighter
   }
 });
 
-it('outlines woods, hills and ranges and the edges of sight over the 3D surface', () => {
+it('outlines woods, hills and ranges over the 3D surface, but not the edges of sight and of known land', () => {
   vi.stubGlobal('Path2D', class { lines = 0; moveTo() {} lineTo() { this.lines++; } });
   try {
     const strokes: [unknown, unknown][] = [];

@@ -948,8 +948,9 @@ impl Board {
                     let town = towns.get(&i).copied().unwrap_or(0);
                     // `BURNT` in ground.wgsl.
                     let burnt = 4 * u16::from(self.burnt.contains(&(i as u32)));
-                    let open: u16 = sight.open(i as u32).map(|e| 8 << e).sum();
-                    let seen = 1 + u16::from(live) + burnt + open;
+                    // `EDGE` there.
+                    let edge = 8 * u16::from(sight.open(i as u32).next().is_some());
+                    let seen = 1 + u16::from(live) + burnt + edge;
                     let work = self.works.get(&(i as u32));
                     let yard = work.map_or(0, |w| works::worn(w.model, w.turn));
                     let roads = u16::from(self.roads[i] & 63);
@@ -1460,13 +1461,11 @@ impl Board {
             let known = land.sight.as_ref().and_then(|s| s.tile(*tile)).is_some();
             let z = if known { land.at(x, y) } else { land::OPEN };
             if let Some(model) = loaded.pack.models.get(&mark.model(known)) {
-                stand(
-                    pack,
-                    model,
-                    Stand::new([x, y, z], 0., live(*tile)),
-                    [1.8 * model.high, 0.],
-                    1.,
-                );
+                let mut here = Stand::new([x, y, z], 0., live(*tile));
+                if !known {
+                    here.rows[0] = landmarks::PLOT;
+                }
+                stand(pack, model, here, [1.8 * model.high, 0.], 1.);
             }
         }
         if let Some((pack, loaded)) = models.find("bridge") {
