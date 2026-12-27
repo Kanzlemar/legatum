@@ -56,7 +56,7 @@ it.each([false, true])('inspects an action separately without executing it (disa
   }
 });
 
-it('touch: one tap on a faction picks it and shows its sheet, and the dialog stays open until Close', () => {
+it('touch: one tap on a faction picks it and shows its sheet, and the dialog stays open until its button is pressed', () => {
   const change = vi.fn();
   render(createElement(FactionPicker, { value: 'India', onChange: change, label: 'Faction' }));
   tap(host.querySelector('.faction-current')!);

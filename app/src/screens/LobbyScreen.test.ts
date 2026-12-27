@@ -432,7 +432,7 @@ it('recovers a missed game handoff before discarding a saved room credential', a
   useGame.getState().leaveOnline();
 });
 
-it('a seat\'s faction picker: clicking a faction in the gallery sets the seat and the dialog stays open until Close', async () => {
+it('a seat\'s faction picker: clicking a faction in the gallery sets the seat and the dialog stays open until its button is pressed', async () => {
   useGame.setState({ setupMode: 'solo' });
   await act(async () => root.render(createElement(LobbyScreen)));
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Seat 1 faction:"]')!;
