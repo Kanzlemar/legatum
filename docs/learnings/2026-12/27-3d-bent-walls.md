@@ -21,3 +21,6 @@ model had to be made again. What to know before changing it:
 - Fill only ground where a building really stood. The greatest building's reserved second place looked just as struck to a new road,
   and ten houses sprang up there while the cathedral had not moved. A test that asks "near the road" lets that through; ask whether
   a building that stood on that very ground is gone.
+- The ground is level only 30.5 units round a town, and comes down to a river's bank inside that. A town is drawn at the height of
+  its middle, so a wide ring hung 1.4 units over the side of a hill. `reach_down` in `models.rs` lowers the feet of walls and
+  houses to the land, and `Board::lay` puts a town together again when the land under it changes. Look at towns on hills too.

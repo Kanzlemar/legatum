@@ -102,6 +102,9 @@ pub struct Loaded {
     group: BindGroup,
 }
 
+/// What of a piece of size 1 lies this low is its foot.
+const FOOT: f32 = 0.12;
+
 pub struct Models {
     layout: BindGroupLayout,
     halver: Halver,
@@ -373,7 +376,8 @@ impl Models {
 
     /// Put a town together as one model named `town` in a pack `name` of its own, so that it draws at one stroke however many
     /// houses it has. It keeps the sheet of `from`, the pack its lots and the pieces of its Walls come from. Its measures are
-    /// the map's.
+    /// the map's. `ground` is how high the land lies at a place from the middle, against the middle itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
         d: &Device,
@@ -382,6 +386,7 @@ impl Models {
         houses: &[(&str, Place)],
         walls: Option<(&Walls, Vec<(&str, usize)>)>,
         scale: f32,
+        ground: &dyn Fn([f32; 2]) -> f32,
     ) {
         let Some((_, source)) = self.find(from) else {
             return;
@@ -398,7 +403,9 @@ impl Models {
                 let own = &model.levels[level.min(model.levels.len() - 1)];
                 let part = |r: &std::ops::Range<u32>| r.start as usize..r.end as usize;
                 let base = (corners.len() - first[0]) as u16;
-                corners.extend(stand(&pack.corners[part(&own.corners)]));
+                let mut stood = stand(&pack.corners[part(&own.corners)]);
+                reach_down(&mut stood, scale, ground);
+                corners.extend(stood);
                 indices.extend(pack.indices[part(&own.indices)].iter().map(|&i| i + base));
             };
             for (model, place) in houses {
@@ -495,9 +502,31 @@ fn apart(clips: &BTreeMap<String, Clip>, rows: u32) -> bool {
     spans.iter().all(|s| s.0 < s.1 && s.1 <= rows) && spans.windows(2).all(|s| s[0].1 <= s[1].0)
 }
 
+/// A town stands as high as its middle, and the land falls away to a river or down the side of a hill. There the feet of its
+/// houses and Walls go down to it, so that none hangs in the air.
+pub(super) fn reach_down(stood: &mut [Corner], scale: f32, ground: &dyn Fn([f32; 2]) -> f32) {
+    for c in stood {
+        let [x, y, z] = &mut c.position;
+        if *z < FOOT * scale {
+            *z += ground([*x, *y]).min(0.);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feet_go_down_to_the_land_and_nothing_else_moves() {
+        let at = |x: f32, z: f32| Corner {
+            position: [x, 0., z],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let mut wall = [at(5., 0.04), at(5., 2.), at(-5., 0.04), at(-5., 2.)];
+        reach_down(&mut wall, 1.32, &|[x, _]| -0.3 * x);
+        assert_eq!(wall.map(|c| c.position[2]), [0.04 - 1.5, 2., 0.04, 2.]);
+    }
 
     /// A town built anew keeps its number and its first index, but not how many follow.
     #[test]

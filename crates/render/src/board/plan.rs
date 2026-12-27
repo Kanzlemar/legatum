@@ -585,7 +585,11 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::land::{Land, Yard};
+    use crate::board::models::reach_down;
     use crate::board::{pack, towns};
+    use crate::geom;
+    use std::collections::BTreeMap;
 
     const LOOKS: [(&str, usize, u32); 12] = [
         ("ancient-hamlet", 0, 1),
@@ -840,5 +844,47 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// The widest ring round a large town on a hill, whose sides fall away under the ring's corners.
+    #[test]
+    fn no_wall_hangs_over_the_side_of_a_hill() {
+        let mut land = Land::default();
+        let tiles = vec![("Hills", true, 0); 81];
+        let hills = serde_json::json!({"format": 1, "seat": 0, "size": [9, 9], "tiles": tiles, "wonders": []});
+        land.see(serde_json::from_value(hills).unwrap());
+        land.settle(BTreeMap::from([(32, Yard::town(32, 9))]));
+        land.raise(usize::MAX);
+        let [x, y] = geom::center(5, 3);
+        let ground = |[a, b]: [f32; 2]| land.at(x + a, y + b) - land.at(x, y);
+        let look = LOOKS[11];
+        let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
+        let works = Pack::read(&pack::files(towns::WORKS)).unwrap();
+        let site = Site {
+            walled: true,
+            ..site(32, look.2, 1, &|_| f32::MAX)
+        };
+        let walls = of(&lots(&pack).unwrap(), look, &site).walls.unwrap();
+        let own = towns::ring(10, 1).map(|r| (&pack, r));
+        let rings = own.chain(towns::works(look.1, 10, 1).map(|r| (&works, r)));
+        let (mut feet, mut deepest) = (0, 0f32);
+        for (pack, (name, side)) in rings {
+            for made in corners(pack, name) {
+                let before = walls.bend(side, made);
+                let mut after = before.clone();
+                reach_down(&mut after, site.scale, &ground);
+                for (a, b) in before.iter().zip(after) {
+                    let [x, y, z] = b.position;
+                    if a.position[2] < 0.12 * site.scale {
+                        feet += 1;
+                        assert!(z - ground([x, y]) < 0.12 * site.scale, "{name}: {z}");
+                        deepest = deepest.min(z);
+                    } else {
+                        assert_eq!(*a, b);
+                    }
+                }
+            }
+        }
+        assert!(feet > 300 && deepest < -1., "{feet} feet, {deepest}");
     }
 }

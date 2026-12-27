@@ -122,6 +122,8 @@ pub struct Board {
     towns: BTreeMap<u32, Town>,
     /// The towns to put together before the next frame.
     unbuilt: BTreeSet<u32>,
+    /// Those whose ground has moved under their feet since.
+    afloat: BTreeSet<u32>,
     bridges: Vec<bridges::Bridge>,
     bridges_changed: bool,
     /// Whether what stands on the land has changed since [`Self::settle`].
@@ -304,6 +306,7 @@ impl Board {
             lots: BTreeMap::new(),
             towns: BTreeMap::new(),
             unbuilt: BTreeSet::new(),
+            afloat: BTreeSet::new(),
             bridges: vec![],
             bridges_changed: false,
             unsettled: false,
@@ -579,29 +582,45 @@ impl Board {
             return;
         }
         for tile in std::mem::take(&mut self.unbuilt) {
-            let city = self.cities.iter().find(|c| c.tile == tile);
-            let name = built_town(tile);
-            let rings = built_walls(tile);
-            if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
-                let (from, roads) = (town(city), self.roads[tile as usize]);
-                let lots = &self.lots[&from];
-                let places = own.plan.places.iter();
-                let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
-                let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
-                let ring = walls(towns::ring(city.walls, roads).collect());
-                (self.models).build(d, &name, &from, &houses, ring, size(city));
-                let more: Vec<_> = towns::works(age(city), city.walls, roads).collect();
-                if more.is_empty() {
-                    self.models.raze(d, &rings);
-                } else {
-                    (self.models).build(d, &rings, towns::WORKS, &[], walls(more), size(city));
-                }
-            } else {
-                self.models.raze(d, &name);
-                self.models.raze(d, &rings);
-            }
+            self.put_together(d, tile);
         }
         self.send_yards(d, q);
+    }
+
+    fn put_together(&mut self, d: &Device, tile: u32) {
+        let city = self.cities.iter().find(|c| c.tile == tile);
+        let name = built_town(tile);
+        let rings = built_walls(tile);
+        let w = self.size()[0];
+        let [x, y] = geom::center(tile as i32 % w, tile as i32 / w);
+        let middle = self.land.at(x, y);
+        let ground = |[a, b]: [f32; 2]| self.land.at(x + a, y + b) - middle;
+        if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
+            let (from, roads) = (town(city), self.roads[tile as usize]);
+            let lots = &self.lots[&from];
+            let places = own.plan.places.iter();
+            let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
+            let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
+            let ring = walls(towns::ring(city.walls, roads).collect());
+            (self.models).build(d, &name, &from, &houses, ring, size(city), &ground);
+            let more: Vec<_> = towns::works(age(city), city.walls, roads).collect();
+            if more.is_empty() {
+                self.models.raze(d, &rings);
+            } else {
+                (self.models).build(
+                    d,
+                    &rings,
+                    towns::WORKS,
+                    &[],
+                    walls(more),
+                    size(city),
+                    &ground,
+                );
+            }
+        } else {
+            self.models.raze(d, &name);
+            self.models.raze(d, &rings);
+        }
     }
 
     /// The ground round each kind of land work, then under each town.
@@ -1047,6 +1066,18 @@ impl Board {
             self.bridges_changed = true;
             // Whatever grows on a hex stands within this of its middle.
             self.replant_in([x0 - 40., y0 - 40., x1 + 40., y1 + 40.]);
+            let w = self.size()[0];
+            let on = |tile: &&u32| {
+                let [a, b, c, d] = land::around(**tile, w, geom::HEX_SIZE);
+                a < x1 && c > x0 && b < y1 && d > y0
+            };
+            self.afloat.extend(self.towns.keys().filter(on));
+        }
+        // A whole new map takes many steps, and the towns need only the last.
+        if self.land.raised() {
+            for tile in std::mem::take(&mut self.afloat) {
+                self.put_together(d, tile);
+            }
         }
     }
 
