@@ -11,6 +11,8 @@ use legatum_core::types::Terrain;
 
 /// What a tree has in the place of fires: `TREE` in models.wgsl.
 pub const TREE: u16 = 6;
+/// The same for a bush, a tuft or anything else small that belongs to the ground: it goes into the fog of war as trees do.
+pub const PROP: u16 = 16;
 /// The models of the pack `trees`.
 pub const MODELS: [&str; 6] = ["oakA", "oakB", "oakC", "oakD", "firA", "firB"];
 /// Their height and the reach of their crowns in map units, as the pack's own list has them.
@@ -70,7 +72,7 @@ pub struct Stand {
 }
 
 /// How far behind itself a thing one unit high hides the ground in the normal view, 50 degrees above it.
-const NORMAL: f32 = 0.84;
+pub(super) const NORMAL: f32 = 0.84;
 /// The slope of the lowest view the camera takes, 20 degrees above the ground.
 const LOWEST: f32 = 0.364;
 /// Half the width of a road (`roads.rs`).

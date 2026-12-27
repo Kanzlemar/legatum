@@ -3,8 +3,8 @@
 // where that map has them. The host sends the shores and rivers.
 @group(1) @binding(0) var heights: texture_2d<f32>;
 @group(1) @binding(1) var lay: texture_2d<f32>;
-// A hex: 0 unknown, 1 remembered or 2 in sight, with `BURNT` where its work was pillaged and `EDGE` beside land the seat
-// does not know or the end of the map. Its painted ground (`NONE` at sea). `WOOD`, `HILLS` or `PEAKS`, and four times its
+// A hex: 0 unknown, 1 remembered or 2 in sight, with `BURNT` where its work was pillaged `EDGE` beside land the seat does
+// not know or the end of the map, and `BARE_SEA` on water where nothing stands. Its painted ground (`NONE` at sea). `WOOD`, `HILLS` or `PEAKS`, and four times its
 // field: 1 a farm, 2 a watered farm, 3 grazing. Sixteen times its natural wonder, from 1. Its roads, a bit for each edge
 // from the east clockwise, with `TOWN` and `WALLED`, and 256 times its yard: which way its land work is turned, from 1, and
 // eight times the work's layer in `yards`. For a town, how large it stands, in hundredths.
@@ -34,6 +34,7 @@ const HILLS = 2u;
 const PEAKS = 3u;
 const BURNT = 4u;
 const EDGE = 8u;
+const BARE_SEA = 16u;
 const TOWN = 64u;
 const WALLED = 128u;
 // Natural wonders, in the order of their pack. Then every one an empire built (`GROUND` in landmarks.rs).
@@ -762,27 +763,33 @@ fn fog(p: vec3f) -> vec3f {
     let light = clamp(.5+(.62*low+.42*high)*mix(.5,1.,smoothstep(.3,1.2,pixels.x)),0.,1.);
     return mix(vec3(.745,.700,.605),vec3(.950,.925,.855),light);
 }
-// How deep the fog lies at a place, by how much of what lies round it is unknown: the hexes whose middles are within 70
-// units, the nearer the more. That share is a third where three hexes meet round a corner of known land and more along its
-// sides, so all the fog lies there and past them. Further in its lines run smooth, and do not follow the hexes.
+// How deep the fog lies at a place, by how much of what lies round it is unknown: the hexes with their middles near by, the
+// nearer the more. That share is a third where three hexes meet round a corner of known land and more along its sides, so
+// all the fog lies there and past them. Further in its lines run smooth, and do not follow the hexes. On land it stops
+// short, to leave clear what stands there and what the page marks. Bare sea has little to hide, and shows every bay in
+// the line: there it looks further round, and lies deeper and smoother.
 fn fog_on(p: vec2f, n: Near) -> f32 {
     if n.hex.x == 0u { return 1.; }
     if (n.hex.x&EDGE) == 0u { return 0.; }
     let row = i32(round(p.y/DOWN));
-    var hidden = 0.;
-    var all = 0.;
+    // On land, then on bare sea.
+    var hidden = vec2f(0.);
+    var all = vec2f(0.);
+    var water = 0.;
     for (var r = row-1; r <= row+1; r++) {
         let col = i32(round(p.x/ACROSS-.5*f32(r&1)));
         for (var c = col-1; c <= col+1; c++) {
             let off = p-middle(vec2(c,r));
-            let near_by = max(1.-dot(off,off)/4900.,0.);
+            let near_by = max(1.-dot(off,off)/vec2(3136.,4900.),vec2(0.));
             let share = near_by*near_by*near_by;
+            let hex = hex_at(vec2(c,r));
             all += share;
-            if hex_at(vec2(c,r)).x == 0u { hidden += share; }
+            if hex.x == 0u { hidden += share; } else if (hex.x&BARE_SEA) != 0u { water += share.y; }
         }
     }
     let ragged = clamp(.5+2.*raw_swell(p*.027).x+1.3*raw_swell(p*.075+9.).x,0.,1.);
-    return smoothstep(mix(.13,.035,ragged),mix(.325,.15,ragged),hidden/all);
+    let deep = smoothstep(mix(vec2(.1,.13),vec2(.05,.035),ragged),mix(vec2(.325),vec2(.26,.15),ragged),hidden/all);
+    return mix(deep.x,deep.y,smoothstep(.3,.8,water/(all.y-hidden.y)));
 }
 // The same on the plain plot of a wonder on unknown land, `at` from its middle. It ends in fog all round.
 fn fog_on_plot(at: vec3f, p: vec2f) -> f32 {

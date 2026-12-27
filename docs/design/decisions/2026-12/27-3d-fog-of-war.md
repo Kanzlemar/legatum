@@ -17,3 +17,7 @@ board set down on a table, and the 2D map's fog was liked.
 - The fog stands still. It is scenery to look past, and a still picture costs nothing between turns.
 - A wonder everyone is told of stands in the fog when its land is unexplored. Its plain plot ends in the fog all round, with
   no rim or cut sides. What is built on it stays whole.
+- What grows on known land goes into the fog with its ground: trees, hedges, tufts of grass and reeds. What a player acts on
+  stays whole at the edge: units, cities, works with their fences and boats, camps, ruins and wonders.
+- On land and round a work at sea the fog stops short, so the tile can be read under its medallion. Over bare sea it lies
+  deeper, where its line would otherwise follow the hexes.
