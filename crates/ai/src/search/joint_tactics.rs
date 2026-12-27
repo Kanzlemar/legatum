@@ -2825,7 +2825,16 @@ impl Rollouts<'_> {
                     orders.insert(p.id, fc);
                 }
             } else {
-                orders.insert(me, fast_tactical_orders_state(s, me, my_target));
+                // Test Rome's own follow-up with the existing retreat-aware
+                // continuation, keeping the same horizon and enemy replies.
+                let follow_up = if self.arena.turn <= data::FIRST_THIRD_TURNS
+                    && self.arena.player(me).faction == legatum_core::Faction::Rome
+                {
+                    fast_tactical_orders_state_v2(s, me, my_target, ContinuationMode::Standard)
+                } else {
+                    fast_tactical_orders_state(s, me, my_target)
+                };
+                orders.insert(me, follow_up);
                 for p in s.players.iter().filter(|p| p.alive && p.id != me) {
                     orders.insert(p.id, fast_tactical_orders_state(s, p.id, foe_target));
                 }
