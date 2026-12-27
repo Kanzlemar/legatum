@@ -93,9 +93,9 @@ fn decode_air_policy_slot(order: &Order) -> Option<usize> {
 
 /// Search depth & coverage profile derived from `SearchConfig::joint_tactics_depth`.
 ///
-/// Depth `0` preserves the exact shipped Fast defaults (2-turn horizon, 2 theaters,
-/// 7 units/theater, 140-sample budget, 2 foe policies) with zero overhead and
-/// bit-identical outputs. Depths `1` and `2` are opt-in deeper tactical challengers
+/// Depth `0` uses 2 theaters, 7 units/theater and 140 samples. Early Roman
+/// assaults use a four-turn siege model within that allocation. Other default
+/// theaters use a two-turn horizon. Depths `1` and `2` are opt-in deeper tactical challengers
 /// expanding horizon, theater/unit coverage, multi-unit siege & focus-fire restarts,
 /// candidate move portfolios, and counter-focus opponent modeling under a fixed
 /// evaluation-count budget (never wall-clock). Depth `3` (`LiveTactical v2`) adds a
@@ -2000,7 +2000,7 @@ fn score_arena(
     let my_faction = start.player(me).faction;
     for c in start.cities.values() {
         let was_mine = c.owner == me;
-        if profile.deep && !was_mine && peace_teams.contains(&start.player(c.owner).team) {
+        if !was_mine && peace_teams.contains(&start.player(c.owner).team) {
             continue;
         }
         let now_city = end.cities.get(&c.id);
@@ -4653,13 +4653,9 @@ pub(crate) fn choose_with_air(
 ) -> (Vec<Order>, Option<SearchEvent>) {
     let profile = TacticsProfile::from_config(config);
     let me_faction = view.faction_of(view.me);
-    // Keep explicit budgets and timed experiments on their requested profiles,
-    // including the ordinary tactical pass after a deep-search cutoff.
+    // Use only the effective tactical config. After a timed experiment
+    // expires, choosing orders must be identical to an ordinary default turn.
     let coordinated_assault = !profile.deep
-        && config.joint_tactics_budget == 0
-        && brain
-            .search
-            .is_none_or(|c| c.joint_tactics_max_turn.is_none())
         && me_faction == legatum_core::Faction::Rome
         && view.turn <= data::FIRST_THIRD_TURNS;
     let attack_profile = if coordinated_assault {
@@ -4767,20 +4763,17 @@ pub(crate) fn choose_with_air(
 
     let mut max_horizon = profile.horizon;
     for (t_idx, theater) in theaters.iter().enumerate() {
-        let opening_attack = coordinated_assault && theater.kind == TheaterKind::Attack;
+        // A four-reply assault needs up to 36 samples just for the nine
+        // starting plans. Keep the two-turn search on smaller allocations.
+        let opening_attack = coordinated_assault
+            && theater.kind == TheaterKind::Attack
+            && per_theater_budget >= attack_profile.min_theater_budget;
         let profile = if opening_attack {
             attack_profile
         } else {
             profile
         };
         max_horizon = max_horizon.max(profile.horizon);
-        // Give each coordinated assault at least the ordinary single-front
-        // budget so screening four replies still leaves room for melee orders.
-        let per_theater_budget = if opening_attack {
-            per_theater_budget.max(DEFAULT_BUDGET)
-        } else {
-            per_theater_budget
-        };
         let base_seed = Rng::derive(
             brain.seed,
             &[
@@ -4878,7 +4871,7 @@ pub(crate) fn choose_with_air(
             hard_unit_orders.push(air_policy_slot(0));
         }
 
-        let peace_city_hexes_arena: BTreeSet<Hex> = if profile.deep && !peace_teams.is_empty() {
+        let peace_city_hexes_arena: BTreeSet<Hex> = if !peace_teams.is_empty() {
             arena_view
                 .cities
                 .iter()
@@ -4975,7 +4968,10 @@ pub(crate) fn choose_with_air(
         let mut best_score = hard_score;
         let mut best_name = restarts[0].0;
         let mut safe_tracker = SafeCandidateTracker::new(profile, hard_score, hard_modes, hard_m);
-        let mut scored_restarts: Vec<(&'static str, Vec<Order>, i64)> = if profile.v2 {
+        // Spend a default opening assault's remaining trials on the
+        // strongest plan. Explicit deep profiles have room for a second.
+        let refine_two_plans = profile.v2 && !opening_attack;
+        let mut scored_restarts: Vec<(&'static str, Vec<Order>, i64)> = if refine_two_plans {
             vec![(restarts[0].0, restarts[0].1.clone(), hard_score)]
         } else {
             Vec::new()
@@ -4989,7 +4985,7 @@ pub(crate) fn choose_with_air(
             let (sc, cm) =
                 rollouts.eval_modes(cand, &search_seeds, screen_n, &mut budget, &mut cand_modes);
             safe_tracker.record(sc, &cand_modes[..cm], cand, name);
-            if profile.v2 {
+            if refine_two_plans {
                 scored_restarts.push((name, cand.clone(), sc));
             }
             if sc > best_score {
@@ -5082,9 +5078,7 @@ pub(crate) fn choose_with_air(
             }
         };
 
-        // With a small assault budget, refine one plan before splitting
-        // trials across two alternatives and pair swaps.
-        if !profile.v2 || (opening_attack && budget < 24 * screen_n) {
+        if !refine_two_plans {
             run_descent(
                 &mut rollouts,
                 &mut best_orders,
@@ -7821,6 +7815,8 @@ mod tests {
             (Faction::Rome, 100, 0, 4),
             (Faction::Rome, 101, 0, 2),
             (Faction::Rome, 50, 48, 2),
+            (Faction::Rome, 50, 140, 4),
+            (Faction::Rome, 50, 200, 4),
             (Faction::India, 50, 0, 2),
         ] {
             let mut view = ViewBuilder::new(24, 16)
