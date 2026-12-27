@@ -336,7 +336,12 @@ says whether it is on.
     runaway leaders, betrayers, and enemies of our living allies), reading exportability from core
     `DiplomacyView::spare_supply` minus pending/same-turn `resource_committed`. Standalone `TreatyKind::Trade` uses an
     asymmetric `70%` incoming / `100%` outgoing GPT spread (`trade_gpt_value`: `21` vs `30` lump Gold per GPT) and
-    applies `loan_allowed` to any lump-Gold outlay exceeding valued inbound goods. Proactively (`plan_trade_offers`,
+    applies `loan_allowed` to any lump-Gold outlay exceeding valued inbound goods. Active invasion targets
+    (`deals.rs::is_active_invasion_target`, covering routed war plans, offensive `Operation` targets, active
+    `Campaign`s, `diplomatic_target`, and peacetime `strike_against` / Sparta expedition targets; Refs #3463) are refused
+    lump-Gold loans (`loan_allowed`), outgoing-GPT standalone `Trade` deals (`deal_response_with_veto`, shared with
+    `suggest_deal_gold` quotes), Hard coalition `GiveGold` gifts (`plan_coalition_gift`), and proactive trade buys
+    (`plan_trade_offers`). Proactively (`plan_trade_offers`,
     honoring `offer_slot_open` for human teams), the AI sends free spare supply to warring allies lacking it (skipping
     any resource for which this donor already has an active paid or free lease in its own visible
     `DiplomacyView::resource_deals` — `amount > 0`, `turns_left > 0` — to a living member of that ally team, so
