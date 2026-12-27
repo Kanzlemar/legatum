@@ -1244,7 +1244,8 @@ fn a_game_that_grew_looks_like_the_same_game_opened_afresh() {
             |i: &i32| tiles[*i as usize].is_some_and(|t| !["Coast", "Mountains"].contains(&t.0));
         let cities: Vec<_> = (0..count)
             .filter(|i| dry(i) && own(*i, 4) < 5 + 2 * turns(step, 2))
-            .map(|i| (i, i, 1, 1, "Sparta", 0, 0))
+            // Every other one has Walls, whose feet go down to whatever land comes to lie under them.
+            .map(|i| (i, i, 1, 1, "Sparta", i % 2, 0))
             .collect();
         board
             .update_cities(&serde_json::json!([0, cities]).to_string())

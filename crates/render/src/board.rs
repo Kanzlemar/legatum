@@ -120,10 +120,10 @@ pub struct Board {
     lots: BTreeMap<String, Vec<plan::Lot>>,
     /// How each town is laid out. New water by it empties its place, as with `turns`.
     towns: BTreeMap<u32, Town>,
-    /// The towns to put together before the next frame.
+    /// The towns to put together once the land lies still: laid out anew, or with other ground under their feet.
     unbuilt: BTreeSet<u32>,
-    /// Those whose ground has moved under their feet since.
-    afloat: BTreeSet<u32>,
+    /// Whether the ground under a town is worn in other places than what was sent.
+    worn_anew: bool,
     bridges: Vec<bridges::Bridge>,
     bridges_changed: bool,
     /// Whether what stands on the land has changed since [`Self::settle`].
@@ -306,7 +306,7 @@ impl Board {
             lots: BTreeMap::new(),
             towns: BTreeMap::new(),
             unbuilt: BTreeSet::new(),
-            afloat: BTreeSet::new(),
+            worn_anew: false,
             bridges: vec![],
             bridges_changed: false,
             unsettled: false,
@@ -525,6 +525,7 @@ impl Board {
     fn lay_out(&mut self) {
         let w = self.size()[0];
         let mut before = std::mem::take(&mut self.towns);
+        let mut anew = BTreeSet::new();
         for city in &self.cities {
             let look = town(city);
             let Some(lots) = self.lots.get(&look) else {
@@ -554,7 +555,7 @@ impl Board {
                     match old {
                         Some(old) if same => Town { of, ..old },
                         _ => {
-                            self.unbuilt.insert(city.tile);
+                            anew.insert(city.tile);
                             let walls = plan.walls.as_ref();
                             let yard = works::yard(
                                 towns::ground(age(city)),
@@ -568,25 +569,17 @@ impl Board {
             };
             self.towns.insert(city.tile, new);
         }
-        self.unbuilt.extend(before.into_keys());
-        for &tile in &self.unbuilt {
+        anew.extend(before.into_keys());
+        for &tile in &anew {
             self.pages.change(land::around(tile, w, 40.));
             self.bare.insert(tile);
             self.hexes_changed = true;
         }
+        self.worn_anew |= !anew.is_empty();
+        self.unbuilt.extend(anew);
     }
 
-    /// Put the towns together that were laid out anew, and send the ground under them.
-    fn build(&mut self, d: &Device, q: &Queue) {
-        if self.unbuilt.is_empty() {
-            return;
-        }
-        for tile in std::mem::take(&mut self.unbuilt) {
-            self.put_together(d, tile);
-        }
-        self.send_yards(d, q);
-    }
-
+    /// Make a town's meshes, or let go of them if it is gone.
     fn put_together(&mut self, d: &Device, tile: u32) {
         let city = self.cities.iter().find(|c| c.tile == tile);
         let name = built_town(tile);
@@ -1061,7 +1054,9 @@ impl Board {
         if std::mem::take(&mut self.unsettled) {
             self.settle();
         }
-        self.build(d, q);
+        if std::mem::take(&mut self.worn_anew) {
+            self.send_yards(d, q);
+        }
         for [x0, y0, x1, y1] in self.ground.lay(d, q, &mut self.land, most) {
             self.bridges_changed = true;
             // Whatever grows on a hex stands within this of its middle.
@@ -1071,11 +1066,11 @@ impl Board {
                 let [a, b, c, d] = land::around(**tile, w, geom::HEX_SIZE);
                 a < x1 && c > x0 && b < y1 && d > y0
             };
-            self.afloat.extend(self.towns.keys().filter(on));
+            self.unbuilt.extend(self.towns.keys().filter(on));
         }
-        // A whole new map takes many steps, and the towns need only the last.
+        // A whole new map takes many steps, and a town needs only the last.
         if self.land.raised() {
-            for tile in std::mem::take(&mut self.afloat) {
+            for tile in std::mem::take(&mut self.unbuilt) {
                 self.put_together(d, tile);
             }
         }

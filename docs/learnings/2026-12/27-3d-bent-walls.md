@@ -23,4 +23,5 @@ model had to be made again. What to know before changing it:
   a building that stood on that very ground is gone.
 - The ground is level only 30.5 units round a town, and comes down to a river's bank inside that. A town is drawn at the height of
   its middle, so a wide ring hung 1.4 units over the side of a hill. `reach_down` in `models.rs` lowers the feet of walls and
-  houses to the land, and `Board::lay` puts a town together again when the land under it changes. Look at towns on hills too.
+  houses to the land, and `Board::lay` puts a town together once the land has settled, and again when the land under it changes. Do it before and after,
+  and a new view makes every town twice. Look at towns on hills too.
