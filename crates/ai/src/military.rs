@@ -917,7 +917,16 @@ impl Planner<'_> {
                                 && u.hp - f.expected_damage_to_attacker >= 25
                                 && (f.win_chance >= 60
                                     || f.expected_damage_to_defender
-                                        > f.expected_damage_to_attacker)
+                                        > f.expected_damage_to_attacker
+                                    // A recruit already beside a camp can earn XP on
+                                    // an even exchange instead of circling the guard.
+                                    || (self.sparta_opening_seeking()
+                                        && u.level == 0
+                                        && data::unit_class(u.kind) == Some(legatum_core::UnitClass::Melee)
+                                        && u.pos.distance(pos) == 1
+                                        && f.loss_chance == 0
+                                        && u.hp - f.expected_damage_to_attacker >= 45
+                                        && f.expected_damage_to_defender + 2 >= f.expected_damage_to_attacker))
                             {
                                 self.unit_order(
                                     u.id,
