@@ -40,7 +40,12 @@ if [ "$map" = 1 ]; then scripts/build-map-web.sh --stage; fi
 
 cd app
 [ -d node_modules ] || npm ci
-node ../tools/release/third-party-licenses.mjs
+if [ "${LEGATUM_SKIP_LICENSES:-0}" = 1 ]; then
+  [ -s public/THIRD_PARTY_LICENSES.txt ] || { echo "LEGATUM_SKIP_LICENSES=1 requires non-empty app/public/THIRD_PARTY_LICENSES.txt" >&2; exit 1; }
+  echo "build-web: reusing pre-generated app/public/THIRD_PARTY_LICENSES.txt"
+else
+  node ../tools/release/third-party-licenses.mjs
+fi
 
 # The title screen shows this label; it carries the app version (package.json).
 version="$(node -p "require('./package.json').version")"

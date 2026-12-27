@@ -514,6 +514,44 @@ test.describe('optional Rust map surface', () => {
     expect(errors).toEqual([]);
   });
 
+  test('cancel an in-flight import and preserve fog, selection and anchors across retries', async ({ page, baseURL }) => {
+    const { errors } = await watch(page, baseURL!);
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    await page.route('**' + modulePath, async route => { await held; await route.continue(); });
+    await openLateRace(page);
+    await clearOverlays(page);
+    const incoming = page.waitForRequest('**' + modulePath);
+    await requestMode(page, '3d');
+    await incoming;
+    await expect(map(page)).toHaveAttribute('data-map-status', 'loading');
+    await requestMode(page, '2d');
+    const done = page.waitForResponse('**' + modulePath);
+    resume();
+    await (await done).finished();
+    await expect(map(page)).toHaveAttribute('data-map-status', 'off');
+    await mode(page, '2d');
+    await page.evaluate(() => {
+      const s = (window as unknown as Host).legatum.getState(), v = s.views![s.seat];
+      s.select({ kind: 'city', id: v.cities.find(c => c.owner === v.me)!.id });
+    });
+    await expect(page.locator('.city-panel')).toBeVisible();
+    const before = await snapshot(page);
+    expect(new Set(before.fog).size).toBe(3);
+
+    for (const target of ['3d', '2d', '3d', '2d'] as const) {
+      await requestMode(page, target);
+      await mode(page, target);
+      if (target === '2d') {
+        // Retirement removes the GPU layer immediately. The next painted frame publishes its banner geometry.
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      }
+      if (target === '2d') expect(await snapshot(page)).toEqual(before);
+      else expect(game(await snapshot(page))).toEqual(game(before));
+    }
+    expect(errors).toEqual([]);
+  });
+
   test('slow GPU completion coalesces redraws and a stuck queue returns to 2D', async ({ page, baseURL }) => {
     const { errors } = await watch(page, baseURL!);
     await generated(page, true);
@@ -587,44 +625,6 @@ test.describe('optional Rust map surface', () => {
       expect(errors).toEqual([]);
     });
   }
-
-  test('cancel an in-flight import and preserve fog, selection and anchors across retries', async ({ page, baseURL }) => {
-    const { errors } = await watch(page, baseURL!);
-    let resume!: () => void;
-    const held = new Promise<void>(resolve => { resume = resolve; });
-    await page.route('**' + modulePath, async route => { await held; await route.continue(); });
-    await openLateRace(page);
-    await clearOverlays(page);
-    const incoming = page.waitForRequest('**' + modulePath);
-    await requestMode(page, '3d');
-    await incoming;
-    await expect(map(page)).toHaveAttribute('data-map-status', 'loading');
-    await requestMode(page, '2d');
-    const done = page.waitForResponse('**' + modulePath);
-    resume();
-    await (await done).finished();
-    await expect(map(page)).toHaveAttribute('data-map-status', 'off');
-    await mode(page, '2d');
-    await page.evaluate(() => {
-      const s = (window as unknown as Host).legatum.getState(), v = s.views![s.seat];
-      s.select({ kind: 'city', id: v.cities.find(c => c.owner === v.me)!.id });
-    });
-    await expect(page.locator('.city-panel')).toBeVisible();
-    const before = await snapshot(page);
-    expect(new Set(before.fog).size).toBe(3);
-
-    for (const target of ['3d', '2d', '3d', '2d'] as const) {
-      await requestMode(page, target);
-      await mode(page, target);
-      if (target === '2d') {
-        // Retirement removes the GPU layer immediately. The next painted frame publishes its banner geometry.
-        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-      }
-      if (target === '2d') expect(await snapshot(page)).toEqual(before);
-      else expect(game(await snapshot(page))).toEqual(game(before));
-    }
-    expect(errors).toEqual([]);
-  });
 
   // The page drops the whole picture when a packet is refused: the upload tests below.
   test('the renderer shows fog, forgets land that is taken away, and refuses a bad packet', async ({ page, baseURL }) => {
