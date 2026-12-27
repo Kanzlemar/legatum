@@ -23,6 +23,7 @@ pub mod peaks;
 mod plan;
 mod relief;
 pub mod scatter;
+mod spray;
 pub mod towns;
 mod wonders;
 pub mod works;
@@ -76,6 +77,9 @@ pub struct Board {
     ground: ground::Ground,
     models: Models,
     finish: finish::Finish,
+    spray: spray::Spray,
+    /// The waterfalls in view, for their spray.
+    falls: Vec<spray::Falls>,
     light: Light,
     view: Option<View>,
     /// Left, top, width and height of the page's marks.
@@ -279,6 +283,8 @@ impl Board {
             models: Models::new(d, &lit, &blind, &ground.layouts),
             ground,
             finish: finish::Finish::new(d, &lit, format),
+            spray: spray::Spray::new(d, &lit),
+            falls: vec![],
             light: Light {
                 lit: gpu::bind(d, &lit, &resources),
                 blind: gpu::bind(d, &blind, &[whole]),
@@ -1258,6 +1264,7 @@ impl Board {
         self.lamp[0] = glide(self.lamp, passed);
         self.crowd(&view, density, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
+        self.spray.rise(d, q, &self.falls, seconds);
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
             view: view.matrix().to_cols_array(),
@@ -1333,6 +1340,9 @@ impl Board {
                 .draw(&mut pass, &self.crowds[usize::from(sun)], sun, groups);
             self.ground
                 .draw(&mut pass, &self.shown[usize::from(sun)], sun);
+            if !sun {
+                self.spray.draw(&mut pass);
+            }
             drop(pass);
             if sun {
                 self.light.casters.find(&mut encoder, &self.light.blind);
@@ -1450,6 +1460,7 @@ impl Board {
         sunlit: &impl Fn([f32; 3], f32) -> bool,
     ) {
         self.ambient = 0;
+        self.falls.clear();
         self.crowds.iter_mut().for_each(Crowd::clear);
         let pieces: Vec<_> = (self.poses.iter())
             .map(|p| (self.piece(p), self.stand(p.at)))
@@ -1641,8 +1652,12 @@ impl Board {
                         ..Stand::new([x, y, foot], 0., live(tile))
                     };
                     let visible = stand(pack, model, body, [1.8 * model.high, 0.], 1.);
-                    if flows && visible && live(tile) && self.drawn > 0. {
-                        self.ambient = 8;
+                    if flows && visible && live(tile) {
+                        let pixels = near([x, y, foot]);
+                        self.falls.push((wonder, [x, y, foot], pixels));
+                        if self.drawn > 0. && spray::stirs(pixels) {
+                            self.ambient = 8;
+                        }
                     }
                 }
             }
