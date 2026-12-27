@@ -868,6 +868,7 @@ function isMarketLine(building: BuildingKind): boolean {
 }
 
 export function availableToFaction(faction: Faction, item: ProductionItem, industry = false): boolean {
+  if (item.kind === 'Building' && (item.building === 'FertilizerWorks' || item.building === 'HaberBoschPlant')) return industry;
   // Nile Egypt grows with Grow, so it has no Food project (core `available_to_faction_rules`).
   if (item.kind === 'Project') {
     if (item.project === 'Grow') return faction === 'Egypt';

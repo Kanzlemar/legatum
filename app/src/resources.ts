@@ -69,7 +69,7 @@ export function resourceUsersThisEra(resource: Resource, era: number, faction?: 
       : era === 6 ? `Infantry, Artillery, ${forges} and Siege`
       : era === 7 ? `Mechanised Infantry, Rocket Artillery, ${forges} and Siege`
       : `${forges}, Siege and Iron units from other eras`;
-    if (resource === 'Niter') return era === 3 ? 'Musketmen, Arquebusiers and Cuirassiers' : 'Fertilizer Works and gunpowder units from earlier eras';
+    if (resource === 'Niter') return era === 3 ? 'Musketmen, Arquebusiers and Cuirassiers' : 'Fertilizer Works and gunpowder units';
     if (resource === 'Coal') return era === 4 ? 'Riflemen, Field Cannons, Cavalry and Factories' : 'Factories and Industrial units from earlier eras';
     if (resource === 'Oil') return era === 5 ? 'Early Tanks and Biplanes (with Steel for Machines)'
       : era === 6 ? 'Tanks, Fighters and Bombers (with Steel for Machines)'
