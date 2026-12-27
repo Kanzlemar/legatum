@@ -293,6 +293,19 @@ pub(crate) fn validate_objective_window(
     Ok(end_turn)
 }
 
+/// Whether the prepared scenario has at least one non-seat, non-rusher scripted Hard AI rival
+/// that `--rival-search` will actually apply to.
+fn has_hard_rival_seat(start: &GameState, file: &ScenarioFile) -> bool {
+    let rusher = file.rusher.as_ref().map(|r| r.player.0 as usize);
+    start.setup.players.iter().enumerate().any(|(i, p)| {
+        i != file.seat.0 as usize
+            && rusher != Some(i)
+            && !p.is_human
+            && p.difficulty == AiDifficulty::Hard
+            && !p.search
+    })
+}
+
 /// Play one baseline run: every empire, the seat included, is the scripted AI.
 pub fn play(
     file: &ScenarioFile,
@@ -310,6 +323,11 @@ pub fn play(
         return Err("omniscient search is not supported in legatum-sim scenario".into());
     }
     let mut start = file.prepare()?;
+    if opts.rival_search.is_some() && !has_hard_rival_seat(&start, file) {
+        return Err(
+            "--rival-search requires at least one eligible Hard rival seat in this scenario".into(),
+        );
+    }
     let end_turn = validate_objective_window(&start, file.seat, &file.objective)?;
     start.setup.seed = run_seed(start.setup.seed, run);
     start.setup.players[file.seat.0 as usize].difficulty = difficulty;
@@ -346,15 +364,21 @@ pub fn play(
     if session.brain_kind(seat) == Some(BrainKind::Scripted) {
         let faction = session.state.player(seat).faction;
         let seed = legatum_wasm::session::brain_seed(session.state.setup.seed, seat);
-        let mut inner = match opts.params {
-            Some(params) => {
-                legatum_ai::ScriptedBrain::with_params(faction, seed, seat, difficulty, params)
+        let build_inner = || {
+            let mut b = match opts.params {
+                Some(params) => {
+                    legatum_ai::ScriptedBrain::with_params(faction, seed, seat, difficulty, params)
+                }
+                None => legatum_ai::ScriptedBrain::with_difficulty(faction, seed, seat, difficulty),
+            };
+            if let Some(cfg) = opts.seat_search {
+                b = b.with_search(cfg);
             }
-            None => legatum_ai::ScriptedBrain::with_difficulty(faction, seed, seat, difficulty),
+            b
         };
-        if let Some(cfg) = opts.seat_search {
-            inner = inner.with_search(cfg);
-        }
+        let inner = build_inner();
+        let search_parity = opts.seat_search.is_some();
+        let trace_shadow = (search_parity && trace_slot.is_some()).then(|| Box::new(build_inner()));
         let told = opts.tell_objective.then(|| {
             crate::scenario_told::Told::from_card(
                 &file.objective.win,
@@ -371,6 +395,8 @@ pub fn play(
                 log: told_log.clone(),
                 seen: 0,
                 trace: trace_slot.clone(),
+                search_parity,
+                trace_shadow,
             }),
         );
     }
@@ -831,6 +857,11 @@ pub fn run(cli: &Cli) -> Result<(), String> {
     }
     if cli.search.is_some_and(|c| c.omniscient) || cli.rival_search.is_some_and(|c| c.omniscient) {
         return Err("omniscient search is not supported in legatum-sim scenario".into());
+    }
+    if cli.rival_search.is_some() && !has_hard_rival_seat(&start, &file) {
+        return Err(
+            "--rival-search requires at least one eligible Hard rival seat in this scenario".into(),
+        );
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(cli.threads.max(1))
@@ -1451,6 +1482,22 @@ mod tests {
             let err = play(&file, AiDifficulty::Hard, 0, 5, opts).unwrap_err();
             assert!(err.contains("omniscient"), "{err}");
         }
+
+        // Silent no-op --rival-search on a scenario with zero Hard rival seats is rejected.
+        let mut normal_rivals = file.clone();
+        normal_rivals.difficulty = AiDifficulty::Normal;
+        let err = play(
+            &normal_rivals,
+            AiDifficulty::Hard,
+            0,
+            5,
+            SeatOptions {
+                rival_search: Some(legatum_ai::search::SearchConfig::live_hard()),
+                ..SeatOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Hard rival seat"), "{err}");
     }
 
     #[test]
@@ -1461,6 +1508,7 @@ mod tests {
         ))
         .unwrap();
         let live = legatum_ai::search::SearchConfig::live_hard();
+        let jtd3_no_air = legatum_ai::search::SearchConfig::parse("k=0,jt,jtd=3,vf,wp").unwrap();
         let fast = legatum_ai::search::SearchConfig::fast_hard();
 
         // Default (seat_search: None, rival_search: None): file.seat runs plain ScriptedBrain
@@ -1489,18 +1537,39 @@ mod tests {
         assert!(base_json.get("search_events").is_none());
 
         // seat_search: Some(live_hard()): file.seat actually runs joint_tactics depth=3
-        // (horizon=4, air=true) and is bit-identical across repeated runs.
+        // (horizon=4, air=true) and is bit-identical across repeated runs AND traced runs.
         let live_opts = SeatOptions {
             seat_search: Some(live),
             ..SeatOptions::default()
         };
-        let live_a = play(&file, AiDifficulty::Hard, 0, 5, live_opts).unwrap();
-        let live_b = play(&file, AiDifficulty::Hard, 0, 5, live_opts).unwrap();
+        let live_a = play(&file, AiDifficulty::Hard, 0, 12, live_opts).unwrap();
+        let live_b = play(&file, AiDifficulty::Hard, 0, 12, live_opts).unwrap();
         assert_eq!(
             serde_json::to_string(&live_a).unwrap(),
             serde_json::to_string(&live_b).unwrap(),
             "scenario play with seat_search: live_hard() must be deterministic"
         );
+        let live_traced = play(
+            &file,
+            AiDifficulty::Hard,
+            0,
+            12,
+            SeatOptions {
+                trace: true,
+                ..live_opts
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&live_a).unwrap(),
+            serde_json::to_string(&live_traced).unwrap(),
+            "traced and untraced --search live scenario runs must produce identical results/orders"
+        );
+        assert!(
+            !live_traced.trace.is_empty() && live_traced.trace.iter().any(|t| !t.orders.is_empty()),
+            "traced --search live run must populate per-turn trace entries"
+        );
+
         assert_eq!(
             live_a.seat_search_profiles.get(&file.seat.0),
             Some(&Some(live))
@@ -1522,6 +1591,97 @@ mod tests {
             "live_hard() joint_tactics (jtd=3) must run at horizon=4: {:?}",
             jt_events.iter().map(|e| e.horizon).collect::<Vec<_>>()
         );
+
+        // Non-vacuous proof that `jta` (`air=true`) actually executed under `live_hard()`:
+        // run `live` (`jtd=3,jta`) vs `k=0,jt,jtd=3,vf,wp` (`jta=false`) on the aircraft-owning
+        // seat in `war-german-air-early.json` (which has 4 active Bombers on turn 210) and
+        // verify `jta` changes the seat's search events or orders.
+        let mut air_file = file.clone();
+        let air_start = air_file.stored_state().unwrap();
+        let air_city = air_start
+            .aircraft
+            .first()
+            .expect("war-german-air-early must have active aircraft")
+            .city;
+        let air_owner = air_start.cities[&air_city].owner;
+        air_file.seat = air_owner;
+        air_file.faction = air_start.player(air_owner).faction;
+        air_file.objective.turns = 4;
+        let air_live = play(
+            &air_file,
+            AiDifficulty::Hard,
+            0,
+            4,
+            SeatOptions {
+                seat_search: Some(live),
+                ..SeatOptions::default()
+            },
+        )
+        .unwrap();
+        let air_no_jta = play(
+            &air_file,
+            AiDifficulty::Hard,
+            0,
+            4,
+            SeatOptions {
+                seat_search: Some(jtd3_no_air),
+                ..SeatOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            air_live
+                .search_events
+                .iter()
+                .any(|e| e.trigger == "joint_tactics" && e.horizon == 4),
+            "air seat must run joint_tactics at horizon=4"
+        );
+        assert_ne!(
+            serde_json::to_string(&air_live).unwrap(),
+            serde_json::to_string(&air_no_jta).unwrap(),
+            "live_hard() (jtd=3,jta) must diverge from jtd=3 without jta on the aircraft-owning seat"
+        );
+
+        // S1 parity check: `SeatBrain` with `seat_search: Some(live)` matches shipped `Session`
+        // `SearchBrain` bit-for-bit on every turn of a non-Aztec/Celt scenario (Germany seat 2).
+        {
+            let mut start = file.prepare().unwrap();
+            start.setup.seed = super::run_seed(start.setup.seed, 0);
+            start.setup.players[file.seat.0 as usize].difficulty = AiDifficulty::Hard;
+            let mut raw_session = super::Session::from_state_with_hard_search(
+                start,
+                |_| super::BrainKind::Scripted,
+                fast,
+            );
+            raw_session.history = None;
+            let seat = file.seat;
+            let raw_seat_brain = legatum_wasm::session::make_brain_with_hard_search(
+                super::BrainKind::Scripted,
+                &raw_session.state,
+                seat,
+                live,
+            );
+            raw_session.replace_brain(seat, raw_seat_brain);
+            let mut raw_decisions = Vec::new();
+            for _ in 0..live_a.decisions.len() {
+                let turn = raw_session.state.turn;
+                let mut orders = raw_session.ai_orders();
+                if let Some(r) = &file.rusher {
+                    legatum_wasm::rusher::apply(&mut orders, &raw_session.state, r);
+                }
+                raw_decisions.push((turn, orders.get(&seat).cloned().unwrap_or_default()));
+                raw_session.step(&orders);
+            }
+            let seat_decisions: Vec<_> = live_a
+                .decisions
+                .iter()
+                .map(|d| (d.turn, d.orders.clone()))
+                .collect();
+            assert_eq!(
+                seat_decisions, raw_decisions,
+                "scenario SeatBrain --search live must match shipped Session SearchBrain bit-for-bit"
+            );
+        }
 
         // rival_search: Some(live_hard()) configures non-seat Hard rivals to live_hard().
         let rival_live = play(

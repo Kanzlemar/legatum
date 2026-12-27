@@ -285,18 +285,44 @@ fn resolve_game_plan(index: usize, first_seed: u64, opts: &RunOpts) -> GamePlan 
     }
 }
 
+/// Whether `plan` assigns `--rival-search` to `seat` (an eligible scripted Hard seat that is
+/// neither the rotated focal `--search` seat nor opted out via `--legacy-hard`).
+fn seat_uses_rival_search(plan: &GamePlan, seat: usize) -> bool {
+    let proxy_seat = plan.proxy.map(|(s, _)| s);
+    seat_is_search_eligible(
+        &plan.setup,
+        plan.opts.brain,
+        &plan.opts.strategies,
+        proxy_seat,
+        seat,
+    ) && !plan.policies.legacy_hard[seat]
+        && plan.policies.search[seat].is_none()
+        && plan.setup.players.get(seat).is_some_and(|p| !p.search)
+}
+
 /// Reject `--search-rotation` schedules that lack an eligible scripted Hard search seat in any
-/// scheduled orientation (or where `--duel-matrix` side A is not an eligible scripted Hard seat)
-/// rather than silently dropping search or assigning it to the opponent.
+/// scheduled orientation (or where `--duel-matrix` side A is not an eligible scripted Hard seat),
+/// and reject `--rival-search` schedules that would never apply to any eligible non-focal,
+/// non-legacy scripted Hard seat, rather than silently dropping search or printing a misleading
+/// rival profile header.
 pub fn validate_search_schedule(opts: &RunOpts) -> Result<(), String> {
-    if opts.tuning.search.is_some()
-        && opts.tuning.rival_search.is_some()
-        && !opts.tuning.search_rotation
-    {
-        return Err(
-            "--rival-search with --search requires --search-rotation (otherwise --search applies to every Hard seat)"
-                .into(),
-        );
+    if opts.tuning.rival_search.is_some() {
+        if opts.tuning.search.is_some() && !opts.tuning.search_rotation {
+            return Err(
+                "--rival-search with --search requires --search-rotation (otherwise --search applies to every Hard seat)"
+                    .into(),
+            );
+        }
+        let has_rival_seat = (0..search_schedule_orientations(opts)).any(|index| {
+            let plan = resolve_game_plan(index, 0, opts);
+            (0..plan.setup.players.len()).any(|seat| seat_uses_rival_search(&plan, seat))
+        });
+        if !has_rival_seat {
+            return Err(
+                "--rival-search requires at least one eligible non-focal, non-legacy scripted Hard seat (check --difficulty, --difficulty-rotation, --brain, --legacy-hard, --strategies, and --proxy)"
+                    .into(),
+            );
+        }
     }
     if !opts.tuning.search_rotation {
         return Ok(());
@@ -2759,6 +2785,120 @@ mod tests {
             super::validate_search_schedule(&bad)
                 .unwrap_err()
                 .contains("--search-rotation")
+        );
+
+        // Guardrails: reject silent no-op --rival-search schedules (no eligible non-focal,
+        // non-legacy scripted Hard seat).
+        let mut normal_rival = standard_opts();
+        normal_rival.tuning.rival_search = Some(rival_cfg);
+        assert!(super::validate_search_schedule(&normal_rival).is_err());
+
+        let mut random_rival = standard_opts();
+        random_rival.brain = super::BrainMode::Random;
+        random_rival.tuning.difficulty = Some(AiDifficulty::Hard);
+        random_rival.tuning.rival_search = Some(rival_cfg);
+        assert!(super::validate_search_schedule(&random_rival).is_err());
+
+        let mut legacy_all_rival = standard_opts();
+        legacy_all_rival.tuning.difficulty = Some(AiDifficulty::Hard);
+        legacy_all_rival.tuning.legacy_hard = [true; 8];
+        legacy_all_rival.tuning.rival_search = Some(rival_cfg);
+        assert!(super::validate_search_schedule(&legacy_all_rival).is_err());
+
+        let mut biased_all_rival = standard_opts();
+        biased_all_rival.strategies = [Some(legatum_ai::Strategy::Rush); 8];
+        biased_all_rival.tuning.difficulty = Some(AiDifficulty::Hard);
+        biased_all_rival.tuning.rival_search = Some(rival_cfg);
+        assert!(super::validate_search_schedule(&biased_all_rival).is_err());
+
+        // 2p proxy + --search-rotation leaves zero non-focal Hard rival seats -> rejected.
+        let mut proxy_2p = standard_opts();
+        proxy_2p.lobby.players = 2;
+        proxy_2p.proxy = Some(crate::proxy_benchmark::Config {
+            seat: 0,
+            rotate: false,
+            difficulty: AiDifficulty::Hard,
+            start: crate::proxy_benchmark::ProxyStart::Peace,
+            version: 7,
+        });
+        proxy_2p.tuning = super::Tuning {
+            search: Some(focal_cfg),
+            rival_search: Some(rival_cfg),
+            search_rotation: true,
+            ..Default::default()
+        };
+        assert!(super::validate_search_schedule(&proxy_2p).is_err());
+
+        // 2p duel-matrix + proxy opponent + --search-rotation also leaves zero rival Hard seats.
+        let mut duel_proxy_2p = standard_opts();
+        duel_proxy_2p.lobby.players = 2;
+        duel_proxy_2p.tuning = super::Tuning {
+            difficulty: Some(AiDifficulty::Hard),
+            search: Some(focal_cfg),
+            rival_search: Some(rival_cfg),
+            search_rotation: true,
+            duel_matrix: true,
+            duel_opponent: Some(super::DuelOpponent::Proxy(7)),
+            ..Default::default()
+        };
+        assert!(super::validate_search_schedule(&duel_proxy_2p).is_err());
+
+        // 4p proxy + --search-rotation + --rival-search leaves 2 rival Hard seats -> accepted,
+        // and verifies proxy=None, focal=Some(focal_cfg), rival seats=Some(rival_cfg).
+        let mut proxy_4p = proxy_2p;
+        proxy_4p.lobby.players = 4;
+        proxy_4p.lobby.map_size = crate::lobby::MapSize::Small;
+        proxy_4p.safety_cap = Some(2);
+        assert!(super::validate_search_schedule(&proxy_4p).is_ok());
+        let proxy_4p_plan = super::resolve_game_plan(0, 91233, &proxy_4p);
+        let proxy_4p_played = super::play_with_brains(
+            &proxy_4p_plan.setup,
+            proxy_4p_plan.opts.brain,
+            proxy_4p_plan.proxy,
+            false,
+            proxy_4p_plan.opts.safety_cap(),
+            proxy_4p_plan.opts.strategies,
+            proxy_4p_plan.policies,
+            None,
+        );
+        assert_eq!(proxy_4p_played.panic, None);
+        assert_eq!(proxy_4p_played.brains[0], "proxy");
+        assert_eq!(
+            proxy_4p_played.seat_search_configs,
+            vec![None, Some(focal_cfg), Some(rival_cfg), Some(rival_cfg)]
+        );
+
+        // 8p proxy without --search + --rival-search live upgrades all 7 Hard opponents.
+        let mut proxy_8p = standard_opts();
+        proxy_8p.lobby.map_size = crate::lobby::MapSize::Small;
+        proxy_8p.safety_cap = Some(2);
+        proxy_8p.proxy = Some(crate::proxy_benchmark::Config {
+            seat: 0,
+            rotate: false,
+            difficulty: AiDifficulty::Hard,
+            start: crate::proxy_benchmark::ProxyStart::Peace,
+            version: 7,
+        });
+        proxy_8p.tuning.rival_search = Some(rival_cfg);
+        assert!(super::validate_search_schedule(&proxy_8p).is_ok());
+        let proxy_8p_plan = super::resolve_game_plan(0, 91233, &proxy_8p);
+        let proxy_8p_played = super::play_with_brains(
+            &proxy_8p_plan.setup,
+            proxy_8p_plan.opts.brain,
+            proxy_8p_plan.proxy,
+            false,
+            proxy_8p_plan.opts.safety_cap(),
+            proxy_8p_plan.opts.strategies,
+            proxy_8p_plan.policies,
+            None,
+        );
+        assert_eq!(proxy_8p_played.panic, None);
+        assert_eq!(proxy_8p_played.brains[0], "proxy");
+        assert_eq!(proxy_8p_played.seat_search_configs[0], None);
+        assert!(
+            proxy_8p_played.seat_search_configs[1..]
+                .iter()
+                .all(|cfg| *cfg == Some(rival_cfg))
         );
 
         // 1. Paired --search-rotation + --rival-search live across rotation and mirroring.
