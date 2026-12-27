@@ -126,11 +126,22 @@ fn verify_settler_raid(closed: bool) {
     }
     let settler = spawn_unit(&mut state, RIVAL, UnitKind::Settler, site);
     let spearman = spawn_unit(&mut state, ME, UnitKind::Spearman, beside);
+    if closed {
+        // The previous turn used all movement. Core refreshes it before contact.
+        state.units.get_mut(&spearman).unwrap().moves_left = 0;
+    }
     let rival = state.player(RIVAL).team;
     let view = player_view(&state, ME);
     assert!(!view.at_war(ME, RIVAL));
     let mut brain = hard(&state, ME);
     let orders = brain.orders(&view);
+    if closed {
+        let (traced, trace) = hard(&state, ME).orders_with_decision_trace(&view);
+        assert_eq!(traced, orders);
+        assert!(trace.unwrap().decisions.iter().any(|row| {
+            row.domain == "plan" && row.option.starts_with("Snipe") && row.gate.is_none()
+        }));
+    }
     assert!(
         orders.contains(&Order::DeclareWar {
             against: rival,
@@ -1026,6 +1037,12 @@ fn closed_border_raid_requires_a_free_adjacent_unit_and_an_immediate_single_war(
         })
         .unwrap();
     for case in [
+        "reinforcement",
+        "other war",
+        "coast",
+        "mountains",
+        "third party guard",
+        "threatened garrison",
         "hidden",
         "ocean",
         "third party",
@@ -1040,6 +1057,44 @@ fn closed_border_raid_requires_a_free_adjacent_unit_and_an_immediate_single_war(
         let mut x = v.clone();
         let action = &mut x.diplomacy.actions[declaration];
         match case {
+            "reinforcement" => {
+                let mut city = v.cities[0].clone();
+                city.id = CityId(999);
+                city.owner = RIVAL;
+                city.pos = site
+                    .neighbors()
+                    .into_iter()
+                    .find(|h| *h != beside && v.index(*h).is_some())
+                    .unwrap();
+                x.cities.push(city);
+            }
+            "other war" => {
+                let enemy = v.team_of(PlayerId(2));
+                x.diplomacy
+                    .relations
+                    .iter_mut()
+                    .find(|r| r.between(v.team, enemy))
+                    .unwrap()
+                    .state = legatum_core::diplomacy::RelationState::War;
+            }
+            "coast" => x.tiles[dest].terrain = Some(Terrain::Coast),
+            "mountains" => x.tiles[dest].terrain = Some(Terrain::Mountains),
+            "third party guard" | "threatened garrison" => {
+                let mut guard = v.units[unit].clone();
+                guard.id = legatum_core::UnitId(999);
+                guard.owner = PlayerId(2);
+                guard.pos = site;
+                if case == "threatened garrison" {
+                    x.cities.iter_mut().find(|c| c.owner == ME).unwrap().pos = beside;
+                    guard.owner = PlayerId::BARBARIAN;
+                    guard.pos = site
+                        .neighbors()
+                        .into_iter()
+                        .find(|h| h.distance(beside) == 2 && v.index(*h).is_some())
+                        .unwrap();
+                }
+                x.units.push(guard);
+            }
             "hidden" => x.tiles[dest].visible = false,
             "ocean" => x.tiles[dest].terrain = Some(Terrain::Ocean),
             "third party" => x.tiles[dest].owner = Some(PlayerId(2)),
@@ -1065,4 +1120,30 @@ fn closed_border_raid_requires_a_free_adjacent_unit_and_an_immediate_single_war(
     }
     spawn_unit(&mut state, RIVAL, UnitKind::Spearman, site);
     assert!(!eligible(&player_view(&state, ME), false));
+}
+
+#[test]
+fn rome_border_raid_issues_only_one_declaration_in_both_campaign_windows() {
+    let mut state = early_game(711);
+    state.player_mut(ME).faction = legatum_core::Faction::Rome;
+    let (site, beside) = open_ground(&state);
+    state.map.get_mut(site).unwrap().owner = Some(RIVAL);
+    let target = spawn_unit(&mut state, RIVAL, UnitKind::Settler, site);
+    let soldier = spawn_unit(&mut state, ME, UnitKind::Spearman, beside);
+    state.units.get_mut(&soldier).unwrap().moves_left = 0;
+    for turn in [30, 60] {
+        state.turn = turn;
+        let view = player_view(&state, ME);
+        let orders = hard(&state, ME).orders(&view);
+        assert_eq!(
+            orders
+                .iter()
+                .filter(|o| matches!(o, Order::DeclareWar { .. }))
+                .count(),
+            1,
+            "T{turn} {orders:?}"
+        );
+        let (next, _) = resolve_turn(&state, &BTreeMap::from([(ME, orders)]));
+        assert_eq!(next.units[&target].owner, ME, "T{turn}");
+    }
 }

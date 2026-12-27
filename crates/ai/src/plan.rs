@@ -2833,6 +2833,14 @@ impl Planner<'_> {
         (removed * future_share * contribution as i64 / 1_000_000) as i32
     }
 
+    fn can_leave_garrison_for_settler(&self, u: &UnitView) -> bool {
+        self.ctx
+            .own_cities
+            .iter()
+            .position(|c| c.pos == u.pos)
+            .is_none_or(|i| self.quiet_city(i))
+    }
+
     /// A declaration opens the target's border before movement. Only consider
     /// adjacent captures here: longer paths still use the peace-time map.
     fn snipe_border_view(&self, s: &UnitView) -> Option<PlayerView> {
@@ -2842,6 +2850,10 @@ impl Planner<'_> {
         if !self.hard_defense()
             || !tile.visible
             || tile.owner != Some(s.owner)
+            // A captured Settler must get back out. Avoid a second front or
+            // a tile where the victim can immediately reinforce from a city.
+            || v.players.iter().any(|p| p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id))
+            || v.cities.iter().any(|c| v.same_team(c.owner, s.owner) && c.pos.distance(s.pos) <= 1)
             || v.tile_move_cost_for(v.me, s.pos).is_none()
             || v.units.iter().any(|u| u.pos == s.pos && u.military)
             || !self
@@ -2903,10 +2915,9 @@ impl Planner<'_> {
                 let adjacent = u.pos.distance(s.pos) == 1;
                 let contact = if let Some(war) = &border {
                     if !adjacent
-                        || u.moves_left <= 0
                         || u.occupation_lock.is_some()
                         || self.unit_protected_by_allocation(u.id)
-                        || self.last_garrison_under_attack(u)
+                        || !self.can_leave_garrison_for_settler(u)
                         || !war.passage_allowed(v.me, u.kind, war.tile(u.pos).and_then(|t| t.owner))
                         || !war.passage_allowed(v.me, u.kind, Some(s.owner))
                     {
@@ -2930,9 +2941,9 @@ impl Planner<'_> {
                     u.max_moves
                         .saturating_mul(self.decisions.settler_raid_range)
                 };
-                let path_cost = self
-                    .view()
+                let path_cost = v
                     .index(s.pos)
+                    .filter(|_| border.is_none())
                     .map(|target| self.ctx.distance_field(u.pos, false)[target])
                     .unwrap_or(crate::analysis::UNREACHABLE);
                 // Gene `settler_stalk`: a declaration lands only on contact. A unit that
@@ -2994,13 +3005,6 @@ impl Planner<'_> {
         let mut stalked: Vec<legatum_core::UnitId> = Vec::new();
         let mut orders = Vec::new();
         let contact = self.stalk_contact();
-        let quiet_garrison = |u: &UnitView| {
-            self.ctx
-                .own_cities
-                .iter()
-                .position(|c| c.pos == u.pos)
-                .is_none_or(|i| self.quiet_city(i))
-        };
         for s in v.units.iter().filter(|s| {
             s.kind == UnitKind::Settler
                 && !s.owner.is_barbarian()
@@ -3051,7 +3055,7 @@ impl Planner<'_> {
                         && !self.unit_protected_by_allocation(u.id)
                         && !stalked.contains(&u.id)
                         && if contact {
-                            u.pos.distance(s.pos) > 1 && quiet_garrison(u)
+                            u.pos.distance(s.pos) > 1 && self.can_leave_garrison_for_settler(u)
                         } else {
                             !self.ctx.own_cities.iter().any(|c| c.pos == u.pos)
                         }
