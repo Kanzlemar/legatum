@@ -1,0 +1,28 @@
+{
+  "reference": "app/src/assets/construction/building-{grandcanal,suezcanal,maribdam}-stage{1,2,3}-256.png",
+  "measured": "By eye on the nine 256 px paintings, as shares of the painted piece: left, top, width, height.",
+  "painted_parts": {
+    "grandcanal": {
+      "1": {"open earth cut, upper left to lower right": [0.2, 0.12, 0.72, 0.8], "plank walks and shoring over the cut": [0.35, 0.28, 0.42, 0.38], "stone yards on both sides": 4},
+      "2": {"channel with stone sides": [0.2, 0.15, 0.75, 0.8], "timber frames": 4},
+      "3": {"stone-lined channel": [0.2, 0.15, 0.75, 0.8], "bridge and halls, left to the finished wonder": 5}
+    },
+    "suezcanal": {
+      "1": {"open earth cut with stepped sides": [0.18, 0.22, 0.72, 0.58], "spoil banks beside it": 2, "carts and plank runs": 3},
+      "2": {"cut with a stone near bank": [0.1, 0.3, 0.8, 0.5], "crane": 1},
+      "3": {"straight channel between finished banks": [0.15, 0.2, 0.75, 0.65], "cranes": 2}
+    },
+    "maribdam": {
+      "1": {"first courses across the back": [0.3, 0.3, 0.5, 0.3], "hoists": 2},
+      "2": {"tall buttressed wall across the back": [0.25, 0.25, 0.6, 0.35], "sloped buttresses": 3, "scaffold": 1},
+      "3": {"tall buttressed wall across the back": [0.2, 0.15, 0.7, 0.4], "sloped buttresses": 3, "crane": 1}
+    }
+  },
+  "shared_family": {
+    "1": {"high": 5, "parts": ["open earth cut 6.4 wide", "2 rough spoil banks", "6 stakes", "2 plank runs", "3 baskets", "1 cart", "3 heaps"]},
+    "2": {"high": 9, "parts": ["timber shoring along the back", "3 props across the cut", "first courses of stone on both sides", "1 haul ramp", "1 hoist with its block", "stacked stone"]},
+    "3": {"high": 14, "parts": ["tall back wall with 5 buttresses", "1 stepped gap in it", "lower finished front wall", "dry paved bed", "1 plug of earth and timber", "scaffold and crane at the gap"]}
+  },
+  "departures": "The third paintings show water. The models stay dry until the wonder is finished, so that a site is never taken for one. No locks, bridge, pagoda, columns or falling water, which belong to one wonder or to the other sites.",
+  "limits": {"triangles": [1300, 550], "clear_of_a_unit": 13.8, "flat_round_a_unit": 8, "bytes_added": 600000}
+}

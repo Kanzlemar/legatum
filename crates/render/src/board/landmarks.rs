@@ -1,5 +1,5 @@
 //! The wonders empires build, and the Yam Relay Station. Each is one solid model about the middle of its hex, in a pack of its
-//! own, so only those somebody has built are loaded. One that is being built stands as one of two building sites. The hex
+//! own, so only those somebody has built are loaded. One that is being built stands as one of three building sites. The hex
 //! lies level under it, and a road goes round it by the back.
 //!
 //! Everyone is told where a finished one stands, also on land he has not explored. There it stands on a plain plot of its
@@ -9,12 +9,19 @@ use legatum_core::landmarks::is_landmark;
 use legatum_core::types::{BuildingKind, PlayerId};
 use serde::Deserialize;
 
-/// Those whose building site is one of steel and concrete. The others share an older one.
+/// Those whose building site is one of steel and concrete. Those that are neither these nor waterworks share an older one.
 const MODERN: [BuildingKind; 4] = [
     BuildingKind::HighlandParkFordPlant,
     BuildingKind::BletchleyPark,
     BuildingKind::KennedySpaceCenter,
     BuildingKind::Fab18,
+];
+
+/// Those that are dug and walled before they hold water. Their site is a dry channel between banks.
+const WATERWORKS: [BuildingKind; 3] = [
+    BuildingKind::GrandCanal,
+    BuildingKind::SuezCanal,
+    BuildingKind::MaribDam,
 ];
 
 /// Its place among the natural wonders in the ground's list of hexes: `BUILT` in ground.wgsl.
@@ -37,11 +44,13 @@ impl Landmark {
     /// Its model there: on land the seat knows, or on a plain plot.
     pub fn model(&self, known: bool) -> String {
         let on = if known { "land" } else { "plot" };
-        match (self.2, MODERN.contains(&self.1)) {
-            (0, _) => on.into(),
-            (stage, true) => format!("modern-{stage}-{on}"),
-            (stage, false) => format!("early-{stage}-{on}"),
-        }
+        let site = match self.2 {
+            0 => return on.into(),
+            _ if MODERN.contains(&self.1) => "modern",
+            _ if WATERWORKS.contains(&self.1) => "waterworks",
+            _ => "early",
+        };
+        format!("{site}-{}-{on}", self.2)
     }
 }
 
@@ -91,7 +100,37 @@ mod tests {
         assert_eq!(two[0].model(false), "plot");
         let begun = read(r#"[1,[[0,"MaribDam",1],[1,"Fab18",3]]]"#).unwrap();
         assert_eq!(begun[1].pack(), "landmark-site");
-        assert_eq!(begun[0].model(true), "early-1-land");
+        assert_eq!(begun[0].model(true), "waterworks-1-land");
         assert_eq!(begun[1].model(false), "modern-3-plot");
+    }
+
+    /// Every stage of every wonder, on known land and on a plain plot, has a model that ships.
+    #[test]
+    fn each_building_site_is_of_its_wonders_kind() {
+        use BuildingKind::*;
+        let manifest = include_str!("../../../../assets/tabletop/landmark-site/manifest.json");
+        let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        let sites = [
+            ("waterworks", &[GrandCanal, SuezCanal, MaribDam][..]),
+            ("early", &[GreatLibrary, VenetianArsenal, YamRelayStation]),
+            (
+                "modern",
+                &[
+                    HighlandParkFordPlant,
+                    BletchleyPark,
+                    KennedySpaceCenter,
+                    Fab18,
+                ],
+            ),
+        ];
+        for (site, kinds) in sites {
+            for (&kind, stage) in kinds.iter().flat_map(|k| [1, 2, 3].map(|s| (k, s))) {
+                for (known, on) in [(true, "land"), (false, "plot")] {
+                    let model = Landmark(0, kind, stage).model(known);
+                    assert_eq!(model, format!("{site}-{stage}-{on}"), "{kind:?}");
+                    assert!(manifest["models"][&model].is_object(), "{model}");
+                }
+            }
+        }
     }
 }
