@@ -799,59 +799,78 @@ impl Planner<'_> {
             && (f.win_chance >= 60 || f.expected_damage_to_defender > f.expected_damage_to_attacker)
     }
 
-    /// The ordinary staging search excludes the entire ring around a guard.
-    /// Advance one tile at a time, accepting only the camp guard's own reach.
-    fn rome_guard_step(&self, u: &UnitView, guard: &UnitView) -> Option<Hex> {
+    /// The guard covers the entire inner ring. Check a route all the way to
+    /// combat before exposing a recruit, then submit only this turn's prefix.
+    fn rome_guard_route(&self, u: &UnitView, guard: &UnitView) -> Option<Vec<Hex>> {
         let v = self.view();
-        let distance = u.pos.distance(guard.pos);
-        if !guard.owner.is_barbarian()
-            || u.occupation_lock.is_some()
-            || self
-                .orders
-                .iter()
-                .any(|o| matches!(o, Order::DeclareWar { .. }))
-            || !self.ctx.threat_units.iter().any(|e| e.id == guard.id)
-        {
-            return None;
-        }
-        // A stationary guard holds its camp. Do not march into a fight the
-        // attack pass would decline, even if the guard cannot hurt us en route.
-        let forecast = self.melee_forecast(u, guard.pos)?;
-        if !Self::rome_guard_trade(u, &forecast) {
+        let pos = guard.pos;
+        let distance = u.pos.distance(pos);
+        if !guard.owner.is_barbarian() || u.occupation_lock.is_some() {
             return None;
         }
         let outer = guard.max_moves.max(guard.range) + 1;
-        if distance > outer {
-            return self.campaign_staging_spot(u, guard.pos, outer);
+        if distance > outer.max(u.max_moves) {
+            return None;
         }
         let power = threat_power(v, guard);
-        u.pos
-            .ring(1)
-            .into_iter()
-            .filter(|&h| {
-                let d = h.distance(guard.pos);
-                d > 0
-                    && d < distance
-                    && self.free_tile_for(u, h)
-                    && self.reaches_this_turn(u, h)
-                    && self.outside_remembered_reach(h)
-                    && (self.exposure_at(h) == 0
-                        || (d <= guard.max_moves
-                            && self.ctx.reachable(guard.pos, h)
-                            && self.exposure_at(h) == power))
-                    && (!v.has_river_between(h, guard.pos) || {
-                        let mut projected = v.clone_for_combat_sim();
-                        let Some(arriving) = projected.units.iter_mut().find(|a| a.id == u.id)
-                        else {
-                            return false;
-                        };
-                        arriving.pos = h;
-                        arriving.fortify = 0;
-                        forecast_attack_mode_quiet(&projected, u.id, guard.pos, AttackMode::Melee)
-                            .is_some_and(|f| Self::rome_guard_trade(u, &f))
-                    })
-            })
-            .min_by_key(|&h| (self.exposure_at(h), h))
+        let map = self.movement_map();
+        let path = legatum_core::path::find_path_by_index(map, u.pos, pos, |a, b| {
+            let from = map.hex_at(a);
+            let h = map.hex_at(b);
+            let d = h.distance(pos);
+            if d >= from.distance(pos) || !v.can_step_borders(u.owner, u.kind, from, h) {
+                return None;
+            }
+            if h != pos {
+                let exposure = self.exposure_at(h);
+                if !self.free_tile_for(u, h)
+                    || !self.outside_remembered_reach(h)
+                    || (exposure > 0
+                        && !(d <= guard.max_moves
+                            && guard.ranged == 0
+                            && self.ctx.reachable(pos, h)
+                            && self.ctx.threat_units.iter().any(|e| e.id == guard.id)
+                            && exposure == power))
+                {
+                    return None;
+                }
+            }
+            v.unit_step_cost_from(u, from, h)
+        })?;
+        let mut moves = u.max_moves;
+        let mut from = u.pos;
+        let mut count = 0;
+        for &next in &path {
+            let cost = v.unit_step_cost_from(u, from, next)?;
+            if !legatum_core::rules::movement::can_step(moves, u.max_moves, cost) {
+                break;
+            }
+            moves -= cost;
+            count += 1;
+            from = next;
+        }
+        if count == 0
+            || (count < path.len()
+                && self
+                    .orders
+                    .iter()
+                    .any(|o| matches!(o, Order::DeclareWar { .. })))
+        {
+            return None;
+        }
+        let attack_from = path.iter().rev().nth(1).copied().unwrap_or(u.pos);
+        let forecast = if attack_from != u.pos && v.has_river_between(attack_from, pos) {
+            let mut projected = v.clone_for_combat_sim();
+            let arriving = projected.units.iter_mut().find(|a| a.id == u.id)?;
+            arriving.pos = attack_from;
+            arriving.fortify = 0;
+            forecast_attack_mode_quiet(&projected, u.id, pos, AttackMode::Melee)?
+        } else if count == path.len() {
+            self.melee_forecast(u, pos)?
+        } else {
+            forecast_attack_mode_quiet(v, u.id, pos, AttackMode::Melee)?
+        };
+        Self::rome_guard_trade(u, &forecast).then(|| path[..count].to_vec())
     }
 
     /// Hard Rome (+50% combat strength vs. Barbarians, Rules 117): let healthy level-0 melee
@@ -970,31 +989,41 @@ impl Planner<'_> {
                             }
                             continue;
                         }
-                        if u.pos.distance(pos) <= u.max_moves.max(1)
-                            && self.reaches_this_turn(u, pos)
-                        {
-                            if let Some(f) = self.melee_forecast(u, pos)
-                                && Self::rome_guard_trade(u, &f)
+                        let Some(g) = guard else { continue };
+                        let outer = g.max_moves.max(g.range) + 1;
+                        if u.pos.distance(pos) > outer.max(u.max_moves) {
+                            if g.owner.is_barbarian()
+                                && u.occupation_lock.is_none()
+                                && !self
+                                    .orders
+                                    .iter()
+                                    .any(|o| matches!(o, Order::DeclareWar { .. }))
+                                && forecast_attack_mode_quiet(v, u.id, pos, AttackMode::Melee)
+                                    .is_some_and(|f| Self::rome_guard_trade(u, &f))
+                                && let Some(to) = self.campaign_staging_spot(u, pos, outer)
                             {
-                                self.unit_order(
-                                    u.id,
-                                    Order::MoveUnit {
-                                        unit: u.id,
-                                        to: pos,
-                                    },
-                                );
+                                self.go_to(u, to);
                                 sent += 1;
                             }
-                            continue;
-                        }
-                        if let Some(to) = guard.and_then(|g| self.rome_guard_step(u, g)) {
-                            self.go_to(u, to);
+                        } else if let Some(path) = self.rome_guard_route(u, g) {
+                            let to = *path.last().expect("nonempty guard route");
+                            if to != pos {
+                                self.mil_dest.insert(to);
+                            }
+                            self.unit_order(
+                                u.id,
+                                Order::MoveUnitPath {
+                                    unit: u.id,
+                                    to,
+                                    path,
+                                    stop_on_block: true,
+                                },
+                            );
                             sent += 1;
                         }
                     }
-                    if sent > 0 {
-                        taken.push(pos);
-                    }
+                    // The generic kill pass cannot re-evaluate the final river edge.
+                    taken.push(pos);
                 }
             }
         }
@@ -5337,13 +5366,11 @@ fn rome_advances_into_guard_reach_but_not_crossfire() {
         p.decisions.rome_camp_cities = 1;
         let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
         let guard = v.units.iter().find(|u| u.id.0 == 3).unwrap();
-        let step = Hex::new(14, 8);
         assert!(p.campaign_staging_spot(u, camp, 1).is_none());
-        assert_eq!(p.rome_guard_step(u, guard), (!crossfire).then_some(step));
-        if !crossfire {
-            p.rome_barbarian_xp_hunt(&[u]);
-            assert!(p.mil_dest.contains(&step), "{:?}", p.orders);
-        }
+        assert_eq!(p.rome_guard_route(u, guard).is_some(), !crossfire);
+        p.rome_barbarian_xp_hunt(&[u]);
+        p.avoid_free_damage(&[u]);
+        assert_eq!(p.orders.iter().any(|o| matches!(o, Order::MoveUnitPath {unit, path, ..} if *unit == u.id && path.first() == Some(&Hex::new(14, 8)))), !crossfire, "{:?}", p.orders);
     }
 }
 
@@ -5352,14 +5379,20 @@ fn rome_stages_only_for_a_favorable_guard_fight() {
     use crate::fixture::{ME, ViewBuilder, planner};
     use legatum_core::{AiDifficulty, PlayerId};
     let camp = Hex::new(18, 8);
-    for (distance, hp, hill, river, advance) in [
-        (6, 100, false, false, true),
-        (3, 95, false, false, true),
-        (3, 100, true, false, false),
-        (2, 100, false, true, false),
+    for (distance, hp, hill, river, blocked, war, advance) in [
+        (6, 100, false, false, false, false, true),
+        (6, 100, false, false, false, true, false),
+        (3, 95, false, false, false, false, true),
+        (3, 100, true, false, false, false, false),
+        (2, 100, false, true, false, false, false),
+        (3, 100, false, true, false, false, false),
+        (3, 100, false, false, true, false, false),
+        (2, 100, false, false, false, false, true),
     ] {
         let mut v = ViewBuilder::new(48, 24)
             .faction(Faction::Rome)
+            .city(1, ME, Hex::new(10, 8), 3)
+            .unit(2, ME, UnitKind::Spearman, Hex::new(10, 8))
             .terrain(
                 camp,
                 if hill {
@@ -5371,19 +5404,39 @@ fn rome_stages_only_for_a_favorable_guard_fight() {
             .unit_hp(1, ME, UnitKind::Spearman, Hex::new(18 - distance, 8), hp)
             .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
             .build();
+        // A rival war limits camp detours to five hexes; at peace the
+        // opening force can approach a natural camp six hexes away.
+        v.diplomacy.legacy = war;
+        assert_eq!(v.at_war(ME, crate::fixture::ENEMY), war);
         if river {
             let idx = v.index(camp).unwrap();
             v.tiles[idx].river = 63;
         }
+        if blocked {
+            let idx = v.index(Hex::new(17, 8)).unwrap();
+            v.tiles[idx].terrain = Some(Terrain::Mountains);
+        }
+        v.barbarian_camps
+            .push(legatum_core::view::BarbarianCampView {
+                pos: camp,
+                visible: true,
+            });
         v.units.iter_mut().find(|u| u.id.0 == 3).unwrap().fortify = 6;
         let mut p = planner(&v, 7);
         p.difficulty = AiDifficulty::Hard;
+        p.decisions.rome_camp_cities = 1;
         let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
-        let guard = v.units.iter().find(|u| u.id.0 == 3).unwrap();
+        p.rome_barbarian_xp_hunt(&[u]);
+        p.avoid_free_damage(&[u]);
+        let closer = p.orders.iter().any(|o| {
+            matches!(o,
+            Order::MoveUnit {unit, to} | Order::MoveUnitPath {unit, to, ..}
+            if *unit == u.id && to.distance(camp) < distance)
+        });
         assert_eq!(
-            p.rome_guard_step(u, guard).is_some(),
-            advance,
-            "{distance} {hp} {hill} {river}"
+            closer, advance,
+            "{distance} {hp} {hill} {river} {blocked} {:?}",
+            p.orders
         );
     }
 }
