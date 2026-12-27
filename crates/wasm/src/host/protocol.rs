@@ -176,6 +176,9 @@ pub struct Status {
     pub turn: u32,
     pub seats: Vec<SeatStatus>,
     pub is_local: bool,
+    /// The running game has Mission trees (`RuleExperiments::missions`), for the seat list. Omitted when off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missions: bool,
     pub staging: Option<StagingState>,
 }
 
@@ -267,7 +270,8 @@ pub(crate) enum ServerMessage {
     },
     RazeAircraft {
         req_id: Value,
-        lost: Vec<UnitId>,
+        /// `None` when a queued free-technology reveal makes the outcome uncertain under fog.
+        lost: Option<Vec<UnitId>>,
     },
     DealQuote {
         req_id: Value,

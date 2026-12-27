@@ -47,6 +47,8 @@ export interface ServerStatus {
   seats: SeatStatus[];
   /** The host's own connection (relayed guests always see false). */
   is_local: boolean;
+  /** The running game has Mission trees. Sent only when on. */
+  missions?: boolean;
   /** Staging room (plans/game-protocol.md); presence of the field advertises support. */
   staging?: StagingState | null;
 }
@@ -85,7 +87,7 @@ export type ServerMsg =
   | { type: 'forecast'; req_id: number; forecast: BattleForecast | null }
   | { type: 'assault'; req_id: number; assault: CityAssaultForecast | null }
   | { type: 'combined_forecast'; req_id: number; turn: number; queue_revision: number; forecast: CombinedUnitForecast | null }
-  | { type: 'raze_aircraft'; req_id: number; lost: number[] }
+  | { type: 'raze_aircraft'; req_id: number; lost: number[] | null }
   | { type: 'deal_quote'; req_id: number; quote: DealSuggestion }
   | { type: 'error'; code?: string; message: string }
   | { type: 'pong' }
@@ -404,7 +406,7 @@ export class RemoteClient implements GameClient {
   private combinedForecasts = new Map<string, CombinedUnitForecast | null>();
   private combinedReq = new Map<number, { key: string; turn: number; queue_revision: number }>();
   private combinedQueueRev = 0;
-  private razeLosses = new Map<string, number[]>();
+  private razeLosses = new Map<string, number[] | null>();
   private razeReq = new Map<number, string>();
   private nextReq = 1;
   /** Monotonic lifecycle generation to detect synchronous disconnect/restart inside callbacks. */
@@ -1061,8 +1063,7 @@ export class RemoteClient implements GameClient {
   razeLostAircraft(_player: number, city: number, orders: readonly Order[]): number[] | null {
     if (!this.hostRazeAircraft) return null;
     const key = `${city}:${JSON.stringify(orders)}`;
-    const known = this.razeLosses.get(key);
-    if (known) return known;
+    if (this.razeLosses.has(key)) return this.razeLosses.get(key) ?? null;
     if (![...this.razeReq.values()].includes(key)) {
       const req_id = this.nextReq++;
       if (this.send({ type: 'raze_aircraft', req_id, city, orders })) this.razeReq.set(req_id, key);

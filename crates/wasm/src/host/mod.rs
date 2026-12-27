@@ -763,6 +763,8 @@ impl Host {
             turn: self.game.as_ref().map_or(0, |g| g.session.state.turn),
             seats: self.game.as_ref().map_or_else(Vec::new, Game::seat_status),
             is_local,
+            missions: (self.game.as_ref())
+                .is_some_and(|g| legatum_core::missions::enabled(&g.session.state)),
             staging: self.room.as_ref().map(|room| room.state(false)),
         }
     }
@@ -1481,12 +1483,22 @@ impl Host {
                 if orders.len() > MAX_STAGED_ORDERS {
                     return Err(format!("Too many orders (at most {MAX_STAGED_ORDERS})"));
                 }
-                let lost = legatum_core::rules::cities::projected_raze_lost_aircraft(
-                    &game.session.state,
-                    game.seats[seat_index].player,
-                    city,
-                    &orders,
-                );
+                let player = game.seats[seat_index].player;
+                let lost = if legatum_client::plan::orders_may_make_raze_uncertain(&orders)
+                    && legatum_client::plan::prospective_raze_is_uncertain(
+                        &game.view(player),
+                        &orders,
+                        city,
+                    ) {
+                    None
+                } else {
+                    Some(legatum_core::rules::cities::projected_raze_lost_aircraft(
+                        &game.session.state,
+                        player,
+                        city,
+                        &orders,
+                    ))
+                };
                 self.send(connection, &ServerMessage::RazeAircraft { req_id, lost });
             }
             ClientMessage::DealQuote {
@@ -2144,24 +2156,29 @@ mod tests {
         assert!(!legacy.industry);
         assert!(!legacy.provinces);
         assert!(!legacy.mobilization);
+        assert!(!legacy.missions);
         assert!(!Room::new("ind-off".into(), legacy.clone()).setup().industry);
         let serialized = serde_json::to_value(&legacy).unwrap();
         assert!(serialized.get("industry").is_none());
         assert!(serialized.get("provinces").is_none());
         assert!(serialized.get("mobilization").is_none());
+        assert!(serialized.get("missions").is_none());
         let mut on = legacy;
         on.industry = true;
         on.provinces = true;
         on.mobilization = true;
+        on.missions = true;
         let room = Room::new("ind-on".into(), on);
         let setup = room.setup();
         assert!(setup.industry);
         assert!(setup.rule_experiments.provinces);
         assert!(setup.rule_experiments.mobilization);
+        assert!(setup.rule_experiments.missions);
         let state = room.state(false);
         assert!(state.config.industry);
         assert!(state.config.provinces);
         assert!(state.config.mobilization);
+        assert!(state.config.missions);
     }
 
     #[test]
