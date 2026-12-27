@@ -747,7 +747,7 @@ fn natural(near: &Near, x: f32, y: f32) -> [f32; 2] {
 fn risen(near: &Near, x: f32, y: f32) -> [f32; 2] {
     let roll = 0.6 * swell(x * 0.021, y * 0.021, 5) + 0.3 * swell(x * 0.055, y * 0.055, 6);
     let flat = 4.3 + 3.4 * (roll + 0.1 * swell(x * 0.17, y * 0.17, 7));
-    let (mut z, rock) = (flat, 0f32);
+    let mut z = flat;
     for ([cx, cy], hill) in &near.hills {
         let (dx, dy) = (x - cx, y - cy);
         if dx.abs() < REACH && dy.abs() < REACH {
@@ -758,11 +758,11 @@ fn risen(near: &Near, x: f32, y: f32) -> [f32; 2] {
         }
     }
     if near.mountains.is_empty() {
-        return [z, rock];
+        return [z, 0.];
     }
     let here = geom::tile_at(x, y);
     let Some((_, peak)) = near.mountains.iter().find(|(at, _)| *at == here) else {
-        return [z, rock];
+        return [z, 0.];
     };
     let rise = peak.at([x, y]);
     [z.max(flat + rise.high), (rise.rock + rise.snow) / 2.]

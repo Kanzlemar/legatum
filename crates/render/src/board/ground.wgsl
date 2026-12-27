@@ -582,7 +582,7 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
         // Each biome's hills stay covered by its own ground, with a warm lit brow and a deeper lee slope.
         h = mix(h,vec3(114.,128.,96.)/255.,.52*shadow_*(b.x+b.y));
         h = mix(h,vec3(186.,192.,154.)/255.,.28*crest*(b.x+b.y));
-        h = mix(h,vec3(172.,145.,106.)/255.,.48*shadow_*b.z);
+        h = mix(h,vec3(152.,122.,82.)/255.,.56*shadow_*b.z);
         h = mix(h,vec3(228.,212.,176.)/255.,.30*crest*b.z);
         h = mix(h,vec3(144.,152.,148.)/255.,.45*shadow_*b.w);
         h = mix(h,vec3(212.,218.,214.)/255.,.30*crest*b.w);
@@ -608,7 +608,7 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
         let snow = smoothstep(.52,.66,lie.w+.05*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
-        // The low outcrops of a hill are the stone of its own ground, and carry no snow.
+        // Rocks at a river's source on a hill take the stone of its own ground, and carry no snow.
         let stone = mat3x3f(vec3(99.,101.,94.),vec3(127.,129.,118.),vec3(151.,153.,139.))*(b.x+b.y)
             +mat3x3f(vec3(120.,96.,72.),vec3(160.,130.,98.),vec3(188.,158.,122.))*b.z
             +mat3x3f(vec3(132.,135.,133.),vec3(158.,161.,158.),vec3(182.,185.,181.))*b.w;
