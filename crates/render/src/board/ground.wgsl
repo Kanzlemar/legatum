@@ -809,6 +809,31 @@ fn marks_at(p: vec2f) -> vec4f {
     let m = textureSample(marks,clamped,uv);
     return select(m,vec4(0.),board.marks.z == 0. || any(uv < vec2(0.)) || any(uv > vec2(1.)));
 }
+// A line of the page's that this ground hides from the eye, such as a border behind a ridge: it shows through, fainter.
+// What lies behind is where the line of sight comes out of the ground again and next meets it.
+fn hidden_line(p: vec3f) -> vec4f {
+    let down = p.z-3.;
+    if board.marks.z == 0. || down < 8. { return vec4(0.); }
+    let way = normalize(p-board.eye);
+    let step_ = way*min(down/max(-way.z,.05),110.)/14.;
+    var at = p;
+    var over = 0.;
+    var out = false;
+    for (var i = 0; i < 14; i++) {
+        at += step_;
+        let next = at.z-height_at(at.xy);
+        if out && next <= 0. {
+            let q = at.xy-step_.xy*next/min(next-over,-1e-4);
+            let uv = (q-board.marks.xy)/board.marks.zw;
+            if any(uv < vec2(0.)) || any(uv > vec2(1.)) { return vec4(0.); }
+            let m = textureSampleLevel(marks,clamped,uv,0.);
+            return .6*m*smoothstep(.5,.85,m.a);
+        }
+        out = out || next > .4;
+        over = next;
+    }
+    return vec4(0.);
+}
 // The stored paint at a place, as `painted` gives it: at the right fineness, or the next that is painted here.
 fn stored(p: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
     let a = length(dx);
@@ -834,6 +859,7 @@ fn stored(p: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
     let lie = textureSample(lay,clamped,(p+MARGIN)/vec2f(textureDimensions(lay)));
     // Bare rock keeps its own colours: of the page's marks it takes lines, not the tint of a whole country.
     mark *= 1.-smoothstep(.1,.4,lie.w)*(1.-smoothstep(.5,.85,mark.a));
+    mark += hidden_line(vec3(p,v.at.z))*(1.-mark.a);
     let dx = dpdx(p);
     let dy = dpdy(p);
     let c = stored(p,dx,dy);
