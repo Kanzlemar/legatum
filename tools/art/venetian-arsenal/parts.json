@@ -1,0 +1,29 @@
+{
+  "reference": "app/src/assets/construction/building-venetianarsenal-stage3.png",
+  "crop": [52, 127, 1202, 999],
+  "crop_note": "The piece's outline in the 1254-pixel painting, as left, top, right, bottom. The painting is in its own perspective, so its shares guide the layout and aren't targets to copy.",
+  "painted_parts_in_crop_fraction_xywh": {
+    "long basin, from the gate to the front quay": [0.29, 0.32, 0.45, 0.61],
+    "finished boat with one bare mast, west of the channel, its side to the quay": [0.39, 0.41, 0.12, 0.26],
+    "open channel from the arch to the front quay": [0.62, 0.26, 0.07, 0.12],
+    "four timber cranes on the two quays, arms over the water": [[0.25, 0.49, 0.12, 0.18], [0.46, 0.32, 0.07, 0.09], [0.62, 0.48, 0.08, 0.13], [0.53, 0.66, 0.08, 0.16]],
+    "unfinished hulls under open shed frames": [[0.17, 0.52, 0.07, 0.08], [0.7, 0.75, 0.05, 0.08]]
+  },
+  "counts_that_make_it_read": {"basins": 1, "ships in the open": 2, "gate towers": 2, "sheds": 2, "cranes": 2},
+  "water_share_of_the_painting": 0.12,
+  "before": {
+    "basin": "x -8.6 to 8.6, y -17.3 to -6.1",
+    "boat": "12.9 long, across the gate at y -11.8",
+    "triangles": [4231, 970]
+  },
+  "targets": {
+    "basin": "x -12.3 to 12.3, same front and back edges, water at 0.1 and paving at 1.0",
+    "channel": "nothing below the arch between x -3.6 and 3.6",
+    "finished boat": "about 11.3 long, turned beside the west quay, at least 18.2 from the unit's place at [0, 8.6]",
+    "unfinished hull": "10.8 long, 4.1 wide, pale bare timber with standing ribs, beside the east quay",
+    "cranes": "one on each remaining quay, base wholly on the paving, arm over a hull",
+    "on_screen_css_px": {"1.25": {"basin": [31, 11], "each hull": [10, 9]}, "2.4": {"basin": [59, 21], "each hull": [19, 17]}},
+    "triangles_at_most": [4400, 1000],
+    "bytes_added_at_most": 30000
+  }
+}
