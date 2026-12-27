@@ -107,7 +107,7 @@ it('ticks visible solid movement at idle speed and stops when it leaves the came
   surface.board.ambient = true;
   for (let i = 0; i < 24; i++) frame();
   expect(present.mock.calls.length).toBeGreaterThan(0);
-  expect(present.mock.calls.length).toBeLessThan(8);
+  expect(present.mock.calls.length).toBeLessThanOrEqual(2);
   surface.board.ambient = false;
   present.mockClear();
   for (let i = 0; i < 24; i++) frame();

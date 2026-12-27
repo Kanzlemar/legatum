@@ -40,12 +40,12 @@ pub fn prepare(name: &str, bend: &mut Bend) -> Option<[u16; 2]> {
             }
             // Compose the same small forward lean and breath with each upper bone,
             // so a spear, shield and the hands holding them stay together.
-            let (s, c) = (sign * 0.018).sin_cos();
+            let (s, c) = (sign * 0.045).sin_cos();
             m[11] -= waist;
             for k in 4..8 {
                 (m[k], m[k + 4]) = (c * m[k] - s * m[k + 4], s * m[k] + c * m[k + 4]);
             }
-            m[11] += waist + sign * 0.16;
+            m[11] += waist + sign * 0.35;
         }
     }
     Some(rows)

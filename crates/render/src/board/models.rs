@@ -122,6 +122,11 @@ pub struct Crowd {
 }
 
 impl Crowd {
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.draws.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.lists.values_mut().for_each(|l| l.1.clear());
     }
