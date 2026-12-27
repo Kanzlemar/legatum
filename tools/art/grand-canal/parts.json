@@ -1,0 +1,32 @@
+{
+  "reference": "app/src/assets/landmarks/building-grandcanal-256.png",
+  "measured": "By eye on the 256 px painting before modelling, as shares of the painted piece (242 x 206 px): left, top, width, height.",
+  "painted_parts": {
+    "walled court on the right bank": [0.62, 0.27, 0.33, 0.3],
+    "its rear hall, gable to the canal": [0.62, 0.27, 0.2, 0.15],
+    "its side hall, along the outer edge": [0.78, 0.32, 0.15, 0.14],
+    "its low pale front wall and gate": [0.65, 0.4, 0.26, 0.18],
+    "pagodas, one on each bank": [[0.09, 0.44, 0.21, 0.28], [0.46, 0.09, 0.15, 0.21]],
+    "small halls beside them": [[0.12, 0.33, 0.09, 0.13], [0.21, 0.65, 0.22, 0.2], [0.41, 0.09, 0.07, 0.12]],
+    "stone bridge": [0.22, 0.29, 0.32, 0.2],
+    "willows": 6
+  },
+  "counts_that_make_it_read": {"slate roofs round the court": 2, "low walls that close it": 2, "gates": 1},
+  "colours": {"roof slate": [80, 83, 76], "walls": "pale plaster and stone", "fronts to the court": "brown timber"},
+  "model": {
+    "hall": "An L of two gabled halls: the rear one points at the canal, the longer one runs along the outer edge. Low walls close the court towards the canal, and its gate faces the water.",
+    "footprint_with_eaves": [10.5, 7],
+    "ridge_no_higher_than": 10,
+    "ground": 3.3,
+    "willows": "Three stood on this bank. The smallest comes back beside the court.",
+    "pagoda": "Same shape, slate in place of blue."
+  },
+  "limits": {
+    "land_triangles": [3900, 970],
+    "bytes_added": 60000,
+    "clear_of_a_unit": 18,
+    "clear_of_a_unit_aim": 20,
+    "unit_stones_radius": {"foot": 10.8, "mounted": 15.6, "artillery": 18, "elephant and tank": 20}
+  },
+  "left_out": "A separate pavilion: the west bank has no level place 5 wide that is free of the pagoda, its willows and the bridge. The lock gate, more figures, crates and lanterns are smaller than a pixel or two at normal zoom."
+}
