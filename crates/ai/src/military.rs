@@ -990,9 +990,17 @@ impl Planner<'_> {
                             continue;
                         }
                         let Some(g) = guard else { continue };
+                        // Keep the opening melee wing marching on its unwalled
+                        // target. A camp on the way or an attack now is still useful.
+                        let detour = data::unit_class(u.kind)
+                            == Some(legatum_core::UnitClass::Melee)
+                            && self.rome_opening_city().is_some_and(|c| {
+                                !c.walls && pos.distance(c.pos) >= u.pos.distance(c.pos)
+                            });
                         let outer = g.max_moves.max(g.range) + 1;
                         if u.pos.distance(pos) > outer.max(u.max_moves) {
-                            if g.owner.is_barbarian()
+                            if !detour
+                                && g.owner.is_barbarian()
                                 && u.occupation_lock.is_none()
                                 && !self
                                     .orders
@@ -1008,6 +1016,9 @@ impl Planner<'_> {
                         } else if let Some(path) = self.rome_guard_route(u, g) {
                             let to = *path.last().expect("nonempty guard route");
                             if to != pos {
+                                if detour {
+                                    continue;
+                                }
                                 self.mil_dest.insert(to);
                             }
                             self.unit_order(
@@ -5436,6 +5447,46 @@ fn rome_stages_only_for_a_favorable_guard_fight() {
         assert_eq!(
             closer, advance,
             "{distance} {hp} {hill} {river} {blocked} {:?}",
+            p.orders
+        );
+    }
+}
+
+#[test]
+fn rome_opening_skips_camp_detours_but_keeps_immediate_attacks() {
+    use crate::fixture::{ENEMY, ME, ViewBuilder, planner};
+    use legatum_core::{AiDifficulty, CityId, PlayerId, view::BarbarianCampView};
+    let camp = Hex::new(18, 8);
+    for (distance, walls, attack) in [(3, false, false), (3, true, true), (2, false, true)] {
+        let home = Hex::new(10, 8);
+        let mut v = ViewBuilder::new(48, 24)
+            .faction(Faction::Rome)
+            .city(1, ME, home, 3)
+            .city(2, ENEMY, Hex::new(10, 15), 3)
+            .unit(2, ME, UnitKind::Spearman, home)
+            .unit(1, ME, UnitKind::Spearman, Hex::new(18 - distance, 8))
+            .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
+            .build();
+        v.diplomacy.legacy = false;
+        v.cities
+            .iter_mut()
+            .find(|c| c.id == CityId(2))
+            .unwrap()
+            .walls = walls;
+        v.barbarian_camps.push(BarbarianCampView {
+            pos: camp,
+            visible: true,
+        });
+        let mut p = planner(&v, 7);
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions.rome_camp_cities = 1;
+        p.campaigns.rome_opening_target = Some(CityId(2));
+        let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
+        p.rome_barbarian_xp_hunt(&[u]);
+        assert_eq!(
+            p.has_acted(u.id),
+            attack,
+            "{distance} {walls} {:?}",
             p.orders
         );
     }
