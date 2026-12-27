@@ -804,12 +804,7 @@ impl Planner<'_> {
     fn rome_guard_route(&self, u: &UnitView, guard: &UnitView) -> Option<Vec<Hex>> {
         let v = self.view();
         let pos = guard.pos;
-        let distance = u.pos.distance(pos);
         if !guard.owner.is_barbarian() || u.occupation_lock.is_some() {
-            return None;
-        }
-        let outer = guard.max_moves.max(guard.range) + 1;
-        if distance > outer.max(u.max_moves) {
             return None;
         }
         let power = threat_power(v, guard);
@@ -849,13 +844,7 @@ impl Planner<'_> {
             count += 1;
             from = next;
         }
-        if count == 0
-            || (count < path.len()
-                && self
-                    .orders
-                    .iter()
-                    .any(|o| matches!(o, Order::DeclareWar { .. })))
-        {
+        if count == 0 {
             return None;
         }
         let attack_from = path.iter().rev().nth(1).copied().unwrap_or(u.pos);
@@ -982,6 +971,7 @@ impl Planner<'_> {
                         && homes.len() < 3
                         && !at_war_rival
                         && self.rome_opening_city().is_none_or(|city| city.walls)
+                        && !(self.rome_second_on() && self.campaigns.rome_second_target.is_some())
                         && !self
                             .orders
                             .iter()
@@ -1026,18 +1016,7 @@ impl Planner<'_> {
                             continue;
                         }
                         let Some(g) = guard else { continue };
-                        let outer = g.max_moves.max(g.range) + 1;
-                        if u.pos.distance(pos) > outer.max(u.max_moves) {
-                            if g.owner.is_barbarian()
-                                && u.occupation_lock.is_none()
-                                && forecast_attack_mode_quiet(v, u.id, pos, AttackMode::Melee)
-                                    .is_some_and(|f| Self::rome_guard_trade(u, &f))
-                                && let Some(to) = self.campaign_staging_spot(u, pos, outer)
-                            {
-                                self.go_to(u, to);
-                                sent += 1;
-                            }
-                        } else if let Some(path) = self.rome_guard_route(u, g) {
+                        if let Some(path) = self.rome_guard_route(u, g) {
                             let to = *path.last().expect("nonempty guard route");
                             if to != pos {
                                 self.mil_dest.insert(to);
@@ -5417,6 +5396,8 @@ fn rome_stages_only_for_a_favorable_guard_fight() {
     for (distance, hp, hill, river, blocked, war, advance) in [
         (6, 100, false, false, false, false, true),
         (6, 100, false, false, false, true, false),
+        (6, 100, false, true, false, false, false),
+        (6, 100, false, false, true, false, false),
         (3, 95, false, false, false, false, true),
         (3, 100, true, false, false, false, false),
         (2, 100, false, true, false, false, false),
@@ -5483,13 +5464,14 @@ fn rome_guard_approach_only_replaces_a_blocked_opening() {
     let camp = Hex::new(18, 8);
     let side = Hex::new(10, 15);
     let beyond = Hex::new(24, 8);
-    for (distance, target, walls, pursue_camp) in [
-        (3, side, false, false),
-        (6, side, false, false),
-        (3, side, true, true),
-        (2, side, false, true),
-        (3, beyond, false, false),
-        (6, beyond, false, false),
+    for (distance, target, walls, second, pursue_camp) in [
+        (3, side, false, false, false),
+        (3, side, false, true, false),
+        (6, side, false, false, false),
+        (3, side, true, false, true),
+        (2, side, false, false, true),
+        (3, beyond, false, false, false),
+        (6, beyond, false, false, false),
     ] {
         let home = Hex::new(10, 8);
         let mut v = ViewBuilder::new(48, 24)
@@ -5501,6 +5483,9 @@ fn rome_guard_approach_only_replaces_a_blocked_opening() {
             .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
             .build();
         v.diplomacy.legacy = false;
+        if second {
+            v.turn = 45;
+        }
         v.cities
             .iter_mut()
             .find(|c| c.id == CityId(2))
@@ -5513,7 +5498,13 @@ fn rome_guard_approach_only_replaces_a_blocked_opening() {
         let mut p = planner(&v, 7);
         p.difficulty = AiDifficulty::Hard;
         p.decisions.rome_camp_cities = 1;
-        p.campaigns.rome_opening_target = Some(CityId(2));
+        if second {
+            p.campaigns.rome_second_target = Some(CityId(2));
+            p.campaigns.rome_second_enemy = Some(v.team_of(ENEMY));
+            assert!(p.rome_second_on());
+        } else {
+            p.campaigns.rome_opening_target = Some(CityId(2));
+        }
         let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
         p.rome_barbarian_xp_hunt(&[u]);
         assert_eq!(
@@ -5522,6 +5513,9 @@ fn rome_guard_approach_only_replaces_a_blocked_opening() {
             "{distance} {target:?} {walls} {:?}",
             p.orders
         );
+        if second {
+            continue;
+        }
         p.march_rome_opening(&[u]);
         let to = p
             .orders
