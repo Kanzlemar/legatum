@@ -5265,3 +5265,52 @@ mod mongol_defend_tests {
         );
     }
 }
+
+#[test]
+fn opening_recruit_can_trade_evenly_with_an_adjacent_camp_guard() {
+    use crate::fixture::{ME, ViewBuilder, planner};
+    use legatum_core::{AiDifficulty, PlayerId, view::BarbarianCampView};
+    let camp = Hex::new(18, 8);
+    for (hp, visible, turn, expected) in [
+        (78, true, 38, true),
+        (69, true, 38, false),
+        (78, false, 38, false),
+        (78, true, 101, false),
+    ] {
+        let mut v = ViewBuilder::new(48, 24)
+            .faction(Faction::Rome)
+            .city(1, ME, Hex::new(10, 8), 3)
+            .terrain(camp, Terrain::Forest)
+            .unit(2, ME, UnitKind::Spearman, Hex::new(10, 8))
+            .unit_hp(1, ME, UnitKind::Spearman, Hex::new(17, 8), hp)
+            .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
+            .build();
+        v.turn = turn;
+        v.diplomacy.legacy = false;
+        v.barbarian_camps
+            .push(BarbarianCampView { pos: camp, visible });
+        v.units.iter_mut().find(|u| u.id.0 == 3).unwrap().fortify = 6;
+        let mut p = planner(&v, 7);
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions =
+            crate::DecisionParams::builtin_for_difficulty(Faction::Rome, AiDifficulty::Hard);
+        let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
+        let f = p.melee_forecast(u, camp).unwrap();
+        if hp == 78 {
+            assert_eq!(
+                (f.expected_damage_to_attacker, f.expected_damage_to_defender),
+                (31, 29)
+            );
+        }
+        p.rome_barbarian_xp_hunt(&[u]);
+        let attacks = p
+            .orders
+            .iter()
+            .any(|o| matches!(o, Order::MoveUnit {unit, to} if *unit == u.id && *to == camp));
+        assert_eq!(
+            attacks, expected,
+            "{hp} {visible} {turn} taken={} dealt={} {:?}",
+            f.expected_damage_to_attacker, f.expected_damage_to_defender, p.orders
+        );
+    }
+}
