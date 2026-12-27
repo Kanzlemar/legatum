@@ -1943,6 +1943,7 @@ impl Planner<'_> {
             && (self.mongol_keshig_upgrade(u) || self.modernization_upgrade_worth(u))
             && self.upgrade_gains(u)
             && self.upgrade_supply_worth(u)
+            && !self.industry_reserve_blocks_upgrade(u)
             && !self.bomber_oil_blocks_upgrade(u)
         {
             self.gold_left -= cost;
@@ -2019,28 +2020,16 @@ impl Planner<'_> {
     }
 
     /// An upgrade that uses supply (Phalangite to Pikeman, 1 Iron) is worth the supply it takes
-    /// from the Forges waiting for it (`supply_value::unit_outbids_industry`). In `industry` mode,
-    /// also protect foundational Iron/Coal slots for waiting Forges and Factories.
+    /// from the Forges waiting for it (`supply_value::unit_outbids_industry`).
     pub(crate) fn upgrade_supply_worth(&self, u: &UnitView) -> bool {
-        let (Some(res), Some(to)) = (u.upgrade_need, data::unit_stats(u.kind).upgrades_to) else {
+        let (Some(iron), Some(to)) = (u.upgrade_need, data::unit_stats(u.kind).upgrades_to) else {
             return true;
         };
-        if self.view().rule_experiments.industry
-            && matches!(
-                res,
-                legatum_core::Resource::Iron | legatum_core::Resource::Coal
-            )
-        {
-            let reserve = crate::supply_value::industry_building_reserve(self.view(), res);
-            if reserve > 0 && self.remaining_spare_resource(res) <= reserve {
-                return false;
-            }
-        }
         crate::supply_value::unit_outbids_industry(
             self.view(),
             u.kind,
             to,
-            res,
+            iron,
             self.decisions.supply_war_percent,
             self.mongol_keshig_upgrade(u),
         )

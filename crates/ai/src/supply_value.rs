@@ -455,6 +455,10 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
             let mut ready_forge_cities = 0i32;
             let mut upcoming_cities = 0i32;
             let factory_pop = data::building_min_population(BuildingKind::Factory);
+            let has_iron_supply = view
+                .supply
+                .iter()
+                .any(|s| s.resource == Resource::Iron && s.supplied.total > 0);
             for c in view.cities.iter().filter(|c| c.owner == view.me) {
                 let Some(d) = c.detail.as_ref() else { continue };
                 let has_factory = d
@@ -480,7 +484,8 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
                 if has_forge && c.population >= factory_pop {
                     ready_forge_cities += 1;
                 } else if ((has_forge || building_forge) && c.population >= factory_pop - 1)
-                    || (c.population >= factory_pop
+                    || (has_iron_supply
+                        && c.population >= factory_pop
                         && d.buildings
                             .iter()
                             .any(|b| data::building_satisfies(*b, BuildingKind::Workshop)))
@@ -536,6 +541,73 @@ pub(crate) fn industry_building_reserve(view: &PlayerView, resource: Resource) -
         }
         _ => 0,
     }
+}
+
+/// In `industry` mode, how many additional `Machines` slots to reserve for Bombers once
+/// `AirPower` is known or being researched. Counts based Bombers, cities currently producing or
+/// ordered to produce a Bomber, and Bombers bought this turn so queued Bombers never reserve a
+/// second slot, and requires at least one working Factory city with open hangar space.
+pub(crate) fn industry_bomber_machines_reserve(
+    view: &PlayerView,
+    orders: &[legatum_core::Order],
+) -> i32 {
+    if !view.rule_experiments.industry {
+        return 0;
+    }
+    let air_ready = view
+        .research
+        .known
+        .contains(&legatum_core::TechId::AirPower)
+        || view.research.current == Some(legatum_core::TechId::AirPower);
+    if !air_ready {
+        return 0;
+    }
+    let Some(ind) = view.industry.as_ref() else {
+        return 0;
+    };
+    let has_factory_hangar = ind.factory_cities.iter().any(|&cid| {
+        view.cities
+            .iter()
+            .find(|c| c.id == cid)
+            .is_some_and(|c| crate::air::city_has_hangar_space(view, c))
+    });
+    if !has_factory_hangar {
+        return 0;
+    }
+    let is_bomber_item = |item: legatum_core::ProductionItem| matches!(item, legatum_core::ProductionItem::Unit { unit } if data::is_bomber(unit));
+    let based = view
+        .aircraft
+        .iter()
+        .filter(|a| a.owner == view.me && data::is_bomber(a.kind))
+        .count();
+    let building = view
+        .cities
+        .iter()
+        .filter(|c| c.owner == view.me)
+        .filter(|c| {
+            orders
+                .iter()
+                .rev()
+                .find_map(|o| match o {
+                    legatum_core::Order::SetProduction { city, item } if *city == c.id => {
+                        Some(*item)
+                    }
+                    legatum_core::Order::SetProductionQueue { city, queue } if *city == c.id => {
+                        queue.first().copied()
+                    }
+                    _ => None,
+                })
+                .or_else(|| c.detail.as_ref().and_then(|d| d.producing))
+                .is_some_and(is_bomber_item)
+        })
+        .count();
+    let bought = orders
+        .iter()
+        .filter(|o| matches!(o, legatum_core::Order::BuyItem { item, .. } if is_bomber_item(*item)))
+        .count();
+    let own_bombers = (based + building + bought) as i32;
+    let target = if ind.machines_supply >= 5 { 2 } else { 1 };
+    (target - own_bombers).max(0)
 }
 
 /// Every spare unit of `resource` is already wanted by an idle user or a city ready for its key
@@ -1044,9 +1116,13 @@ mod tests {
         assert_eq!(industry_building_reserve(&v, Resource::Coal), 0);
 
         v.rule_experiments.industry = true;
-        // Three pop-6 Workshop cities: reserve Iron for 3 Forges and Coal for up to 2 upcoming
-        // Factories until the empire has 2+ Factories.
+        // Three pop-6 Workshop cities with 0 Iron supply: reserve Iron for Forges, but do not
+        // reserve Coal for Workshop-only cities that lack Iron to build Forges first.
         assert_eq!(industry_building_reserve(&v, Resource::Iron), 3);
+        assert_eq!(industry_building_reserve(&v, Resource::Coal), 0);
+
+        // Once Iron is supplied, Workshop-only cities reserve up to 2 Coal for upcoming Factories.
+        v.supply = vec![supply(Resource::Iron, 2, 0)].into();
         assert_eq!(industry_building_reserve(&v, Resource::Coal), 2);
 
         // Once 3 cities hold Forges, Iron reserve drops to 0 and Coal reserves all 3 ready cities.
