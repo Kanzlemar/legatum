@@ -521,7 +521,7 @@ fn standing(p: vec2f) -> f32 {
 fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let here = grounds_at(p,scale);
     let steep = length(lie.xy)/max(lie.z,.05);
-    let rock = smoothstep(.10,.32,lie.w*2.+.18*grain(p,.35,scale)+.1*grain(p,.9,scale));
+    let rock = smoothstep(.10,.32,lie.w*2.+(.18*grain(p,.35,scale)+.1*grain(p,.9,scale))*smoothstep(0.,.06,lie.w));
     // Neighbouring strokes follow each other: one slow bend for the whole country, and straight down any slope.
     let angle = -.75-2.6*(grain(p,.021,scale)+.45*grain(p.yx,.045,scale));
     let dunes = vec2(.40776,.91309);
@@ -576,10 +576,17 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let rise = smoothstep(.03,.22,steep)*g.hills*bare;
     if rise > 0. {
         let lit_ = facing+.2*grain(q,.13,scale);
-        var h = c*vec3(226.,230.,216.)/255.;
-        h = mix(h,vec3(116.,130.,98.)/255.,.55*(1.-smoothstep(.36,.50,lit_))*(b.x+b.y));
-        h = mix(h,vec3(178.,184.,148.)/255.,.30*smoothstep(.74,.84,lit_)*(b.x+b.y));
-        h = mix(h,vec3(164.,154.,118.)/255.,.28*smoothstep(.45,.75,steep+.8*grain(q,.09,scale)));
+        let shadow_ = 1.-smoothstep(.36,.52,lit_);
+        let crest = smoothstep(.72,.84,lit_);
+        var h = c*mix(vec3(1.),vec3(228.,232.,218.)/255.,b.x+b.y);
+        // Each biome's hills stay covered by its own ground, with a warm lit brow and a deeper lee slope.
+        h = mix(h,vec3(114.,128.,96.)/255.,.52*shadow_*(b.x+b.y));
+        h = mix(h,vec3(186.,192.,154.)/255.,.28*crest*(b.x+b.y));
+        h = mix(h,vec3(172.,145.,106.)/255.,.48*shadow_*b.z);
+        h = mix(h,vec3(228.,212.,176.)/255.,.30*crest*b.z);
+        h = mix(h,vec3(144.,152.,148.)/255.,.45*shadow_*b.w);
+        h = mix(h,vec3(212.,218.,214.)/255.,.30*crest*b.w);
+        h = mix(h,vec3(168.,158.,122.)/255.,.18*smoothstep(.45,.75,steep+.6*grain(q,.09,scale))*(1.-b.w));
         c = mix(c,h,rise);
     }
     if tilled { c = mix(c,farm.color,farm.cover); }
