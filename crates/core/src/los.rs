@@ -81,7 +81,7 @@ fn line_offsets(dq: i32, dr: i32) -> Option<&'static [LineStep]> {
     Some(&TABLE[((dr + LINE_TABLE_RADIUS) * side + dq + LINE_TABLE_RADIUS) as usize])
 }
 
-/// Geometry only: whether terrain leaves a clear line between two tiles. This does not
+/// Geometry only: whether terrain leaves a clear line of fire between two tiles (`sees` is sight). This does not
 /// enforce a source's sight radius, team/alliance membership, fog, or unit concealment.
 /// For current team sight use `visibility::visible_tiles`; for native team sources only
 /// use `visibility::native_visible_tiles`. Apply unit concealment separately.

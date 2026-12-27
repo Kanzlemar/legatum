@@ -75,10 +75,11 @@ contact. The AI reads this same `PlayerView`. The map draws the land and cities 
 dashed border and a "?" for its emblem (`app/src/empires.ts::unmetSeats`, `crates/client/src/diplomacy.rs::people_hidden`).
 
 **Shared sight API:**
-`los::visible(from: Hex, to: Hex, terrain: impl FnMut(Hex) -> Option<Terrain>) -> bool`
-checks geometry only; it does not check range, team or fog. Unknown terrain
+`los::sees(from: Hex, to: Hex, terrain: impl FnMut(Hex) -> Option<Terrain>) -> bool`
+is the line of sight: a viewer on Hills or a Mountain looks over Forest and Hills. `los::visible`
+(same arguments) is the line of fire: only Hills look over them. Both check geometry only, never range, team or fog. Unknown terrain
 is opaque. Callers still check range and target visibility. `visibility::native_visible_tiles(&GameState,
-TeamId) -> BitSet` unions the team's own sight sources with their radii and hill bonuses.
+TeamId) -> BitSet` unions the team's own sight sources with their radii and terrain bonuses (`data::sight_bonus`: Hills 1, Mountain 2).
 `visibility::visible_tiles(&GameState, TeamId) -> BitSet` also includes active allies' native
 sight, without forwarding borrowed sight. Native sight includes owned territory and its adjacent
 ring. Bits are indexed by `state.map.index(hex)`.
