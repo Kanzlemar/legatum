@@ -746,3 +746,37 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
 }
+
+#[test]
+fn rome_prefers_immediate_iron_only_when_short_and_choosing_a_new_site() {
+    use legatum_core::resources::{Resource, SupplyView};
+    let start = Hex::new(HOME.q, HOME.r + 3);
+    let mut v = at_peace(veteran(rome(2), 1, start, 100).build());
+    v.supply.push(SupplyView {
+        resource: Resource::Iron,
+        revealed_by: Some(legatum_core::TechId::IronWorking),
+        revealed: true,
+        supplied: Default::default(),
+        deposits: vec![],
+        used: Default::default(),
+        idle: vec![],
+        held: vec![],
+        spare: 1,
+    });
+    let deposit = Hex::new(HOME.q, HOME.r + 5);
+    let i = v.index(deposit).unwrap();
+    v.tiles[i].resource = Some(Resource::Iron);
+    let pick = |view: &PlayerView, held: Option<Hex>| {
+        let mut p = hard(view, 1);
+        if let Some(h) = held {
+            p.campaigns.rome_found_sites.insert(UnitId(1), h);
+        }
+        p.plan_settlers();
+        walks(&p, 1).unwrap()
+    };
+    let normal = pick(&v, None);
+    assert!(normal.distance(deposit) > 1, "{normal:?}");
+    v.supply[0].spare = 0;
+    assert!(pick(&v, None).distance(deposit) <= 1);
+    assert_eq!(pick(&v, Some(normal)), normal);
+}

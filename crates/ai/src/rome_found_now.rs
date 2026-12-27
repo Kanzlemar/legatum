@@ -244,6 +244,13 @@ impl Planner<'_> {
             veterans.sort_by_key(|u| u.id);
         }
         let gap = v.rule_experiments.min_city_gap(v.faction_of(v.me));
+        // A deposit in the first ring supplies upgrades as soon as the city
+        // is founded. The ordinary site score counts the whole work radius.
+        let iron = legatum_core::resources::Resource::Iron;
+        let need_iron = v.turn <= 100
+            && v.supply
+                .iter()
+                .any(|s| s.resource == iron && s.revealed && s.spare <= 0);
         let min_score = if own_cities >= 3 { 15 } else { 0 };
         // Every tile the rules, as far as we know them, let us found on, away from active
         // enemy war fronts and strong enough to be worth city upkeep.
@@ -393,7 +400,19 @@ impl Planner<'_> {
                         .filter(|&(i, turns)| turns <= MAX_TRAVEL_TURNS && free(self.ctx.hex_at(i)))
                         .min_by_key(|&(i, turns)| {
                             let score = self.ctx.site_score.get(i).unwrap_or(0);
-                            (std::cmp::Reverse(score - turns * 20), turns, i)
+                            // Value immediate Iron at one turn of travel, only when
+                            // selecting a new destination for an ordinary founder.
+                            let claims_iron = need_iron
+                                && self.ctx.hex_at(i).within_iter(1).any(|h| {
+                                    v.tile(h).is_some_and(|t| {
+                                        t.owner.is_none() && t.resource == Some(iron)
+                                    })
+                                });
+                            (
+                                std::cmp::Reverse(score - (turns - i32::from(claims_iron)) * 20),
+                                turns,
+                                i,
+                            )
                         })
                         .map(|(i, _)| self.ctx.hex_at(i))
                 })
