@@ -1,4 +1,5 @@
-"""Rework the finished Grand Canal: a walled courtyard hall on the south-east bank, and slate on the pagoda's roofs.
+"""Rework the finished Grand Canal: a walled courtyard hall on the south-east bank, slate on the pagoda's roofs, and a
+clearer view of the water south of the bridge.
 
     python3 tools/art/grand-canal/build.py            write assets/tabletop/landmark-grandcanal
     python3 tools/art/grand-canal/build.py --verify   check the shipped files against a fresh build
@@ -41,7 +42,10 @@ BRIDGE = np.array([[0.866, -0.5], [0.5, 0.866]])
 WAY = ((7.6, 11.6), (7.6, 14.4))
 
 # Clean, opaque patches of the sheet, in texels: left, top, right, bottom.
-SLATE = (505, 741, 625, 759)
+# The grey slab for the roofs lies turned on the sheet: a patch of its own, turned about its middle so that its joints run
+# along the eaves. It is lighter than the slate of the painting, as the game's light darkens it.
+SLATE = (0, 0, 44, 32)
+SLATE_MIDDLE, SLATE_TURN = np.array([44, 383]), np.radians(-30)
 PLASTER = (84, 358, 138, 520)
 FOOTING = (20, 350, 72, 414)
 PAVING = (84, 440, 138, 545)
@@ -55,6 +59,14 @@ WILLOWS = [
     ((17.8, 3.4), None, [((2055, 2062), (3292, 3492)), ((745, 752), (901, 928))]),
     ((14.3, 13.6), None, [((2047, 2054), (2995, 3291)), ((737, 744), (873, 900))]),
 ]
+# The four willows that stay exactly as they were, on the west and south, as triangles: trunks, then leaves.
+STAYING = [[(2015, 2046), (2071, 2994)], [(705, 736), (761, 872)]]
+# The timber barrier at the south end of the canal, as its corners, and how its heights change: down to the bank behind it,
+# which it closes, and no further. Its posts and top rail end up just over that.
+BARRIER = [(2793, 3036), (858, 997)]
+BARRIER_CUT = [(0, 4.4, 5.8), (0, 3.4, 3.75)]
+# The boat that hid the water south of the bridge, as triangles. The two on the open water stay.
+BOAT = [[(1607, 1644), (1903, 1916)], [(535, 556), (667, 672)]]
 PAGODA = (-19.7, 4.1)
 # The corners of its roof tiles and the caps over them, at each level.
 PAGODA_ROOFS = [[(3429, 3629)], [(1190, 1250)]]
@@ -67,6 +79,14 @@ def source(name):
 def wave(x, size):
     """Back and forth over a patch, so that a long side never shows a join."""
     return size - np.abs(np.mod(x, 2 * size) - size)
+
+
+def texels(patch, uv):
+    """A place in a patch, as a place on the sheet."""
+    if patch != SLATE:
+        return uv
+    c, s = np.cos(SLATE_TURN), np.sin(SLATE_TURN)
+    return (uv - np.array(SLATE[2:]) / 2) @ np.array([[c, s], [-s, c]]) + SLATE_MIDDLE
 
 
 class Model:
@@ -94,6 +114,7 @@ class Model:
         u, v = p @ along, p @ up
         tall = min(DENSITY, (d - b) / max(np.ptp(v), 0.01))
         uv = np.stack([a + wave((u - u.min()) * DENSITY + shift, c - a), b + (v.max() - v) * tall], 1)
+        uv = texels(patch, uv)
         k = len(self.corners)
         for q, t in zip(p, uv):
             self.corners.append((q, n, t))
@@ -216,10 +237,10 @@ def hall(near):
 
     m.part("side hall")
     sides = {"w": TIMBER, "e": PLASTER, "n": PLASTER, "s": PLASTER}
-    m.roofed((0, 10), (2.65, 6), (0.6, 0.55), 6.75, 8.8, 0, near, sides, cap=near)
+    m.roofed((0, 10), (2.65, 6), (0.6, 0.55), 7.45, 9.5, 0, near, sides, cap=near)
     m.part("rear hall")
     sides = {"w": PLASTER, "n": PLASTER, "s": TIMBER}
-    m.roofed((0.05, 4.3), (0.05, 3.55), (0.5, 0.55), 6.35, 8.35, 1, near, sides, 40, stop=3.2, cap=near)
+    m.roofed((0.05, 4.3), (0.05, 3.55), (0.5, 0.55), 7.05, 9.05, 1, near, sides, 40, stop=3.2, cap=near)
 
     m.part("court wall")
     top = 5.1
@@ -232,9 +253,9 @@ def hall(near):
         # Pale piers between the doors of the two fronts.
         m.part("piers")
         for x in (4.0, 5.4, 6.8, 8.2):
-            m.box((x, x + 0.28), (3.05, 3.25), (floor, 6.8), PLASTER, open_="e")
+            m.box((x, x + 0.28), (3.05, 3.25), (floor, 7.5), PLASTER, open_="e")
         for y in (1.15, 2.2):
-            m.box((2.95, 3.15), (y, y + 0.28), (floor, 6.4), PLASTER, open_="n")
+            m.box((2.95, 3.15), (y, y + 0.28), (floor, 7.1), PLASTER, open_="n")
     else:
         m.box((5.2, 6.9), (0.5, 0.9), (floor, top), TIMBER, SLATE, open_="ns")
     return m
@@ -294,10 +315,9 @@ def slate(v, near):
             a, b, c, d = SLATE
             down = (p @ up).max() - p @ up
             across = (p - [*PAGODA, 0]) @ along
-            # One brightness to a face, so the folds of the strip never cross one.
-            u = a + 6 + (across - across.min()) * min(DENSITY, (c - a - 12) / np.ptp(across)) + 9 * (k // 4 % 3)
+            u = a + (across - across.min()) * min(DENSITY, (c - a) / np.ptp(across))
             w = b + down * min(DENSITY, (d - b) / np.ptp(down))
-            v["uv"][k : k + 4] = np.rint(np.stack([np.minimum(u, c), w], 1) / SHEET * 65535)
+            v["uv"][k : k + 4] = np.rint(texels(SLATE, np.stack([u, w], 1)) / SHEET * 65535)
 
 
 def shapes(v, f):
@@ -305,19 +325,45 @@ def shapes(v, f):
     return sorted(v[f].tobytes()[k : k + 72] for k in range(0, 72 * len(f), 72))
 
 
+def spans(ranges, size):
+    """The members of ranges from the first up to the last, as a mask."""
+    out = np.zeros(size, bool)
+    for first, last in ranges:
+        out[first : last + 1] = True
+    return out
+
+
 def land(v, f, near):
+    k = 0 if near else 1
     old_v, old_f, v = v, f, v.copy()
-    slate(v, near)
+    tiles = spans([(a, b - 1) for a, b in PAGODA_ROOFS[k]], len(v))
+    at = v["p"][tiles]
+    on = (np.linalg.norm(at[:, :2] - PAGODA, axis=1) < 8.5) & (at[:, 2] > 6.9) & (at[:, 2] < 17.2)
+    assert on.all() and (np.ptp(at.reshape(-1, 4, 3)[..., 2], axis=1) < 3).all(), "these are not the pagoda's roofs"
+    barrier = spans([BARRIER[k]], len(v))
+    boat = spans(BOAT[k], len(f))
     which = willow_of(v, f, near)
+    slate(v, near)
+    v["p"][barrier, 2] = np.interp(v["p"][barrier, 2], *BARRIER_CUT)
     moved = np.zeros(len(v), bool)
-    keep = which < 0
-    for k, (_, shift, _) in enumerate(WILLOWS):
+    keep = (which < 0) & ~boat
+    for j, (_, shift, _) in enumerate(WILLOWS):
         if shift:
-            own = np.unique(f[which == k])
-            assert not np.intersect1d(own, f[which != k]).size, "a willow shares corners"
+            own = np.unique(f[which == j])
+            assert not np.intersect1d(own, f[which != j]).size, "a willow shares corners"
             v["p"][own, :2] += np.array(shift, "<f4")
             moved[own] = True
-            keep |= which == k
+            keep |= which == j
+
+    # What changes is what parts.json lists, and only in the way it says. Nothing shares a corner with a changed part.
+    for corners, same in ((tiles, ("p", "n", "extra")), (barrier, ("n", "uv", "extra")), (moved, ("n", "uv", "extra"))):
+        mixed = corners[old_f]
+        assert (mixed.all(1) == mixed.any(1)).all(), "a changed part shares corners"
+        assert all((v[x][corners] == old_v[x][corners]).all() for x in same), "a part changed in another way"
+    assert (v["p"][barrier, :2] == old_v["p"][barrier, :2]).all() and (v["p"][moved, 2] == old_v["p"][moved, 2]).all()
+    changed = tiles | barrier | moved
+    assert (v[~changed] == old_v[~changed]).all(), "an old part changed"
+
     m = hall(near)
     new_v, new_f = m.placed()
     f = f[keep]
@@ -326,17 +372,31 @@ def land(v, f, near):
     order[used] = np.arange(len(used))
     whole = np.concatenate([v[used], new_v]), np.vstack([order[f], new_f + len(used)])
 
-    # Everything else must be as it was.
-    tiles = np.zeros(len(v), bool)
-    for a, b in PAGODA_ROOFS[0 if near else 1]:
-        tiles[a:b] = True
-    old = (which < 0) & ~tiles[old_f].any(1)
+    # Everything else is still there, corner for corner, in the finished mesh: the other willows, bridge, yard and water.
+    gone = boat | (which >= 0)
+    rest = ~gone & ~changed[old_f].any(1)
     count = len(f)
-    same = ~(moved | tiles)[used][whole[1][:count]].any(1)
-    assert shapes(old_v, old_f[old]) == shapes(whole[0], whole[1][:count][same]), "an old part changed"
-    tree = v["p"][old_f[[bool(k >= 0 and WILLOWS[k][1]) for k in which]]].astype(float)
+    same = ~changed[used][whole[1][:count]].any(1)
+    assert shapes(old_v, old_f[rest]) == shapes(whole[0], whole[1][:count][same]), "an old part changed"
+    assert rest[spans(STAYING[k], len(old_f))].all(), "a willow that stays was changed"
+    tree = v["p"][old_f[[bool(j >= 0 and WILLOWS[j][1]) for j in which]]].astype(float)
+    south_end(old_v, old_f, v, barrier, boat, near)
     check(whole, m, which, old_v, old_f, tree, near)
+    print(f"{'fine' if near else 'coarse'}: {rest.sum()} old triangles unchanged, {boat.sum()} of the boat out")
     return whole
+
+
+def south_end(old_v, old_f, v, barrier, boat, near):
+    """The barrier still hides the open end of the canal, and what went was the boat south of the bridge."""
+    level = "fine" if near else "coarse"
+    wall = v["p"][old_f[barrier[old_f].all(1)]].astype(float)
+    assert wall[..., 2].max() < 3.8 and wall[..., 2].min() == 0, f"{level}: the barrier has the wrong height"
+    # Its boards keep their plan and still stand from the ground up to the top of the bank.
+    boards = wall[(np.ptp(wall[..., 2], axis=1) > 3) & (wall[..., 2].max(1) < 3.5)]
+    assert len(boards) >= 8, f"{level}: the barrier has lost its boards"
+    assert boards[..., 2].max(1).min() > GROUND, f"{level}: a gap over the barrier's boards"
+    p = old_v["p"][old_f[boat]]
+    assert p[..., 2].min() > 0.8 and p[..., 2].max() < 3.8 and p[..., 1].min() > 11, f"{level}: that is not the south boat"
 
 
 def columns(tris, axis, at):
