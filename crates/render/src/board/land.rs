@@ -250,13 +250,13 @@ impl Land {
             let (was, is) = (old.as_ref().and_then(|o| o.tile(i)), sight.tile(i));
             let stood = old.as_ref().and_then(|o| self.wonders.on(o, i));
             let another = stood != self.wonders.on(&sight, i);
-            let deposit_changed = old.as_ref().and_then(|o| o.deposit(i)) != sight.deposit(i);
-            if was == is && !another && !deposit_changed {
+            let resource_changed = old.as_ref().and_then(|o| o.resource(i)) != sight.resource(i);
+            if was == is && !another && !resource_changed {
                 continue;
             }
             let land = |t: Option<Known>| t.map(|(terrain, _, river)| (terrain, river));
             let new = land(was) != land(is) || another;
-            changed.push((i, new || deposit_changed));
+            changed.push((i, new || resource_changed));
             if !new {
                 continue;
             }
@@ -847,7 +847,7 @@ mod tests {
             size,
             tiles,
             wonders: vec![],
-            deposits: vec![],
+            resources: vec![],
         }
     }
 
@@ -988,7 +988,7 @@ mod tests {
                 size,
                 tiles: tiles.to_vec(),
                 wonders: vec![],
-                deposits: vec![],
+                resources: vec![],
             };
             land.see(packet(&tiles));
             land.shores(texels, all, shore.as_flattened()).unwrap();

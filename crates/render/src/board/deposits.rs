@@ -5,15 +5,19 @@
 //! so outcrops share the board's lighting, shadows, ground-blend skirts, and fog washing without extra
 //! asset fetches. Outcrops are placed only for deposits already present in the seat's filtered [`Sight`].
 use super::pack::{Corner, Level, Model, Pack, Pictures};
-use super::packets::{Deposit, Sight};
+use super::packets::{Resource as Deposit, Sight};
 use super::scatter::{self, from_road};
 use crate::geom;
 use crate::noise::rnd;
 use std::collections::BTreeMap;
-use std::f32::consts::{FRAC_PI_3, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
+use std::sync::OnceLock;
 use wgpu::{Extent3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo};
 
 pub const PACK_NAME: &str = "deposits";
+/// Minimum clearance from a hex's center so no part of a rotated rock cuts into an infantry unit's base disc (radius 10.836).
+pub const UNIT_STAND: f32 = 12.2;
+const HEX_LIMIT: f32 = 29.8;
 const TEX_W: u32 = 256;
 const BAND_H: u32 = 64;
 const TEX_H: u32 = BAND_H * 6;
@@ -1097,9 +1101,139 @@ pub fn install(
     models.install(d, q, PACK_NAME, pack, &copy as Pictures<'_>)
 }
 
+/// 2D convex hull of a model's full mesh footprint, in CCW order, plus its bounding radius.
+struct Footprint {
+    hull: Vec<[f32; 2]>,
+    radius: f32,
+}
+
+fn cross2(o: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+/// Monotone-chain 2D convex hull (CCW) of all vertex XY coordinates in a model.
+fn convex_hull(mut pts: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4);
+    if pts.len() <= 2 {
+        return pts;
+    }
+    let mut lower: Vec<[f32; 2]> = Vec::new();
+    for p in &pts {
+        while lower.len() >= 2 && cross2(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 0. {
+            lower.pop();
+        }
+        lower.push(*p);
+    }
+    let mut upper: Vec<[f32; 2]> = Vec::new();
+    for p in pts.iter().rev() {
+        while upper.len() >= 2 && cross2(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 0. {
+            upper.pop();
+        }
+        upper.push(*p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+fn footprints() -> &'static [[Footprint; 2]; 6] {
+    static FOOTPRINTS: OnceLock<[[Footprint; 2]; 6]> = OnceLock::new();
+    FOOTPRINTS.get_or_init(|| {
+        let (p, _) = pack();
+        let all = [
+            Deposit::Stone,
+            Deposit::Copper,
+            Deposit::Iron,
+            Deposit::Coal,
+            Deposit::Niter,
+            Deposit::Silicon,
+        ];
+        std::array::from_fn(|bi| {
+            let dep = all[bi];
+            std::array::from_fn(|si| {
+                let main = si == 0;
+                let m = &p.models[model_name(dep, main)];
+                let l = &m.levels[0];
+                let pts: Vec<[f32; 2]> = p.corners
+                    [l.corners.start as usize..l.corners.end as usize]
+                    .iter()
+                    .map(|c| [c.position[0], c.position[1]])
+                    .collect();
+                Footprint {
+                    hull: convex_hull(pts),
+                    radius: m.radius,
+                }
+            })
+        })
+    })
+}
+
+fn footprint(deposit: Deposit, main: bool) -> &'static Footprint {
+    &footprints()[band_index(deposit) as usize][usize::from(!main)]
+}
+
+fn hex_edge(p: [f32; 2]) -> f32 {
+    p[0].abs().max(0.5 * p[0].abs() + 0.866_025_4 * p[1].abs())
+}
+
+/// Transform a local XY point exactly as `models.wgsl::placed` does (`at + turned(p * scale, turn)`).
+fn place_xy(p: [f32; 2], at: [f32; 2], scale: f32, turn: f32) -> [f32; 2] {
+    let (s, c) = turn.sin_cos();
+    [
+        at[0] + (c * p[0] - s * p[1]) * scale,
+        at[1] + (s * p[0] + c * p[1]) * scale,
+    ]
+}
+
+fn seg_dist_origin(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if len2 <= 1e-10 {
+        return a[0].hypot(a[1]);
+    }
+    let t = (-(a[0] * ab[0] + a[1] * ab[1]) / len2).clamp(0., 1.);
+    (a[0] + ab[0] * t).hypot(a[1] + ab[1] * t)
+}
+
+/// Exact distance from the hex center `(0, 0)` to the nearest point of the rotated, scaled rock footprint.
+/// Returns `0.0` if the hex center lies inside the footprint.
+pub fn nearest_to_origin(
+    deposit: Deposit,
+    main: bool,
+    local: [f32; 2],
+    scale: f32,
+    turn: f32,
+) -> f32 {
+    let hull = &footprint(deposit, main).hull;
+    let n = hull.len();
+    let mut inside = true;
+    let mut best = f32::MAX;
+    for i in 0..n {
+        let a = place_xy(hull[i], local, scale, turn);
+        let b = place_xy(hull[(i + 1) % n], local, scale, turn);
+        if cross2(a, b, [0., 0.]) < 0. {
+            inside = false;
+        }
+        best = best.min(seg_dist_origin(a, b));
+    }
+    if inside { 0. } else { best }
+}
+
+/// Farthest hex-edge coordinate of any vertex of the rotated, scaled rock footprint.
+fn max_hex_edge(deposit: Deposit, main: bool, local: [f32; 2], scale: f32, turn: f32) -> f32 {
+    footprint(deposit, main)
+        .hull
+        .iter()
+        .map(|&p| hex_edge(place_xy(p, local, scale, turn)))
+        .fold(0f32, f32::max)
+}
+
 /// Place mineral outcrops on `tile` if `sight` reveals a mineral deposit there.
-/// Outcrops keep clear of the center unit stand, roads, rivers, towns, wonders, and any land work
-/// (such as a Mine or Quarry), flanking the work naturally when one stands on the tile.
+/// Outcrops keep their full rotated footprint clear of the center unit stand, hex borders,
+/// roads, rivers, towns, wonders, and any land work (such as a Mine or Quarry), flanking the
+/// work naturally when one stands on the tile.
 #[allow(clippy::too_many_arguments)]
 pub fn outcrops(
     sight: &Sight,
@@ -1113,7 +1247,7 @@ pub fn outcrops(
     if town || wonder {
         return Vec::new();
     }
-    let Some(deposit) = sight.deposit(tile) else {
+    let Some(deposit) = sight.resource(tile) else {
         return Vec::new();
     };
     let [w, _] = sight.size;
@@ -1126,17 +1260,15 @@ pub fn outcrops(
     let base_angle = -0.25 + r(1) * (std::f32::consts::PI + 0.50);
     let mut placed: Vec<Outcrop> = Vec::new();
 
-    for (slot, (main, base_scale, base_radius)) in
-        [(true, 1.12f32, 7.2f32), (false, 1.00f32, 5.1f32)]
-            .into_iter()
-            .enumerate()
-    {
+    for (slot, (main, base_scale)) in [(true, 1.00f32), (false, 0.94f32)].into_iter().enumerate() {
+        let model_r = footprint(deposit, main).radius;
+        let base_turn = r(40 + slot as i64) * TAU;
         let mut chosen = None;
-        'search: for scale_mult in [1.0f32, 0.84] {
-            let scale = base_scale * scale_mult * (0.94 + 0.12 * r(10 + slot as i64));
-            let rad = base_radius * scale;
-            // Try 12 bearings around the hillside shoulder before falling back to the outer rim.
-            for ring_r in [14.6f32, 16.8, 19.2] {
+        'search: for scale_mult in [1.0f32, 0.88, 0.78] {
+            let scale = base_scale * scale_mult * (0.94 + 0.10 * r(10 + slot as i64));
+            let rad = model_r * scale;
+            // Try shoulders from mid-slope outward; exact rotated footprint guarantees clear unit bases and hex bounds.
+            for ring_r in [20.2f32, 22.0, 23.6, 18.6] {
                 for k in 0..12 {
                     let step = if slot == 0 {
                         k as f32 * (TAU / 12.)
@@ -1147,52 +1279,54 @@ pub fn outcrops(
                     let a = base_angle + step + (r(20 + k as i64) - 0.5) * 0.18;
                     let ax = ring_r * a.cos();
                     let ay = ring_r * a.sin();
-                    // Stay comfortably inside the hex.
-                    let edge = ax.abs().max(0.5 * ax.abs() + 0.866_025_4 * ay.abs());
-                    if edge > 28.5 - rad * 0.45 {
-                        continue;
-                    }
-                    // Keep the center unit stand clear.
-                    if ax.hypot(ay) < 11.8 + rad * 0.22 {
-                        continue;
-                    }
                     // On the first pass, avoid tucking the main outcrop straight behind the north hill crest.
-                    if slot == 0 && scale_mult > 0.9 && ay < -10.5 {
+                    if slot == 0 && scale_mult > 0.95 && ay < -10.5 {
                         continue;
                     }
                     // Keep the top-center resource medallion slot clear when possible on the first pass.
-                    if scale_mult > 0.9 && (ax).abs() < 6.5 && (-27. ..-13.).contains(&ay) {
+                    if scale_mult > 0.95 && ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
                         continue;
                     }
                     // Clear of roads on this hex.
-                    if from_road([ax, ay], road) < scatter::ROAD + rad * 0.72 {
+                    if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
                         continue;
                     }
                     // Clear of rivers.
                     let world = [mx + ax, my + ay];
-                    if river(world) < 2.2 + rad * 0.65 {
+                    if river(world) < 2.2 + rad * 0.60 {
                         continue;
                     }
                     // Clear of a Mine, Quarry, or other solid work on this hex.
-                    if from_work([ax, ay]) < rad * 0.65 + 1.5 {
+                    if from_work([ax, ay]) < rad * 0.60 + 1.5 {
                         continue;
                     }
                     // Clear of previously placed outcrops on this hex.
                     if placed.iter().any(|o| {
-                        (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 2.0
+                        (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
                     }) {
                         continue;
                     }
-                    chosen = Some(Outcrop {
-                        tile,
-                        deposit,
-                        main,
-                        at: world,
-                        scale,
-                        turn: r(40 + slot as i64) * TAU,
-                        radius: rad,
-                    });
-                    break 'search;
+                    // Try the tile's natural turn first, then tangential orientation so elongated clusters
+                    // hug the hillside shoulder without encroaching on the unit base or hex edge.
+                    let tangent = a + FRAC_PI_2;
+                    for turn in [base_turn, tangent, tangent + std::f32::consts::PI] {
+                        if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < UNIT_STAND {
+                            continue;
+                        }
+                        if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
+                            continue;
+                        }
+                        chosen = Some(Outcrop {
+                            tile,
+                            deposit,
+                            main,
+                            at: world,
+                            scale,
+                            turn,
+                            radius: rad,
+                        });
+                        break 'search;
+                    }
                 }
             }
         }
@@ -1208,14 +1342,14 @@ mod tests {
     use super::*;
     use legatum_core::types::{PlayerId, Terrain};
 
-    fn test_sight(deposits: Vec<(u32, Deposit)>) -> Sight {
+    fn test_sight(resources: Vec<(u32, Deposit)>) -> Sight {
         Sight {
             format: super::super::packets::FORMAT,
             seat: PlayerId(0),
-            size: [4, 4],
-            tiles: vec![Some((Terrain::Hills, true, 0)); 16],
+            size: [12, 10],
+            tiles: vec![Some((Terrain::Hills, true, 0)); 120],
             wonders: vec![],
-            deposits,
+            resources,
         }
     }
 
@@ -1303,7 +1437,7 @@ mod tests {
         assert!(outcrops(&sight, 5, true, false, 0, |_| f32::MAX, |_| f32::MAX).is_empty());
         assert!(outcrops(&sight, 5, false, true, 0, |_| f32::MAX, |_| f32::MAX).is_empty());
         // Copper hill gets outcrops clear of center, road, river, and mine.
-        let [mx, my] = geom::center(5 % 4, 5 / 4);
+        let [mx, my] = geom::center(5, 0);
         let road = 0b001001; // east-west road across the hex
         let work = |[ax, ay]: [f32; 2]| (ax).hypot(ay + 20.) - 10.;
         let river = |[_, y]: [f32; 2]| (y - (my + 26.)).abs();
@@ -1311,10 +1445,94 @@ mod tests {
         assert!(!list.is_empty());
         for o in &list {
             let local = [o.at[0] - mx, o.at[1] - my];
-            assert!(local[0].hypot(local[1]) >= 11.8);
-            assert!(from_road(local, road) >= scatter::ROAD + o.radius * 0.72);
-            assert!(work(local) >= o.radius * 0.65 + 1.5);
-            assert!(river(o.at) >= 2.2 + o.radius * 0.65);
+            assert!(
+                nearest_to_origin(o.deposit, o.main, local, o.scale, o.turn) >= UNIT_STAND,
+                "outcrop entered unit stand: {o:?}"
+            );
+            assert!(from_road(local, road) >= scatter::ROAD + o.radius * 0.65);
+            assert!(work(local) >= o.radius * 0.60 + 1.5);
+            assert!(river(o.at) >= 2.2 + o.radius * 0.60);
+        }
+    }
+
+    #[test]
+    fn full_turned_footprint_clears_unit_stand_for_all_six_minerals_at_every_turn() {
+        let (p, _) = pack();
+        let all = [
+            Deposit::Stone,
+            Deposit::Copper,
+            Deposit::Iron,
+            Deposit::Coal,
+            Deposit::Niter,
+            Deposit::Silicon,
+        ];
+        // Verify brute-force transformed mesh corners match nearest_to_origin across all 6 minerals & 72 turn angles.
+        for dep in all {
+            for main in [true, false] {
+                let m = &p.models[model_name(dep, main)];
+                let l = &m.levels[0];
+                let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
+                for step in 0..72 {
+                    let turn = step as f32 * (TAU / 72.);
+                    let local = [21.5, 4.0];
+                    let scale = 1.0;
+                    let exact = nearest_to_origin(dep, main, local, scale, turn);
+                    let brute_min_corner = slice
+                        .iter()
+                        .map(|c| {
+                            let w = place_xy([c.position[0], c.position[1]], local, scale, turn);
+                            w[0].hypot(w[1])
+                        })
+                        .fold(f32::MAX, f32::min);
+                    assert!(
+                        exact <= brute_min_corner + 1e-3,
+                        "{dep:?} main={main} turn={turn}: hull dist {exact} exceeded corner {brute_min_corner}"
+                    );
+                }
+            }
+        }
+        // Check actual placement across 120 tiles (including (8, 6) = tile 80) for every mineral:
+        // every placed outcrop's full rotated mesh clears the Spearman/infantry stand (10.836 < UNIT_STAND)
+        // and stays inside the hex.
+        for dep in all {
+            let resources: Vec<(u32, Deposit)> = (0..120).map(|t| (t, dep)).collect();
+            let sight = test_sight(resources);
+            let mut count = 0usize;
+            for tile in 0..120u32 {
+                let [mx, my] = geom::center(tile as i32 % 12, tile as i32 / 12);
+                let list = outcrops(&sight, tile, false, false, 0, |_| f32::MAX, |_| f32::MAX);
+                assert!(!list.is_empty(), "{dep:?} tile {tile} placed no outcrop");
+                for o in list {
+                    count += 1;
+                    let local = [o.at[0] - mx, o.at[1] - my];
+                    let m = &p.models[o.model()];
+                    let l = &m.levels[0];
+                    let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
+                    // Check every single triangle edge & corner of the rotated mesh against the unit stand and hex border.
+                    for c in slice {
+                        let w = place_xy([c.position[0], c.position[1]], local, o.scale, o.turn);
+                        let r = w[0].hypot(w[1]);
+                        assert!(
+                            r >= UNIT_STAND - 1e-3,
+                            "{dep:?} tile {tile} main={} vertex r={r:.2} < UNIT_STAND ({UNIT_STAND})",
+                            o.main
+                        );
+                        assert!(
+                            hex_edge(w) <= HEX_LIMIT + 1e-2,
+                            "{dep:?} tile {tile} main={} vertex outside hex: {}",
+                            o.main,
+                            hex_edge(w)
+                        );
+                    }
+                    let dist = nearest_to_origin(o.deposit, o.main, local, o.scale, o.turn);
+                    assert!(
+                        dist >= UNIT_STAND - 1e-3,
+                        "{dep:?} tile {tile} main={} nearest edge {dist:.2} < UNIT_STAND ({UNIT_STAND})",
+                        o.main
+                    );
+                }
+            }
+            assert!(count >= 120, "{dep:?} placed too few outcrops: {count}");
         }
     }
 }

@@ -673,16 +673,16 @@ test.describe('optional Rust map surface', () => {
         const store = (window as unknown as Host).legatum, s = store.getState();
         const views = [...s.views!], v = views[s.seat], fresh = s.client!.view(v.me);
         if (fresh.tiles === v.tiles || JSON.stringify(fresh) !== JSON.stringify(v)) throw Error('Expected fresh seat projection');
-        const minerals = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+        const drawn = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
         const wonders: [number, string][] = [];
-        const deposits: [number, string][] = [];
+        const resources: [number, string][] = [];
         const tiles = v.tiles.map((t, i) => {
           if (!t.explored) return null;
           if (t.wonder) wonders.push([i, t.wonder]);
-          if (t.resource && minerals.has(t.resource)) deposits.push([i, t.resource]);
+          if (t.resource && drawn.has(t.resource)) resources.push([i, t.resource]);
           return [t.terrain, t.visible, [0, 5, 4, 3, 2, 1].reduce((all, side, d) => ((t.river ?? 0) >> d & 1 ? all | 1 << side : all), 0)];
         });
-        const packet = { format: 5, seat: v.me, size: [v.width, v.height], tiles, ...(wonders.length ? { wonders } : {}), ...(deposits.length ? { deposits } : {}) };
+        const packet = { format: 5, seat: v.me, size: [v.width, v.height], tiles, ...(wonders.length ? { wonders } : {}), ...(resources.length ? { resources } : {}) };
         // No replay holds in this stationary opening. Use the same public fields as the perspective probe.
         const sites: [number, number, number, number, string, number, number, number][] = [];
         for (const c of v.cities) {
@@ -795,16 +795,16 @@ test.describe('optional Rust map surface', () => {
           const upload = WebMap.prototype[method];
           WebMap.prototype[method] = function (...args) {
             const s = window.legatum.getState();
-            const v = s.views[s.seat], wonders = [], deposits = [];
-            const minerals = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+            const v = s.views[s.seat], wonders = [], resources = [];
+            const drawn = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
             const tiles = v.tiles.map((t, i) => {
               if (!t.explored) return null;
               if (t.wonder) wonders.push([i, t.wonder]);
-              if (t.resource && minerals.has(t.resource)) deposits.push([i, t.resource]);
+              if (t.resource && drawn.has(t.resource)) resources.push([i, t.resource]);
               return [t.terrain, t.visible, [0, 5, 4, 3, 2, 1].reduce((all, side, d) => (t.river ?? 0) >> d & 1 ? all | 1 << side : all, 0)];
             });
             // Compare the entire wire value so even extra fields or duplicate keys fail.
-            const expected = { format: 5, seat: v.me, size: [v.width, v.height], tiles, ...(wonders.length ? { wonders } : {}), ...(deposits.length ? { deposits } : {}) };
+            const expected = { format: 5, seat: v.me, size: [v.width, v.height], tiles, ...(wonders.length ? { wonders } : {}), ...(resources.length ? { resources } : {}) };
             let matches = args.length === 1;
             if (method === 'update_cities') {
               // This paused observer has no replay reservations. Only cities on

@@ -87,14 +87,16 @@ function borders({ view: { tiles, width, height }, moments }: RenderInput) {
 /** The form of all the packets: `FORMAT` in crates/render/src/board/packets.rs. Whoever changes what one of them holds raises both together. */
 const FORMAT = 5;
 
-/** Mineral deposits that show as rock outcrops in the 3D ground (bonus and tech-revealed strategic only). */
-const MINERAL_DEPOSITS: ReadonlySet<string> = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+/** Surface resources drawn by the 3D board (format 5 `resources` allow-list). */
+const DRAWN_RESOURCES: ReadonlySet<string> = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+/** Drawn resources limited to tiles currently in sight (never remembered fog); ready for live-only kinds like Fish. */
+const LIVE_ONLY_RESOURCES: ReadonlySet<string> = new Set();
 
 // Matches legatum_render::board::packets::Sight. Only terrain, fog, wonders, and
-// seat-visible mineral deposits cross this boundary. Unknown tiles have no fields to inspect or serialize.
+// seat-visible drawn resources cross this boundary. Unknown tiles have no fields to inspect or serialize.
 export function terrainRevision(view: RenderInput['view']): string {
   const wonders: [number, string][] = [];
-  const deposits: [number, string][] = [];
+  const resources: [number, string][] = [];
   return JSON.stringify({
     format: FORMAT,
     seat: view.me,
@@ -102,11 +104,13 @@ export function terrainRevision(view: RenderInput['view']): string {
     tiles: view.tiles.map((t, i) => {
       if (!t.explored) return null;
       if (t.wonder) wonders.push([i, t.wonder]);
-      if (t.resource && MINERAL_DEPOSITS.has(t.resource)) deposits.push([i, t.resource]);
+      if (t.resource && DRAWN_RESOURCES.has(t.resource) && (!LIVE_ONLY_RESOURCES.has(t.resource) || t.visible)) {
+        resources.push([i, t.resource]);
+      }
       return [t.terrain, t.visible, edges(t.river ?? 0)];
     }),
     ...(wonders.length ? {wonders} : {}),
-    ...(deposits.length ? {deposits} : {}),
+    ...(resources.length ? {resources} : {}),
   });
 }
 

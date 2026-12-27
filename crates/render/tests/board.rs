@@ -1355,8 +1355,9 @@ fn desert_hill_keeps_sand_colour_without_stone_or_green_tint() {
     );
 }
 
-/// Mineral outcrops appear only on tiles whose seat view names a deposit, show distinct mineral
-/// colours per kind, fade properly when only remembered, and are rejected on unexplored tiles.
+/// Mineral outcrops appear only on tiles whose seat view names a resource, show distinct visible
+/// outcrops on every mineral's own tile in both sight and remembered fog, wash their outcrop pixels
+/// in fog, and disappear cleanly on seat switch.
 #[test]
 fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
     let Some(gpu) = gpu() else {
@@ -1375,7 +1376,7 @@ fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
             })
             .collect::<Vec<_>>()
     };
-    let deposits = [
+    let resources = [
         (4 * SIZE[0] + 3, "Stone"),
         (4 * SIZE[0] + 4, "Copper"),
         (4 * SIZE[0] + 5, "Iron"),
@@ -1388,14 +1389,14 @@ fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
         (((SIZE[1] - 1) as f32 * 54. + 72.) / 2.).ceil() as u32,
     ];
     let dry = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
-    let make = |live: bool, deps: &[(i32, &str)]| {
+    let make = |live: bool, res: &[(i32, &str)]| {
         let packet = serde_json::json!({
             "format": FORMAT,
             "seat": 0,
             "size": SIZE,
             "tiles": tiles_for(live),
             "wonders": [],
-            "deposits": deps,
+            "resources": res,
         })
         .to_string();
         small_board(&gpu, &packet, (size, dry.clone()))
@@ -1407,38 +1408,87 @@ fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
         50.,
         0.,
     ];
-    let mut plain = make(true, &[]);
-    let mut revealed = make(true, &deposits);
-    let mut remembered = make(false, &deposits);
-    let img_plain = see(&gpu, &mut plain, view);
-    let img_revealed = see(&gpu, &mut revealed, view);
-    let img_remembered = see(&gpu, &mut remembered, view);
-    let diff = |a: &image::RgbaImage, b: &image::RgbaImage| {
-        a.pixels()
-            .zip(b.pixels())
-            .filter(|(p, q)| (0..3).any(|k| p[k].abs_diff(q[k]) > 8))
-            .count()
+    let mut plain_live = make(true, &[]);
+    let mut revealed_live = make(true, &resources);
+    let mut plain_fog = make(false, &[]);
+    let mut revealed_fog = make(false, &resources);
+    let across = plain_live
+        .set_view([view[0], view[1]], view[2], view[3], view[4], [720., 450.])
+        .unwrap();
+    let img_plain_live = see(&gpu, &mut plain_live, view);
+    let img_revealed_live = see(&gpu, &mut revealed_live, view);
+    let img_plain_fog = see(&gpu, &mut plain_fog, view);
+    let img_revealed_fog = see(&gpu, &mut revealed_fog, view);
+    let pixel_diff = |a: image::Rgba<u8>, b: image::Rgba<u8>, thresh: u8| {
+        (0..3).any(|k| a[k].abs_diff(b[k]) > thresh)
     };
-    assert!(
-        diff(&img_plain, &img_revealed) > 4_000,
-        "revealed mineral outcrops must visibly show on hills"
-    );
-    assert!(
-        diff(&img_revealed, &img_remembered) > 100_000,
-        "remembered mineral hills must wash into fog"
-    );
-    // Switching to another seat without revealed deposits removes every outcrop cleanly.
-    let no_deps = serde_json::json!({
+
+    // Check each mineral tile individually inside its own projected screen bounding box against its plain control.
+    for &(tile, kind) in &resources {
+        let [mx, my] = middle(tile);
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for (dx, dy, dz) in [
+            (-28., -28., 0.),
+            (28., -28., 0.),
+            (-28., 28., 0.),
+            (28., 28., 0.),
+            (-28., -28., 20.),
+            (28., 28., 20.),
+        ] {
+            let p = across.project_point3(glam::vec3(mx + dx, my + dy, dz));
+            let u = ((0.5 + 0.5 * p.x) * 1440. - 0.5).clamp(0., 1439.) as u32;
+            let v = ((0.5 - 0.5 * p.y) * 900. - 0.5).clamp(0., 899.) as u32;
+            x0 = x0.min(u);
+            y0 = y0.min(v);
+            x1 = x1.max(u);
+            y1 = y1.max(v);
+        }
+        let mut live_outcrop = 0usize;
+        let mut fog_outcrop = 0usize;
+        let mut washed_outcrop = 0usize;
+        for v in y0..=y1 {
+            for u in x0..=x1 {
+                let pl = *img_plain_live.get_pixel(u, v);
+                let rl = *img_revealed_live.get_pixel(u, v);
+                let pf = *img_plain_fog.get_pixel(u, v);
+                let rf = *img_revealed_fog.get_pixel(u, v);
+                if pixel_diff(pl, rl, 10) {
+                    live_outcrop += 1;
+                    if pixel_diff(rl, rf, 10) {
+                        washed_outcrop += 1;
+                    }
+                }
+                if pixel_diff(pf, rf, 8) {
+                    fog_outcrop += 1;
+                }
+            }
+        }
+        assert!(
+            live_outcrop >= 120,
+            "{kind} (tile {tile}) live outcrop too faint vs plain control: only {live_outcrop} pixels"
+        );
+        assert!(
+            fog_outcrop >= 100,
+            "{kind} (tile {tile}) remembered outcrop missing vs plain fog control: only {fog_outcrop} pixels"
+        );
+        assert!(
+            washed_outcrop * 2 >= live_outcrop,
+            "{kind} (tile {tile}) outcrop pixels did not wash in fog: {washed_outcrop} / {live_outcrop}"
+        );
+    }
+
+    // Switching to another seat without revealed resources removes every outcrop cleanly.
+    let no_res = serde_json::json!({
         "format": FORMAT,
         "seat": 1,
         "size": SIZE,
         "tiles": tiles_for(true),
         "wonders": [],
-        "deposits": [],
+        "resources": [],
     })
     .to_string();
-    revealed.update(&gpu.device, &no_deps).unwrap();
-    revealed
+    revealed_live.update(&gpu.device, &no_res).unwrap();
+    revealed_live
         .update_shores(
             &gpu.device,
             &gpu.queue,
@@ -1447,10 +1497,14 @@ fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
             &dry,
         )
         .unwrap();
-    let img_cleared = see(&gpu, &mut revealed, view);
+    let img_cleared = see(&gpu, &mut revealed_live, view);
+    let cleared_diff = img_plain_live
+        .pixels()
+        .zip(img_cleared.pixels())
+        .filter(|(a, b)| pixel_diff(**a, **b, 8))
+        .count();
     assert_eq!(
-        diff(&img_plain, &img_cleared),
-        0,
-        "switching to a seat without revealed deposits must leave no outcrops"
+        cleared_diff, 0,
+        "switching to a seat without revealed resources must leave no outcrops"
     );
 }

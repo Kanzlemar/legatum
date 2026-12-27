@@ -185,10 +185,10 @@ it('sends only visible mineral deposits on explored tiles and omits organic or u
     tile({ terrain: 'Hills', explored: false, visible: false, resource: 'Coal' }),
   ];
   surface.draw(frame(surface, land(tiles)));
-  expect(sent(boot.map.update).deposits).toEqual([[0, 'Copper'], [1, 'Iron'], [4, 'Silicon']]);
-  // Removing Iron (e.g. a seat without Iron Working) removes it from deposits.
+  expect(sent(boot.map.update).resources).toEqual([[0, 'Copper'], [1, 'Iron'], [4, 'Silicon']]);
+  // Removing Iron (e.g. a seat without Iron Working) removes it from resources.
   surface.draw(frame(surface, land(tiles.map((t, i) => i === 1 ? { ...t, resource: null } : t))));
-  expect(sent(boot.map.update).deposits).toEqual([[0, 'Copper'], [4, 'Silicon']]);
+  expect(sent(boot.map.update).resources).toEqual([[0, 'Copper'], [4, 'Silicon']]);
   surface.dispose();
 });
 

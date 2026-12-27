@@ -116,7 +116,7 @@ pub struct Board {
     /// Whether what stands on the land has changed since [`Self::settle`].
     unsettled: bool,
     hexes_changed: bool,
-    deposits_installed: bool,
+    deposits_tried: bool,
     shown: [ground::Shown; 2],
     crowds: [Crowd; 2],
 }
@@ -314,7 +314,7 @@ impl Board {
             bridges_changed: false,
             unsettled: false,
             hexes_changed: false,
-            deposits_installed: false,
+            deposits_tried: false,
             shown: Default::default(),
             crowds: Default::default(),
         }
@@ -927,15 +927,15 @@ impl Board {
     }
 
     fn lay(&mut self, d: &Device, q: &Queue, most: usize) {
-        if !self.deposits_installed
+        if !self.deposits_tried
             && self
                 .land
                 .sight
                 .as_ref()
-                .is_some_and(|s| !s.deposits.is_empty())
-            && deposits::install(d, q, &mut self.models).is_ok()
+                .is_some_and(|s| !s.resources.is_empty())
         {
-            self.deposits_installed = true;
+            self.deposits_tried = true;
+            let _ = deposits::install(d, q, &mut self.models);
         }
         if std::mem::take(&mut self.unsettled) {
             self.settle();
@@ -1052,7 +1052,7 @@ impl Board {
         let river = |[x, y]: [f32; 2]| self.land.river_from(x, y);
         let tile_outcrops: BTreeMap<usize, Vec<deposits::Outcrop>> = known
             .iter()
-            .map(|&i| {
+            .filter_map(|&i| {
                 let list = deposits::outcrops(
                     sight,
                     i as u32,
@@ -1062,7 +1062,7 @@ impl Board {
                     |at| from_work(i, at),
                     river,
                 );
-                (i, list)
+                (!list.is_empty()).then_some((i, list))
             })
             .collect();
         let from_deposit = |i: usize, at: [f32; 2]| {
