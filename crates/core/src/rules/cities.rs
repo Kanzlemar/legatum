@@ -89,7 +89,7 @@ fn is_city_order(order: &Order) -> bool {
             | Order::SetResearchQueue { .. }
             | Order::SetResearchGoal { .. }
             | Order::SetScienceConversion { .. }
-    )
+    ) || crate::provinces::is_province_order(order)
 }
 
 fn owned_city(state: &GameState, player: PlayerId, city: CityId) -> Result<&City, String> {
@@ -159,6 +159,9 @@ fn check_order(
     };
     if !p.alive {
         return Err(format!("{} has been eliminated", p.name));
+    }
+    if crate::provinces::is_province_order(order) {
+        return crate::provinces::check_order(state, player, order);
     }
     let supply = || {
         if planning {
@@ -366,9 +369,20 @@ fn apply_order(
     bought: &mut BTreeSet<CityId>,
     events: &mut Vec<Event>,
 ) {
+    if crate::provinces::is_province_order(order) {
+        crate::provinces::apply_order(state, player, order, events);
+        return;
+    }
     match *order {
         Order::Raze { city, razing } => {
-            state.cities.get_mut(&city).expect("checked").razing = razing;
+            let c = state.cities.get_mut(&city).expect("checked");
+            c.razing = razing;
+            if razing {
+                c.disposition = crate::provinces::CityDisposition::Annexed;
+                c.province_seat = false;
+                c.province_programme = None;
+                c.province_pattern.clear();
+            }
         }
         Order::SetProduction { city, item } => {
             let egypt = egypt_building(state, &state.cities[&city], item);
@@ -1286,6 +1300,11 @@ pub(crate) fn found_city_at(
             resistance: 0,
             razing: false,
             campaign_reinforcement: None,
+            province_seat: false,
+            province_programme: None,
+            province_pattern: Vec::new(),
+            province_manual_override: false,
+            disposition: crate::provinces::CityDisposition::Annexed,
         },
     );
     // The centre is always the new city's (it may have been another own city's grown tile);
@@ -1441,7 +1460,18 @@ pub(crate) fn process_cities_recorded(
     state: &mut GameState,
     events: &mut Vec<Event>,
 ) -> BTreeMap<PlayerId, i32> {
+    process_cities_recorded_with_manual(state, &BTreeSet::new(), events)
+}
+
+/// Like [`process_cities_recorded`], honoring explicit manual production orders (including empty
+/// queues) submitted this turn so provincial scheduling does not immediately overwrite them.
+pub(crate) fn process_cities_recorded_with_manual(
+    state: &mut GameState,
+    manual_prod: &BTreeSet<CityId>,
+    events: &mut Vec<Event>,
+) -> BTreeMap<PlayerId, i32> {
     crate::diplomacy::cancel_lapsed_gpt_deals(state);
+    crate::provinces::schedule_member_builds_except(state, manual_prod);
     let CitySnapshot {
         yields,
         corridor_in,
@@ -1462,7 +1492,7 @@ pub(crate) fn process_cities_recorded(
     let mut production: BTreeMap<PlayerId, i32> = BTreeMap::new();
     for (id, y) in &yields {
         let c = &state.cities[id];
-        if c.resistance == 0 {
+        if c.resistance == 0 && !crate::provinces::is_unannexed_outpost(state, c) {
             let total = production.entry(c.owner).or_default();
             *total = total.saturating_add(y.production.max(0));
         }
@@ -1470,7 +1500,9 @@ pub(crate) fn process_cities_recorded(
 
     for id in &wonder_race_order(state, &yields) {
         let y = &yields[id];
-        if state.cities[id].resistance > 0 {
+        if state.cities[id].resistance > 0
+            || crate::provinces::is_unannexed_outpost(state, &state.cities[id])
+        {
             continue;
         }
         // All cities use the same pre-growth yield snapshot. Egypt diverts only this turn's
@@ -2098,6 +2130,7 @@ fn complete_item_for(
                 state.player_mut(owner).great_work_completed = Some(building);
                 resolve_wonder_race(state, id, owner, building, events);
             }
+            crate::provinces::on_building_completed(state, id, building, events);
         }
     }
     events.push(Event::ProductionCompleted {
@@ -2730,6 +2763,19 @@ pub fn buy_tile_slot_check<R: crate::economy::Reason>(state: &GameState, city: &
     }
     if city.resistance > 0 {
         return Some(R::word(|| format!("{} is resisting occupation", city.name)));
+    }
+    if crate::provinces::is_occupied_outpost(state, city) {
+        return Some(R::word(|| {
+            format!(
+                "{} is an Occupied outpost; annex it first to buy tiles",
+                city.name
+            )
+        }));
+    }
+    if crate::provinces::is_pending_disposition(state, city) {
+        return Some(R::word(|| {
+            format!("Choose Annex, Occupy, or Raze for {} first", city.name)
+        }));
     }
     None
 }
