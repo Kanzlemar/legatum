@@ -164,5 +164,41 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
                     shutil.move(str(backup), str(pkg_dir))
 
 
+    def test_key_ignores_worktree_orchestration_env_vars(self):
+        base_cmd = [
+            sys.executable,
+            str(SCRIPT),
+            "--crate",
+            "legatum-wasm",
+            "--profile-args=--profile wasm-ci",
+            "--no-opt=1",
+            "--script",
+            "scripts/build-wasm.sh",
+        ]
+        env1 = os.environ.copy()
+        env1["CARGO_TARGET_DIR"] = "/tmp/target-alpha"
+        env1["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-alpha"
+        env1["CARGO_BUILD_JOBS"] = "4"
+        env1["RUST_TEST_THREADS"] = "2"
+        env1["RUSTC_WRAPPER"] = ""
+        env1.pop("RUSTFLAGS", None)
+
+        env2 = env1.copy()
+        env2["CARGO_TARGET_DIR"] = "/tmp/target-beta"
+        env2["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-beta"
+        env2["CARGO_BUILD_JOBS"] = "8"
+        env2["RUST_TEST_THREADS"] = "6"
+        env2["RUSTC_WRAPPER"] = shutil.which("env") or ""
+
+        env3 = env1.copy()
+        env3["RUSTFLAGS"] = "-C target-feature=+simd128"
+
+        k1 = subprocess.check_output(base_cmd, cwd=ROOT, env=env1, text=True).strip()
+        k2 = subprocess.check_output(base_cmd, cwd=ROOT, env=env2, text=True).strip()
+        k3 = subprocess.check_output(base_cmd, cwd=ROOT, env=env3, text=True).strip()
+        self.assertEqual(k1, k2)
+        self.assertNotEqual(k1, k3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,7 +26,10 @@ INCLUDE_MANIFEST = re.compile(
     r'\binclude_(?:str|bytes)!\s*\(\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"\s*,?\s*\)\s*,?\s*\)'
 )
 ENV_KEEP = re.compile(r'^(CARGO|RUST|LEGATUM_WASM|CC=|CXX=|AR=|CFLAGS=|CXXFLAGS=|LDFLAGS=|PKG_CONFIG)')
-ENV_SKIP = re.compile(r'^LEGATUM_WASM_CACHE_(?:DIR|PRUNE)=')
+ENV_SKIP = re.compile(
+    r'^(?:LEGATUM_WASM_CACHE_(?:DIR|PRUNE)|CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|'
+    r'CARGO_BUILD_JOBS|RUST_TEST_THREADS|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_TERM_[A-Z0-9_]+)='
+)
 
 
 def run_text(cmd, *, optional=False):

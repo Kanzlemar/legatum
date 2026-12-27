@@ -96,7 +96,11 @@ if [ -n "$cache_entry" ]; then
   cp -a "$out_dir/." "$cache_tmp/pkg/"
   cache_manifest "$cache_tmp/pkg" > "$cache_tmp/manifest"
   printf '%s\n' "$cache_key" > "$cache_tmp/key"
-  mv "$cache_tmp" "$cache_entry"
+  if [ ! -e "$cache_entry" ]; then
+    mv "$cache_tmp" "$cache_entry" 2>/dev/null || rm -rf "$cache_tmp"
+  else
+    rm -rf "$cache_tmp"
+  fi
   prune_cache
 fi
 
