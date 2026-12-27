@@ -37,6 +37,7 @@ import { closeTips } from './Tip';
 import { CapitalNote, CapitalStarGlyph, KickerDot } from './CapitalStar';
 import { capitalLine, capitalMark, replacementKickerLine, unseated } from '../capitalMark';
 import { hallCardText, hallStands } from './goalText';
+import { missionsOn } from '../missions/model';
 import { lockedWonders, otherWonderSite, yamRelayHint } from '../wonderLocks';
 import { captureBounty } from '../foreignCity';
 import { foodTakenBy, GOAL_CITY_ICON, goalCitiesAt, goalCityLine, tombCityNote, tombOnAfterOrders } from '../goalCities';
@@ -119,11 +120,11 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
   const wallsUpgradesLeft = repairing ? 1 : Math.max(0, MAX_WALL_UPGRADES - (city.walls_upgrades ?? 0));
   /** The name of the `nth` (1-based) Upgrade Walls in the plan: each queued copy adds the next +10%. */
   const nthWallsUpgradeName = (nth: number): string => wallsUpgradeName((city.walls_upgrades ?? 0) + nth - 1, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === city.owner)?.faction), repairing && nth === 1);
-  const industryMode = isIndustryMode(view);
-  const summaryOf = (item: ProductionItem, faction?: Faction): string => !isUpgradeWalls(item) ? itemSummary(item, faction, industryMode)
+  const industryMode = isIndustryMode(view), missions = missionsOn(view);
+  const summaryOf = (item: ProductionItem, faction?: Faction): string => !isUpgradeWalls(item) ? itemSummary(item, faction, industryMode, missions)
     : repairing ? `Repairs the ${baseItemName({ kind: 'Building', building: 'Walls' }, faction)} to ${city.walls_max_hp}` : `+10% ${baseItemName({ kind: 'Building', building: 'Walls' }, faction)} health (stacks up to +50%)`;
   // The owner's own Walls name in every sentence; the repair timing lives in the Guide (#2183).
-  const descriptionOf = (item: ProductionItem, faction?: Faction): string => !isUpgradeWalls(item) ? itemDescription(item, faction, industryMode)
+  const descriptionOf = (item: ProductionItem, faction?: Faction): string => !isUpgradeWalls(item) ? itemDescription(item, faction, industryMode, missions)
     : repairing ? `Restores the ${baseItemName({ kind: 'Building', building: 'Walls' }, faction)} to ${city.walls_max_hp} right away.`
     : `Adds +10% ${baseItemName({ kind: 'Building', building: 'Walls' }, faction)} health (up to +50%) and repairs ${baseItemName({ kind: 'Building', building: 'Walls' }, faction) === 'Walls' ? 'them' : 'it'} at once.`;
   /** The production meter's label is one line, so an improvement or a placed site uses the short form ("Quarry, Stone NE", "Yam Relay Station W"). */
@@ -819,9 +820,9 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
     const vs = owner ? pieceComparison(owner.faction, o.item, againstCost !== null ? { now: o.cost, was: againstCost } : null) : null;
     const description = descriptionOf(o.item, owner?.faction);
     // Upgrade Walls' text is computed for this city, so its static card text would repeat it.
-    const cardText = isUpgradeWalls(o.item) ? description : itemCardText(o.item, owner?.faction, industryMode);
+    const cardText = isUpgradeWalls(o.item) ? description : itemCardText(o.item, owner?.faction, industryMode, missions);
     const fullCopy = cardText === description ? description : `${cardText} ${description}`;
-    const hallDetail = o.item.kind === 'Building' && o.item.building === 'YamRelayStation' ? hallCardText() : null;
+    const hallDetail = o.item.kind === 'Building' && o.item.building === 'YamRelayStation' ? hallCardText(missions) : null;
     const growthTurns = city.population < 6 ? after?.turns_to_six_after : after?.turns_to_eight_after;
     const farmGrowth = o.fertilizer_food && city.population < 8 && growthTurns != null
       ? `With Fertilizer Works today, population ${city.population < 6 ? 6 : 8} in ${growthTurns} turn${growthTurns === 1 ? '' : 's'} at current yields.` : null;

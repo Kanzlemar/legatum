@@ -2,7 +2,7 @@ import type { UnitIntroCard } from './unitIntroModel';
 import { upperFirst, verbFor } from '../plural';
 import type { NamingCard } from './naming';
 import type { BuildingKind, CityView, Event, Faction, Hex, PlayerId, PlayerView, ProductionItem, Resource, RuinReward, TeamId, TileContestRule, TreatyKind, UnitKind, Wonder } from '../types';
-import { ageName, BUILDING_NAME, BUILDING_STATS, buildingCardStats, FACTION_GOAL, factionGoalVp, RULES, TECH_NAME, isGreatWork, itemName, theName, wallLevelLabel, isNoGoldPlayer } from '../data';
+import { ageName, BUILDING_NAME, BUILDING_STATS, buildingCardStats, FACTION_GOAL, RULES, TECH_NAME, isGreatWork, itemName, theName, wallLevelLabel, isNoGoldPlayer } from '../data';
 import { TECH_QUOTE } from '../techQuotes';
 import { claimedTile, growthUnlocks } from '../milestones';
 import { yieldsText } from '../cityProgress';
@@ -16,7 +16,7 @@ import { unlockCardFor, type UnlockCard } from './unlockCard';
 import { eraUpCardFor, type EraUpCard } from './eraUp';
 import { scoreCheckFor, type ScoreCheckCard } from './scoreCheckCards';
 import { missionText, missionTree, type MissionText } from '../missions/catalog';
-import { chapterRule, missionsOn, openMissions } from '../missions/model';
+import { chapterRule, goalVpIn, missionsOn, openMissions } from '../missions/model';
 import { eraName } from '../ui/eraResearch';
 import { cardTitle, howSentence } from './ageCardText';
 import { KEPT, heldWith, ownHeldWith, vpCardFor, type VpCard, type VpGain } from './vpCards';
@@ -394,7 +394,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         if (team.has(e.player)) break; // Egypt's own team ordered it: the report line is enough.
         const left = Math.max(0, RULES.tombTurns - e.turns);
         publicCard(i, e.player, { tier: 'major', at: siteOf(e.player) ?? capital(e.player), goalMark: GOAL_CITY_ICON.tomb, title: 'The Royal Tomb', kicker: Empire(e.player),
-          effect: `${Empire(e.player)} is building its Royal Tomb${tombSiteOf(e.player) ? ` in ${tombSiteOf(e.player)!.name}` : ''}: ${factionGoalVp('Egypt')} VP to whoever holds the city. ${left} ${left === 1 ? 'turn' : 'turns'} of work left.`,
+          effect: `${Empire(e.player)} is building its Royal Tomb${tombSiteOf(e.player) ? ` in ${tombSiteOf(e.player)!.name}` : ''}${goalVpIn(after, 'Egypt') ? `: ${goalVpIn(after, 'Egypt')} VP to whoever holds the city` : ''}. ${left} ${left === 1 ? 'turn' : 'turns'} of work left.`,
           lore: 'The valley falls quiet while the tomb is cut.',
           details: ['Its cities do not build or grow while the work is on. It may pause and keep its count.'], deltas: [] });
         break;
@@ -695,7 +695,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
       case 'VeteranRetired':
         // The last retirement is the goal's own legendary card (above): only the ones before it get a card.
         if (e.retired < e.of) push(i, e.player, { tier: 'major', at: cities.get(e.city)?.pos ?? null, title: 'A veteran retires with honour', kicker: 'Honour the Veterans',
-          effect: `${e.retired} of ${e.of} retired`, lore: 'He earned his rest. His service is recorded.', details: [`${e.of - e.retired} more to retire for +2 VP, kept for good.`], deltas: [], emblem: 'milestone' });
+          effect: `${e.retired} of ${e.of} retired`, lore: 'He earned his rest. His service is recorded.', details: [`${e.of - e.retired} more to retire${missionsOn(after) ? '' : ' for +2 VP, kept for good'}.`], deltas: [], emblem: 'milestone' });
         break;
       case 'FactionGoalLost': {
         const lostKind = goalCityKindOf(e.faction);

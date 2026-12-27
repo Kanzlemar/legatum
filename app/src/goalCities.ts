@@ -6,7 +6,7 @@
 // Rules live in the core (`goals.rs`); nothing here decides who scores.
 import { goalVpIn } from './missions/model';
 import { isUnseated } from './capitalMark';
-import { RULES, factionGoalVp } from './data';
+import { RULES } from './data';
 import { empireIfMet, empireOfPlayer } from './empires';
 import { verbFor } from './plural';
 import { withThe } from './resources';
@@ -227,7 +227,7 @@ export function atFullHealth(view: Pick<PlayerView, 'units'>, unit: UnitId | nul
 /** What a site that counts is, in one line (the settle legend's key and the no-site note). */
 export const COLONIA_SITE_RULE = `A site counts if it is within ${tiles(COLONIA_REACH)} of a rival's land.`;
 /** The legend line for the gilt ring. */
-export const COLONIA_RING_KEY = `Gilt ring: founds your Colonia Victrix (+${factionGoalVp('Rome')} VP)`;
+export const coloniaRingKey = (view: PlayerView | null): string => `Gilt ring: founds your Colonia Victrix${goalVpIn(view, 'Rome') ? ` (+${goalVpIn(view, 'Rome')} VP)` : ''}`;
 /** The founding button on a site that counts. */
 export const coloniaFoundLabel = (view: PlayerView): string => `Found Colonia Victrix${goalVpIn(view, 'Rome') ? ` · +${goalVpIn(view, 'Rome')} VP` : ''}`;
 /** The hover's lead on a site that counts. */

@@ -823,3 +823,32 @@ fn an_unknown_city_is_not_named_to_a_rival() {
     let rival = told(P1);
     assert!(rival.contains("MissionCompleted") && !rival.contains(name.as_str()));
 }
+
+/// Sharing the learning is a deed here: no event says that a faction goal scored its 2 VP.
+#[test]
+fn a_great_deed_never_reports_a_faction_goal() {
+    let mut s = test_game(&[(Faction::Athens, 0), (Faction::Russia, 1)]);
+    s.setup.rule_experiments.missions = true;
+    let capital = found(&mut s, P0, at(4, 4));
+    found(&mut s, P1, at(12, 4));
+    let x = Slot::all()
+        .find(|x| x.mission(Faction::Athens).deeds.contains(&Deed::GreatDeed))
+        .unwrap();
+    begin(&mut s, x, capital);
+    let act = crate::orders::Order::Action {
+        action: crate::orders::Action::Broadcast,
+    };
+    let orders = std::collections::BTreeMap::from([(P0, vec![act])]);
+    let (next, events) = crate::rules::resolve_turn(&s, &orders);
+    assert!(next.player(P0).faction_goal_done);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::SignalBroadcast { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::FactionGoalCompleted { .. }))
+    );
+}
