@@ -5,3 +5,4 @@
   others. Under a gully's mouth its loose stone heaps up in a fan. Ledges stop short of the crest, so summits stay sharp.
 - **Why:** The art director found that the first ranges (issue #3480) were cut into even stripes, like corduroy, which looked
   made rather than worn.
+- **One stone for a whole mountain:** its side toward a Hill keeps the warm stone of the rest.
