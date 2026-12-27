@@ -55,7 +55,7 @@
       15
     ]
   },
-  "size_exception": "The models miss the usual 10% of the painting's size. A hex has no room for more beside its unit, so scale stays 1 and no model grows in plan. Only the Ladders and the Catapult grow in height.",
+  "size_exception": "The models miss the usual 10% of the painting's size. A hex has no room for more beside its unit, so scale stays 1 and no model grows in plan by more than the build check's 0.01 units. Only the Ladders and the Catapult grow in height.",
   "smallest_telling_part_in_far_copy": 0.8,
   "parts": {
     "ladders": "Two leaning ladders of unequal height, six and five pale rungs with clear gaps, two dark props, a wicker screen at the foot of the taller one.",

@@ -4,7 +4,9 @@
   one, and a plain screen shows it at 2.4x too. A part that tells a piece apart needs about 0.8 units there. Thinner rope vanishes.
 - **A stripe finer than a pixel turns a cord into beads.** Wound rope suits the Catapult's thick springs. The slings need a plain pale cord.
 - **Compare outlines, not boxes.** The gear stands about 16 to 24 degrees askew in its own pack, so a straight box that fits its extents still
-  sticks out at the corners. `tools/art/siege-gear/build.py` holds each new outline inside the old one in all 360 directions, for the whole
-  piece and again for the part under 3.2 units, which is what meets a unit's base.
+  sticks out at the corners. `tools/art/siege-gear/build.py` compares how far the new and old outlines reach in 360 directions, one
+  a degree, and allows less than 0.01 units over. It does so for the whole piece and again for the part under 3.2 units, which is what
+  meets a unit's base. That is a sampled check with a tolerance, not proof that nothing sticks out: measured against the exact old outline,
+  the Siege Tower's bridge reaches 0.002 units past it. The Ladders, Catapult and Trebuchet lie wholly inside.
 - The pack's triangles run counter-clockwise from outside in left-handed axes. A preview with the usual rule draws the inside of every
   piece, and it looks plausible: dark, with the wheels cut off.
