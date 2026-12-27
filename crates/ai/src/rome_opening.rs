@@ -58,8 +58,8 @@ impl Planner<'_> {
                     .count()
                     >= need.min(2);
         }
-        // Rome keeps a fast opening before Walls go up: at least 2 melee within 3 hexes and
-        // the 3rd within 5 hexes (never declaring while the 3rd is still 7+ hexes away at home).
+        // Two nearby soldiers can rush an empty city before Walls finish.
+        // Require nearby support against a defender or when the city is out of sight.
         // Against a visible ranged garrison (e.g. an Archer in the capital), require all 3
         // staged within 3 hexes plus a 4th melee, a Legionary, or staged ranged support.
         let staged_close = melee
@@ -77,11 +77,20 @@ impl Planner<'_> {
         if !v.at_war(v.me, city.owner) && city.walls {
             return false;
         }
-        let ranged_garrison = v
+        let mut guards = v
             .units
             .iter()
-            .any(|u| u.owner == city.owner && u.pos == city.pos && u.military && u.ranged > 0);
-        if ranged_garrison {
+            .filter(|u| {
+                u.owner == city.owner
+                    && u.pos == city.pos
+                    && u.military
+                    && u.kind != UnitKind::Scout
+            })
+            .peekable();
+        if (!city.visible || guards.peek().is_some()) && staged_near < 3 {
+            return false;
+        }
+        if guards.any(|u| u.ranged > 0) {
             if staged_close < 3 {
                 return false;
             }
@@ -446,6 +455,27 @@ mod tests {
     }
 
     #[test]
+    fn rome_waits_for_support_only_against_a_defended_city() {
+        let mut v = opening_view();
+        v.cities.retain(|c| c.id != CityId(3));
+        let mut guard = v.units[0].clone();
+        guard.id = UnitId(99);
+        guard.owner = ENEMY;
+        guard.pos = off(10, 8);
+        v.units.push(guard);
+        for (distance, expected) in [(6, false), (5, true)] {
+            v.units[2].pos = off(10 - distance, 8);
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.choose_rome_opening();
+            assert_eq!(
+                p.rome_opening_ready(p.rome_opening_city().unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn rome_opening_waits_for_third_unit_and_ranged_garrison_mass() {
         let mut view = opening_view();
         view.cities.retain(|c| c.id != CityId(3));
@@ -456,6 +486,21 @@ mod tests {
         planner.difficulty = AiDifficulty::Hard;
         planner.choose_rome_opening();
         assert!(planner.rome_opening_ready(planner.rome_opening_city().unwrap()));
+
+        view.cities
+            .iter_mut()
+            .find(|c| c.id == CityId(2))
+            .unwrap()
+            .visible = false;
+        let mut planner = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+        planner.difficulty = AiDifficulty::Hard;
+        planner.choose_rome_opening();
+        assert!(!planner.rome_opening_ready(planner.rome_opening_city().unwrap()));
+        view.cities
+            .iter_mut()
+            .find(|c| c.id == CityId(2))
+            .unwrap()
+            .visible = true;
 
         // Move all 3 Spearmen within 3 hexes, but place an enemy Archer inside the target city.
         view.units.iter_mut().find(|u| u.id.0 == 3).unwrap().pos = off(8, 7);
