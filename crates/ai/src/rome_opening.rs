@@ -693,6 +693,45 @@ mod tests {
     }
 
     #[test]
+    fn roman_search_splits_scout_sectors_but_uses_a_narrow_corridor() {
+        let scout_goal = off(8, 4);
+        let nearby = off(8, 5);
+        let far = off(8, 10);
+        let view = ViewBuilder::new(16, 14)
+            .faction(Faction::Rome)
+            .unexplored_from_col(9)
+            .city(1, ME, off(4, 6), 2)
+            .unit(1, ME, UnitKind::Scout, off(6, 4))
+            .unit(2, ME, UnitKind::Spearman, off(6, 5))
+            .ruin(scout_goal)
+            .build();
+        for (frontier, expected) in [
+            (vec![scout_goal, nearby, far], Some(far)),
+            (vec![scout_goal, nearby], Some(nearby)),
+            (vec![scout_goal], None),
+        ] {
+            let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.ctx.frontier = frontier;
+            p.move_or_hold(&view.units[0], scout_goal);
+            p.sparta_opening_search(&[&view.units[1]]);
+            let goal = p.orders.iter().find_map(|o| match o {
+                Order::MoveUnit {
+                    unit: UnitId(2),
+                    to,
+                }
+                | Order::MoveUnitPath {
+                    unit: UnitId(2),
+                    to,
+                    ..
+                } => Some(*to),
+                _ => None,
+            });
+            assert_eq!(goal, expected);
+        }
+    }
+
+    #[test]
     fn rome_opening_melee_excludes_occupation_locked_units() {
         let mut view = opening_view();
         view.units
