@@ -1943,6 +1943,7 @@ impl Planner<'_> {
             && (self.mongol_keshig_upgrade(u) || self.modernization_upgrade_worth(u))
             && self.upgrade_gains(u)
             && self.upgrade_supply_worth(u)
+            && !self.industry_reserve_blocks_upgrade(u)
             && !self.bomber_oil_blocks_upgrade(u)
         {
             self.gold_left -= cost;
