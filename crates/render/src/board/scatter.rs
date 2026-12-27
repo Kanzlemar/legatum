@@ -230,7 +230,7 @@ pub fn trees(tiles: &[usize], land: &Land) -> Vec<Tree> {
 fn around(tile: usize, [x, y]: [f32; 2], land: &Land) -> Vec<[f32; 2]> {
     let [w, h] = land.size;
     let [mx, my] = [center_x(tile, w) as f32, center_y(tile, w) as f32];
-    let wood = |i: usize| (land.terrain)(i) == Some(Terrain::Forest);
+    let wood = |i: usize| (land.terrain)(i) == Some(Terrain::Forest) && !(land.town)(i);
     if !wood(tile) {
         return vec![];
     }
@@ -527,6 +527,23 @@ mod tests {
         let edge = |i: usize| Some(if i == east { Grassland } else { Forest });
         let most = trees(&all(), &bare(&edge));
         let own = trees(&all(), &land(&border, &edge));
+        assert!(own.iter().all(|t| most.iter().any(|m| m.at == t.at)));
+        // So it does where a town stands on the other side, though its land is forest still.
+        let town = |i: usize| i == east;
+        let most = trees(
+            &all(),
+            &Land {
+                town: &town,
+                ..bare(&wood)
+            },
+        );
+        let own = trees(
+            &all(),
+            &Land {
+                town: &town,
+                ..land(&border, &wood)
+            },
+        );
         assert!(own.iter().all(|t| most.iter().any(|m| m.at == t.at)));
     }
 

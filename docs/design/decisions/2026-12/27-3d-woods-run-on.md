@@ -11,6 +11,7 @@ like two.
 - Undergrowth stands only where wood lies on both sides of the border. A wood that ends at a border keeps its ragged edge.
 - Glades stay, and so do the clearings for roads, rivers, towns, works and ruins.
 - Land the player does not know counts as no wood.
+- Undergrowth goes into the fog of war with its ground, as trees do.
 
 **Tried and dropped.** Letting full trees lean in over the line closed the strip, but hid most of the border from some sides.
 
