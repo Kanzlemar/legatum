@@ -7,6 +7,7 @@ import { empireOfPlayer, unmetPlayer } from '../../empires';
 import { feel } from '../../feel';
 import { clearAction } from '../../goalActions';
 import { goalRow } from '../../goalActionModel';
+import { forMission, missionsOn } from '../../missions/model';
 import { seatRows, type SeatRow } from '../../onlineSeats';
 import { useGame } from '../../store';
 import type { PendingDecision } from '../../turnFlow';
@@ -73,7 +74,7 @@ export function GoalTurnRow({ view, decisions, onLeave }: { view: PlayerView; de
   return <li data-testid="goal-row" data-goal-row="action">
     <button type="button" className="m-row" disabled={busy} onClick={() => { onLeave(); useGame.getState().set({ ...seen(), goalDialog: row.dialog }); feel.select(); }}>
       <Emblem icon={row.icon} />
-      <span className="m-row-text"><span className="m-row-line"><b>{row.label}</b>{scores}</span><small>{goalProgress(view, row.kind) ?? row.progress ?? `${row.goalName}: your faction goal`}</small></span>
+      <span className="m-row-text"><span className="m-row-line"><b>{row.label}</b>{scores}</span><small>{goalProgress(view, row.kind) ?? row.progress ?? (missionsOn(view) ? forMission(view) : `${row.goalName}: your faction goal`)}</small></span>
       <Icon name="ui-chevron-down" size={14} className="m-chev" />
     </button>
   </li>;

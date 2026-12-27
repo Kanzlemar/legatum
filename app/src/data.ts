@@ -731,6 +731,8 @@ export const FACTION_GOAL: Record<Faction, FactionGoal> = {
 const fmtInt = (n: number) => n.toLocaleString('en-US');
 /** The goal's short rule (the cards); the full condition is `FACTION_GOAL[f].detail`. */
 export const factionGoalRule = (faction: Faction): string => FACTION_GOAL[faction].rule();
+/** The goal's act without what it scores: in a missions game it is only a deed. */
+export const factionGoalDeed = (faction: Faction): string => (FACTION_GOAL[faction].ask ?? FACTION_GOAL[faction].rule)();
 /** What a goal scores, in words: "+2 VP once, kept for good" or "+2 VP while held". */
 export const factionGoalTerms = (faction: Faction): string => {
   const g = FACTION_GOAL[faction];
@@ -937,7 +939,17 @@ export const FACTION_PIECES: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, { item
 };
 
 /** What a production card says about an item: a faction piece's own short line, else the description. */
-export function itemCardText(item: ProductionItem, faction?: Faction, industry = false): string {
+/** The buildings behind a faction goal hold no VP by themselves in a missions game, so their words promise none. */
+export const MISSION_BUILDING: Partial<Record<BuildingKind, { summary: string; blurb: string }>> = {
+  ImperialDiwan: { summary: 'Build after every city has a Revenue Office; it can count toward a mission', blurb: 'India only: build after every owned city has a Revenue Office. It can count toward a mission.' },
+  WallsOfConstantinople: { summary: 'First capital only: Walls that grow and mend; they can count toward a mission', blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. Can count toward a mission; lost with the city.` },
+  YamRelayStation: { summary: 'Links cities by road; it can count toward a mission', blurb: 'Each Mongol empire gets one. It lays roads to every city on the map, and it can count toward a mission.' },
+};
+export const missionBuilding = (item: ProductionItem, missions: boolean) => (missions && (item.kind === 'Building' || item.kind === 'Wonder') ? MISSION_BUILDING[item.building] : undefined);
+
+export function itemCardText(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.blurb;
   if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
     return itemDescription(item, faction, true);
   }
@@ -966,7 +978,9 @@ export function goldAsFood(faction: Faction | undefined, building: BuildingKind,
 }
 
 /** One short description for every production kind; detail, blockers and forecasts are separate. */
-export function itemSummary(item: ProductionItem, faction?: Faction, industry = false): string {
+export function itemSummary(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.summary;
   if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
     return '0 Production (Egypt); unlocks Steel, Machines, tanks and aircraft';
   }
@@ -982,7 +996,9 @@ export function itemSummary(item: ProductionItem, faction?: Faction, industry = 
   return projectCopy(item.project, faction).summary;
 }
 
-export function itemDescription(item: ProductionItem, faction?: Faction, industry = false): string {
+export function itemDescription(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.blurb;
   if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
     return '0 Production (Egypt); unlocks Steel, Machines, tanks and aircraft.';
   }

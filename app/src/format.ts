@@ -1024,6 +1024,9 @@ function buyCityLine(e: ByzantineEvent, ctx: ReportContext, mine: (p: PlayerId) 
   }
 }
 
+/** What a one-time act scored: nothing in a missions game, where it is only a deed. */
+const actVp = (ctx: ReportContext): string => (ctx.missions ? '' : ' (+2 VP, kept for good)');
+
 /** Rules and reasons that end in advice to a player, without the advice. */
 const plainFor = (text: string) => text
   .replace('declaring war on an empire you owe Gold a turn to is', 'declaring war on an empire while paying it Gold each turn is')
@@ -1081,7 +1084,7 @@ export function victoryNearLine(near: HoldCard, ctx: ReportContext): ReportLine 
   const subject = own ? ((ctx.teamPlayers?.(near.team).length ?? 1) > 1 ? 'Your team is' : 'You are') : `${named} ${pluralName(label) ? 'are' : 'is'}`;
   return line('victory', `${subject} ${near.target - near.vp} VP from victory: ${near.vp} of ${near.target}`, {
     weight: 2, tone: own ? 'good' : ally ? 'neutral' : 'bad', icon: 'vp', empire: near.team,
-    details: [nearRule(own ? 'self' : ally ? 'ally' : 'rival')],
+    details: [nearRule(own ? 'self' : ally ? 'ally' : 'rival', ctx.missions)],
     reopenHold: { ...near, near: true },
   });
 }
@@ -1089,9 +1092,12 @@ export function victoryNearLine(near: HoldCard, ctx: ReportContext): ReportLine 
 /** What stops a team near its target, from rules that exist: some of its VP are held, and held VP moves with the city that holds it; a captured wonder only denies its builder's point. */
 const NEAR_RULE = 'Rival capitals and some faction goals score for whoever holds them. Capture a city to take or deny the VP it holds.';
 
+/** The same in a missions game, where no goal scores. */
+const NEAR_RULE_MISSIONS = 'Rival capitals and later missions score only while held. Capture a city to take or deny the VP it holds.';
+
 /** `NEAR_RULE` for a rival; for your own team or an ally, what they stand to lose, since neither is yours to attack. */
-export function nearRule(stance: 'self' | 'ally' | 'rival'): string {
-  if (stance === 'rival') return NEAR_RULE;
+export function nearRule(stance: 'self' | 'ally' | 'rival', missions = false): string {
+  if (stance === 'rival') return missions ? NEAR_RULE_MISSIONS : NEAR_RULE;
   const who = stance === 'self' ? 'you' : 'they';
   return `If ${who} lose a city that holds VP, ${who} lose that VP.`;
 }
@@ -1988,7 +1994,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     case 'SwarmUnleashed': {
       const lost = e.cities.reduce((n, c) => n + c.lost, 0), tiles = e.cities.reduce((n, c) => n + c.tiles, 0);
       const cities = e.cities.map((c) => `${ctx.cityName(c.city)} −${c.lost}`).join(', ');
-      return line('victory', `${who(ctx, e.player)} kindled the New Fire: ${lost} population sacrificed across ${e.cities.length} ${e.cities.length === 1 ? 'city' : 'cities'}, ${tiles} ${tiles === 1 ? 'tile' : 'tiles'} released${mine(e.player) ? ' (+2 VP, kept for good)' : ': its cities are thin'}`, {
+      return line('victory', `${who(ctx, e.player)} kindled the New Fire: ${lost} population sacrificed across ${e.cities.length} ${e.cities.length === 1 ? 'city' : 'cities'}, ${tiles} ${tiles === 1 ? 'tile' : 'tiles'} released${mine(e.player) ? actVp(ctx) : ': its cities are thin'}`, {
         players: [e.player],
         weight: 2,
         tone: mine(e.player) ? 'good' : 'neutral',
@@ -1997,7 +2003,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     }
     case 'ScorchedEarth': {
       const strat = e.strategic_destroyed > 0 ? ` (${e.strategic_destroyed} strategic supply ${e.strategic_destroyed === 1 ? 'bonus' : 'bonuses'} lost until rebuilt)` : '';
-      return line('victory', `${who(ctx, e.player)} enacted Scorched Earth: ${e.improvements_destroyed} tile ${e.improvements_destroyed === 1 ? 'improvement' : 'improvements'} destroyed${strat}${mine(e.player) ? ' (+2 VP, kept for good)' : ': its countryside lies bare'}`, {
+      return line('victory', `${who(ctx, e.player)} enacted Scorched Earth: ${e.improvements_destroyed} tile ${e.improvements_destroyed === 1 ? 'improvement' : 'improvements'} destroyed${strat}${mine(e.player) ? actVp(ctx) : ': its countryside lies bare'}`, {
         players: [e.player],
         weight: 2,
         tone: mine(e.player) ? 'good' : 'neutral',
@@ -2025,8 +2031,8 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     case 'SakokuClosed': {
       const turns = sakokuTarget();
       return line('victory', mine(e.player)
-        ? `You closed the country (Sakoku): no war, no Alliances, no tech diffusion, and nobody may cross your land at Peace. After ${turns} turns closed, you hold +2 VP`
-        : `${who(ctx, e.player)} closed the country (Sakoku): it can't declare war or ally, learns nothing from abroad, and nobody may cross its land at Peace. After ${turns} turns closed it holds 2 VP`, {
+        ? `You closed the country (Sakoku): no war, no Alliances, no tech diffusion, and nobody may cross your land at Peace${ctx.missions ? '' : `. After ${turns} turns closed, you hold +2 VP`}`
+        : `${who(ctx, e.player)} closed the country (Sakoku): it can't declare war or ally, learns nothing from abroad, and nobody may cross its land at Peace${ctx.missions ? '' : `. After ${turns} turns closed it holds 2 VP`}`, {
         players: [e.player],
         weight: 2,
         tone: 'neutral',
@@ -2034,8 +2040,8 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     }
     case 'SakokuReopened':
       return line('victory', mine(e.player)
-        ? `You reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: Sakoku and its VP are lost, and the count restarts`
-        : `${who(ctx, e.player)} reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: its Sakoku VP is gone, and it can declare war and ally again`, {
+        ? `You reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: ${ctx.missions ? 'the count restarts' : 'Sakoku and its VP are lost, and the count restarts'}`
+        : `${who(ctx, e.player)} reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: ${ctx.missions ? '' : 'its Sakoku VP is gone, and '}it can declare war and ally again`, {
         players: [e.player],
         weight: 2,
         tone: mine(e.player) ? 'neutral' : 'good',
@@ -2044,7 +2050,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
       const names = e.receivers.map((r) => who(ctx, r));
       const received = e.receivers.includes(ctx.me);
       const text = e.from === ctx.me
-        ? `You shared learning: ${names.length ? `${names.join(', ')} each gain` : 'nobody gains'} ${e.techs_each} free technologies of their choice (+2 VP, kept for good)`
+        ? `You shared learning: ${names.length ? `${names.join(', ')} each gain` : 'nobody gains'} ${e.techs_each} free technologies of their choice${actVp(ctx)}`
         : received
           ? `${who(ctx, e.from)} shared learning: you gain ${e.techs_each} free technologies of your choice. Choose them.`
           : `${who(ctx, e.from)} shared learning: ${names.length ? `${names.join(', ')} each gain` : 'nobody gains'} ${e.techs_each} free technologies`;
@@ -2058,7 +2064,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
       const city = ctx.cityName(e.city);
       return line('victory', mine(e.owner)
         ? `The Yam Network: roads now link every city to ${city}`
-        : `${who(ctx, e.owner)} built the Yam Relay Station: roads now link every city to ${city}. Capture it for its 2 VP.`, {
+        : `${who(ctx, e.owner)} built the Yam Relay Station: roads now link every city to ${city}.${ctx.missions ? '' : ' Capture it for its 2 VP.'}`, {
         players: [e.owner],
         at: e.at,
         weight: 2,
@@ -2068,7 +2074,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     }
     case 'VeteranRetired': {
       const last = e.retired >= e.of, name = unitName(ctx, e.unit, e.player, e.kind);
-      return line('victory', `${who(ctx, e.player)} retired a ${name} with honour in ${ctx.cityName(e.city)}: ${e.retired} of ${e.of} toward ${FACTION_GOAL.Sparta.name}${last ? ' (+2 VP, kept for good)' : ''}`, {
+      return line('victory', `${who(ctx, e.player)} retired a ${name} with honour in ${ctx.cityName(e.city)}: ${e.retired} of ${e.of} toward ${FACTION_GOAL.Sparta.name}${last ? actVp(ctx) : ''}`, {
         players: [e.player],
         weight: last ? 2 : 1,
         tone: 'good',
@@ -2077,7 +2083,7 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     case 'WildCalled':
       return line('victory', e.player === ctx.me || ctx.team.includes(e.player)
         ? `${e.player === ctx.me ? 'You' : who(ctx, e.player)} called the warbands: ${e.camps} wild ${e.camps === 1 ? 'camp now stands' : 'camps now stand'} in ${e.camps === 1 ? 'your territory' : 'your cities'}`
-        : `${who(ctx, e.player)} called the warbands: ${e.camps} wild ${e.camps === 1 ? 'camp now stands' : 'camps now stand'} in its land. Clearing one takes its VP away, and pays the usual Gold`, {
+        : `${who(ctx, e.player)} called the warbands: ${e.camps} wild ${e.camps === 1 ? 'camp now stands' : 'camps now stand'} in its land. Clearing one ${ctx.missions ? 'pays' : 'takes its VP away, and pays'} the usual Gold`, {
         players: [e.player],
         weight: 2,
         tone: e.player === ctx.me || ctx.team.includes(e.player) ? 'good' : 'neutral',

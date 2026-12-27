@@ -52,7 +52,7 @@ function Treasury({ view }: { view: PlayerView }) {
       content={<>
         {warn && <><div><Amounts text={bankruptcy!} /></div><BreakdownTable b={e.bankruptcy!.gold} title="Next turn Gold before bankruptcy" /><div className="bd-note">{FORECAST_ASSUMPTIONS}</div></>}
         {hoard && <div className="bd" data-testid="reserve-note">
-          <div className="bd-title">The Reserve · +{hoard.vp} VP</div>
+          <div className="bd-title">The Reserve{hoard.vp > 0 && ` · +${hoard.vp} VP`}</div>
           <p className="m-reserve-rule">{hoard.rule}.</p>
           <div className="bd-row"><span>{hoard.held ? 'Held' : 'In your treasury'}</span><span>{hoard.value.toLocaleString('en-US')} / {hoard.target.toLocaleString('en-US')}</span></div>
         </div>}

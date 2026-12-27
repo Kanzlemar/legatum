@@ -182,7 +182,7 @@ export const FACTION_SHEETS: Record<Faction, FactionSheet> = {
       { strength: 'Revenue Office replaces the Market. Build one in every city to unlock the Imperial Diwan.', strengthDetail: `Revenue Office replaces the Market and keeps +3 Gold. Its city pays no city upkeep, but still counts toward the empire's city total.`, goalDetail: `Build one in every owned city to unlock the Imperial Diwan; whoever holds its city scores ${factionGoalVp('India')} VP.`, strengthIcon: 'building-market-india', onCard: true },
       specialRow('India', 'unit-warelephant'),
     ],
-    counteredBy: 'Capture the Imperial Diwan to take its points. Contest the compact city network.',
+    counteredBy: 'Capture the Imperial Diwan, and India loses its points. Contest the compact city network.',
   },
   Byzantium: {
     tier: 'paid',

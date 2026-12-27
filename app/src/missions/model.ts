@@ -1,7 +1,7 @@
 // A mission tree as data, for the desktop page, the phone page, the sidebar and the city panels: each mission's words
 // joined to where it stands, with this turn's order laid over it. Pure. The rules are the engine's: what is locked,
 // which cities fit and why not, and how far each deed is all come in the view.
-import { factionGoalVp } from '../data';
+import { factionGoalDeed, factionGoalRule, factionGoalVp } from '../data';
 import type { CityId, DeedProgress, Faction, MissionCity, MissionStatus, MissionView, Order, PlayerId, PlayerView } from '../types';
 import { CHAPTERS, ROUTES, missionText, type MissionText, type MissionTreeText } from './catalog';
 
@@ -18,6 +18,8 @@ export const missionsOn = (view: Pick<PlayerView, 'rule_experiments'> | null | u
 
 /** What a people's great deed (its old faction goal) scores by itself: nothing in a missions game, where it is only a deed. */
 export const goalVpIn = (view: Pick<PlayerView, 'rule_experiments'> | null | undefined, faction: Faction): number => (missionsOn(view) ? 0 : factionGoalVp(faction));
+/** The great deed's rule, without the VP it does not score in a missions game. */
+export const goalRuleIn = (view: Pick<PlayerView, 'rule_experiments'> | null | undefined, faction: Faction): string => (missionsOn(view) ? factionGoalDeed(faction) : factionGoalRule(faction));
 /** The mission under way that asks for the people's great deed. */
 const deedMission = (view: Pick<PlayerView, 'missions' | 'me' | 'players'>) => {
   const faction = view.players.find((p) => p.id === view.me)?.faction;
