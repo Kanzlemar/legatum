@@ -1,4 +1,4 @@
-// Birds on the wing, after light.wgsl: `birds.rs` says where. Each is nine triangles, its wings as wide as `wide`.
+// Birds on the wing, after light.wgsl: `birds.rs` says where. Each is ten triangles, and `wide` from wing tip to wing tip.
 struct Bird {
     @location(0) at: vec3f,
     // Its heading, clockwise from the east.

@@ -89,6 +89,11 @@ strike (`idle::kept`) blend with the standing pose at both ends, and a fall (`id
 Visible water keeps the shared 8 Hz cadence. On a dry board, a breathing figure requests only 4 Hz on that
 same clock. A page without a visible effect can rest.
 
+Birds (`board/birds.rs`) soar now and then over a wood or a coast. Each part of the map, 9 by 8 hexes, may have one flock of two to
+five in a round of 55 seconds. The clock alone decides where and when, so the same moment always gives the same birds. A flock
+needs its hex and all six neighbours in the seat's current sight, and no town or unit near enough for its sign to be crossed.
+When one comes near, the flock fades out. They sail at about the true speed for their size, so 8 Hz carries them smoothly.
+
 ## Walking on the 3D map
 
 A march row carries elapsed steps and total steps, plus the distance the wheels have rolled. A foot
