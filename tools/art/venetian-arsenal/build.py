@@ -32,13 +32,15 @@ GROWTH = 30_000
 BOAT = np.array([-7.75, -12.1])  # the finished one, west of the channel
 FRAME = np.array([7.75, -12.5])  # the unfinished one, east of it
 # Where each crane's post stands, and how far the crane turns from where it was.
-CRANES = {"east": ((13.7, -10.4), 34), "west": ((-13.7, -11.8), -7)}
+CRANES = {"east": ((13.7, -10.4), 34), "west": ((-13.7, -11.8), 16)}
 
-# Clean patches on the sheet, as (left, right, top, bottom).
-CLEAN_WATER = {True: (911, 947, 246, 270), False: (1095, 1120, 189, 203)}
+# Clean patches on the sheet, as (left, right, top, bottom). The water takes the pale part of a clock face's blue: a
+# reader who didn't know the place saw no water in the old grey-green, which also held the old boat's shadow.
+WATERS = (655, 664, 740, 745)
 STONE = (140, 240, 502, 518)
 PLANKS = (1130, 1306, 299, 313)
 DARK = (717, 780, 474, 489)
+CLOTH = (840, 902, 6, 54)
 FRESH = (681, 768, 607, 625)  # pale timber
 
 
@@ -145,6 +147,7 @@ def basin(m, near):
         backs = m.part((27, 29), (58, 60), (101, 113), (132, 144), (144, 156))
         sides = m.part((89, 101), (120, 132))
         m.drop((156, 158))
+        gate = m.part((158, 160))
     else:
         # The far copy had no walls under its coping. Take off the buried ends and carry the inner sides down to the water.
         m.drop((21, 23), (25, 27), (29, 31), (42, 44), (46, 48), (58, 60), (60, 62), (68, 70))
@@ -155,6 +158,7 @@ def basin(m, near):
             t["p"][..., 2][t["p"][..., 2] < 1] = WATER - 0.05
             m.t[m.part(rows)] = t
         m.drop((70, 72))
+        gate = m.part((72, 74))
         for s in (1, -1):
             wall = [(s * 3.5, y, z) for y, z in ((BACK, 1), (-23, 1), (-23, 0.05), (BACK, 0.05))]
             m.add("walls", wall[:: -s], STONE, (s * 9, -20, 0.5))
@@ -165,6 +169,13 @@ def basin(m, near):
     t["p"][..., 0] += np.sign(t["p"][..., 0]) * (SIDE - 8.64)
     m.t[sides] = t
 
+    # The water under the arch stays where it was, in the basin's paint.
+    left, right, top, bottom = WATERS
+    t = m.t[gate]
+    at = np.stack([(t["p"][..., 0] + 3.52) / 7.04, (t["p"][..., 1] + 23) / 5.7], -1).clip(0, 1)
+    t["uv"] = np.rint((at * [right - left, bottom - top] + [left, top]) * 65535 / SHEET)
+    m.t[gate] = t
+
     # The patch runs there and back again, so its edges meet.
     count = 3 if near else 1
     edge = np.linspace(-SIDE, SIDE, count + 1)
@@ -174,7 +185,7 @@ def basin(m, near):
         m.add(
             "water",
             [(a, FRONT, WATER), (a, BACK, WATER), (b, BACK, WATER), (b, FRONT, WATER)],
-            CLEAN_WATER[near],
+            WATERS,
             (0, -12, -9),
             [(u, 1), (u, 0), (v, 0), (v, 1)],
         )
@@ -259,6 +270,8 @@ def boats(m, near):
         foot = (*(BOAT + turned(np.array([-0.2, 0]), turn)), 0.4)
         beam(m, "boat", foot, (foot[0], foot[1], 10.5), 0.6, PLANKS, point=True)
 
+    sail(m, near)
+
     # The other: pale planking with its ribs still bare above it, afloat as the Arsenal fitted hulls out.
     if near:
         at = hull(m, "frame", FRAME, 47, 10.8, 4.1, 7, FRESH, DARK, 80)
@@ -281,6 +294,28 @@ def boats(m, near):
         rail = [at(p[0] * 0.83, p[1] * 0.72, p[2] - 0.05) for p in ring]
         for quad in ((0, 1, 4, 5), (1, 2, 3, 4)):
             m.add("frame", [rail[j] for j in quad], DARK, (*FRAME, -30), light=80)
+
+
+def sail(m, near):
+    """A lateen sail set to dry, athwart the boat. A unit in the yard hides whatever lies low, but not this."""
+    across, ahead = np.array([0.78, 0.62]), np.array([-0.62, 0.78])
+
+    def at(along, z, out=0.35):
+        return np.array([*(BOAT + across * along + ahead * out), z])
+
+    tack, peak, clew = at(-5.4, 4.8), at(-2.4, 15.6), at(3.4, 4.4)
+    if near:
+        # Its middle fills a little.
+        a, b, c = at(-4, 10, 0.75), at(0.6, 9.8, 0.75), at(-1, 4.6, 0.75)
+        cloth = [(tack, a, c), (a, peak, b), (c, b, clew), (a, b, c)]
+        beam(m, "boat", at(-5.7, 3.7, 0.2), at(-2.1, 16.6, 0.2), 0.3, PLANKS)
+    else:
+        cloth = [(tack, peak, clew)]
+    for piece in cloth:
+        for side in (1, -1):
+            middle = np.mean(piece, 0)
+            place = [((q - tack) @ [*across, 0] / 8.8, (15.6 - q[2]) / 11.2) for q in piece]
+            m.add("boat", piece[::-side], CLOTH, middle + side * np.array([*ahead, 0]), place[::-side])
 
 
 def quays(m, near):
@@ -353,7 +388,7 @@ def check(m, near, original):
     rows = lambda *r: m.t[np.concatenate([np.arange(*x) for x in r])]
     if near:
         groups = {
-            "boat": rows((3232, 3512)),
+            "boat": np.concatenate([rows((3232, 3512)), *m.new["boat"]]),
             "frame": np.concatenate(m.new["frame"]),
             "east": rows((3524, 3608)),
             "west": rows((3658, 3746)),

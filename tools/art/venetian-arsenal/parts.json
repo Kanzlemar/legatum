@@ -20,10 +20,16 @@
     "basin": "x -12.3 to 12.3, same front and back edges, water at 0.1 and paving at 1.0",
     "channel": "nothing below the arch between x -3.6 and 3.6",
     "finished boat": "about 11.3 long, turned beside the west quay, at least 18.2 from the unit's place at [0, 8.6]",
+    "sail": "pale lateen sail set to dry, 4 to 16 high, on the finished boat, so that a ship shows beside a unit in the yard",
+    "water": "the clock faces' muted blue; readers saw no water in the painting's grey-green at this size",
     "unfinished hull": "10.8 long, 4.1 wide, pale bare timber with standing ribs, beside the east quay",
     "cranes": "one on each remaining quay, base wholly on the paving, arm over a hull",
     "on_screen_css_px": {"1.25": {"basin": [31, 11], "each hull": [10, 9]}, "2.4": {"basin": [59, 21], "each hull": [19, 17]}},
     "triangles_at_most": [4400, 1000],
     "bytes_added_at_most": 30000
+  },
+  "recognition_at_1.25x": {
+    "round 1, commit 7d1335551": "Failed: a walled fort, with and without a unit. No ship or water named; from the front the unit hid both hulls.",
+    "round 2": "Not judged yet. Adds the sail and the blue water."
   }
 }
