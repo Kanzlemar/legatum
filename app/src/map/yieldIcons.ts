@@ -1,6 +1,7 @@
 // Tile yields drawn the Civ 6 way: each yield is its icon repeated once per point, in small
 // outlined clusters near the bottom of the hex, with no chip behind them. The icon count is the
 // glance; the tile card holds the exact numbers.
+import { afresh, type Hold } from './hold';
 import type { LookId } from '../brand/look';
 import { tintedIcon } from '../icons';
 import { FONTS } from './sprites';
@@ -139,7 +140,7 @@ function clusterRect(tile: LensTile, cam: Camera, width: number, height: number,
  * the hex, and no unit counter (`units`, screen rects) sits on the cluster. Every other wonder tile keeps its pill, which
  * steps clear of counters or draws above them, so the bonus is always readable and always shown exactly once.
  */
-export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, covers: readonly Rect[] = [], units: readonly Rect[] = []): Set<number> {
+export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, covers: readonly Rect[] = [], units: readonly Rect[] = [], hold: Hold = afresh): Set<number> {
   const out = new Set<number>();
   if (yieldDetail(HEX_SIZE * cam.zoom) !== 'icons') return out;
   const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -148,7 +149,7 @@ export function foldedBonuses(tiles: readonly LensTile[], cam: Camera, width: nu
     const rect = clusterRect(tile, cam, width, height, mapWidth, covers);
     // A counter's rank chip hangs below its square (half its height again), plus the clear gap the pill keeps (wonderBadgeAt).
     const pad = Math.max(4, HEX_SIZE * cam.zoom * 0.12);
-    if (rect && !units.some((u) => hit({ x: u.x - pad, y: u.y - pad, w: u.w + pad * 2, h: u.h * 1.5 + pad * 2 }, rect))) out.add(tile.index);
+    if (rect && hold(tile.index, 1, () => !units.some((u) => hit({ x: u.x - pad, y: u.y - pad, w: u.w + pad * 2, h: u.h * 1.5 + pad * 2 }, rect)))) out.add(tile.index);
   }
   return out;
 }
@@ -276,7 +277,7 @@ export function yieldClusterRects(tiles: readonly LensTile[], cam: Camera, width
 }
 
 /** Draw every yield tile's cluster. Runs before units, cities and routes so they stay on top. */
-export function drawYieldIcons(ctx: CanvasRenderingContext2D, tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, dpr: number, look: LookId, heavyRim = false, covers: readonly Rect[] = []) {
+export function drawYieldIcons(ctx: CanvasRenderingContext2D, tiles: readonly LensTile[], cam: Camera, width: number, height: number, mapWidth: number, dpr: number, look: LookId, heavyRim = false, covers: readonly Rect[] = [], hold: Hold = afresh) {
   const r = HEX_SIZE * cam.zoom;
   const detail = yieldDetail(r);
   if (detail === 'none') return;
@@ -305,9 +306,12 @@ export function drawYieldIcons(ctx: CanvasRenderingContext2D, tiles: readonly Le
     // A bonus that cannot fold here is the wonder pill's to show (foldedBonuses): the icons draw without it.
     const fitted = fittedCluster(tile.yields ?? [], r, tile.bonus) ?? fittedCluster(tile.yields ?? [], r)!;
     // Bottom-centre of the hex (pointy-top), clear of the bottom vertex, slid aside off towns or moved clear of city banners.
-    const pos = clusterOffset(cx, cy, fitted.cluster.width, fitted.cluster.height, r, covers);
+    const pos = hold(tile.index, r, () => {
+      const at = clusterOffset(cx, cy, fitted.cluster.width, fitted.cluster.height, r, covers);
+      return at && { ...at, top: at.top - cy };
+    }, (at, by) => at && { ...at, dx: at.dx * by, top: at.top * by });
     if (!pos) continue;
-    const { dx, top, scale } = pos;
+    const { dx, scale } = pos, top = cy + pos.top;
     const size = fitted.size * scale;
     const cluster = scale < 1 ? yieldCluster(tile.yields ?? [], size, tile.bonus) : fitted.cluster;
     const oy = top + cluster.height / 2;

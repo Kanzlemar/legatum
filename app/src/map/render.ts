@@ -51,6 +51,7 @@ import { drawLens } from './drawLens';
 import { artFadeFor, DEFAULT_OVERLAYS, type OverlaySet } from './overlays';
 import { drawYieldIcons, foldedBonuses, yieldClusterRects } from './yieldIcons';
 import { drawImprovements } from './improvementArt';
+import { type Held, holding } from './hold';
 import { drawResourceIcons, medallionTop, resourceDetail, type Cover } from './resourceIcons';
 import { drawRoads } from './roadArt';
 import { drawCorridorCutMarkers, drawCorridorLines } from './corridorOverlay';
@@ -867,17 +868,19 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   });
   // Where the yield icons show and there is room, a wonder tile's "+25%" folds into its cluster (after the boosted yield) and
   // the tile gets no pill; a cramped or unit-covered cluster leaves the bonus to the pill (foldedBonuses).
+  if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), at: new Map() };
+  const steady = (mark: string) => table ? holding(heldMarks.at, mark, !!inp.viewMoves) : undefined;
   const yieldCovers = displacedImpCovers.length ? [...mapCovers, ...displacedImpCovers] : mapCovers;
-  const folded = overlays.yields ? foldedBonuses(inp.yieldTiles ?? [], cam, w, h, view.width, yieldCovers, tokenCovers) : new Set<number>();
+  const folded = overlays.yields ? foldedBonuses(inp.yieldTiles ?? [], cam, w, h, view.width, yieldCovers, tokenCovers, steady('bonus')) : new Set<number>();
   const yieldTiles = (inp.yieldTiles ?? []).map((t) => t.bonus && !folded.has(t.index) ? { ...t, bonus: undefined } : t);
-  if (yieldTiles.length) drawYieldIcons(ctx, yieldTiles, cam, w, h, view.width, dpr, look, inp.lens === 'settle', yieldCovers);
+  if (yieldTiles.length) drawYieldIcons(ctx, yieldTiles, cam, w, h, view.width, dpr, look, inp.lens === 'settle', yieldCovers, steady('yields'));
   // Banner positions are known up front so the resource medallions below them can keep clear.
   const bannerMotion = moments?.hold.banner;
   // Known resources, on every lens (as in Civ): top of the hex, under units and banners.
   const iconView = moments?.hold.resources.size
     ? { ...view, tiles: view.tiles.map((tile, i) => moments.hold.resources.has(i) ? { ...tile, resource: null } : tile) }
     : view;
-  drawResourceIcons(ctx, iconView, cam, w, h, dpr, look, bannerCovers, townCovers, solidWorks, pieces.map((p) => p.rect));
+  drawResourceIcons(ctx, iconView, cam, w, h, dpr, look, bannerCovers, townCovers, solidWorks, pieces.map((p) => p.rect), steady('resource'));
   // On the table a wonder's name keeps clear of the plates, with the alarm round a city under attack, and of the pieces and pills.
   const named = table && !isFar(hexPx) && landmarksOf(view).length > 0;
   if (named && tableNames.game !== gameOf(view)) tableNames = { game: gameOf(view), spots: new Map() };
@@ -2276,6 +2279,8 @@ let tablePlates = { game: '', view: '', sides: new Map<number, PlateSide | null>
 const gameOf = (view: PlayerView) => [view.me, view.width, view.height].join();
 /** The spots of the wonders' names on the 3D table, kept the same way. */
 let tableNames = { game: '', spots: new Map<number, number | null>() };
+/** The places of the medallions and yield icons on the 3D table, kept the same way. */
+let heldMarks = { game: '', at: new Map<string, Held>() };
 /** The places of the natural wonders' badges on the 3D table, kept the same way. */
 let wonderSpots = { game: '', spots: new Map<number, BadgeSpot>() };
 /** Which side of its seal each city's name stands on, zoomed out on the 3D table, so that none changes over while the view moves. */
