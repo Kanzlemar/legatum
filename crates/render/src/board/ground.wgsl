@@ -551,6 +551,26 @@ fn standing(p: vec2f) -> f32 {
     return (height_at(p)-round_/12.)/36.;
 }
 
+// The stone of a mountain: warm beds of it, one over another and all tipped the same way, with rubble where it runs out
+// into the grass. `desert` is how much of the land round it is.
+fn crag(p: vec2f, q: vec2f, lie: vec4f, shade: f32, desert: f32, scale: f32) -> vec3f {
+    // Planes that face away from the sun are little darker in paint: the board's light shades them, and twice was black.
+    var s = mix(vec3(122.,109.,97.),vec3(112.,97.,86.),smoothstep(.34,.42,shade));
+    s = mix(s,vec3(138.,124.,106.),smoothstep(.74,.92,shade));
+    s = mix(s,mix(vec3(134.,102.,76.),vec3(158.,124.,92.),smoothstep(.4,.9,shade)),.8*desert);
+    // Some beds are pale and some dark, and none is as thick as the next.
+    let bed = height_at(p)+.16*dot(p,vec2(.8,-.6))+5.*grain(p,.03,scale)+1.2*grain(p,.21,scale);
+    let steep = smoothstep(.5,1.3,length(lie.xy)/max(lie.z,.05));
+    let beds = grain(vec2(bed,7.3),.23,3.*scale)+.55*grain(vec2(bed,31.7),.71,scale);
+    s *= 1.+mix(.16,.5,steep)*beds;
+    s *= mix(vec3(1.),vec3(1.05,1.,.93),clamp(3.*grain(q,.05,scale),-1.,1.));
+    let rubble = (1.-smoothstep(.3,.5,lie.w))*(1.-.7*steep);
+    let stone = stones(p,scale);
+    var scree = mix(vec3(150.,139.,120.),vec3(174.,146.,110.),desert)*(1.+.25*grain(p,.5,scale)+.2*grain(p,1.4,scale));
+    scree *= 1.+stone.x*(.16*stone.y+.24*(stone.z-.5));
+    return mix(s,scree,.75*rubble)/255.;
+}
+
 // Dry land, in the screen's own colours.
 fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let here = grounds_at(p,scale);
@@ -636,10 +656,9 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     }
     let shade = facing+.24*grain(q,.27,scale)+.12*grain(q,.8,scale);
     if rock > 0. {
-        // Planes that face away from the sun are no darker in paint: the board's light shades them, and twice was black.
-        var s = mix(vec3(134.,126.,120.),vec3(122.,111.,107.),smoothstep(.34,.42,shade));
-        s = mix(s,vec3(142.,136.,130.),smoothstep(.82,.92,shade))*.84/255.;
-        let snow = smoothstep(.52,.66,lie.w+.05*over.shade);
+        let s = crag(p,q,lie,shade,b.z,scale);
+        // Little snow falls on a desert's mountains.
+        let snow = smoothstep(.52,.66,lie.w-.3*b.z+.05*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
         // Rocks at a river's source on a hill take the stone of its own ground, and carry no snow.

@@ -1420,6 +1420,7 @@ impl Board {
                 Terrain::Mountains => finer(1.9, 0.9),
                 Terrain::Hills => finer(3.6, 1.1),
                 Terrain::Ocean | Terrain::Coast => 2,
+                _ if self.land.mountainous(i as u32) => finer(3.6, 1.1),
                 _ => finer(7., 2.),
             };
             let next = |e| noise::neighbor_index(i as usize, e, w, h);
