@@ -68,6 +68,18 @@ fn swell([x, y]: [f32; 2], size: f32, salt: i64) -> f32 {
     row(0) * (1. - v) + row(1) * v
 }
 
+/// The sine of so many whole turns, to a thousandth, in a fraction of the time.
+fn wave(turns: f32) -> f32 {
+    let t = turns - (turns + 0.5).floor();
+    let s = t * (8. - 16. * t.abs());
+    s * (0.775 + 0.225 * s.abs())
+}
+
+/// How long a way is. `hypot` guards against numbers far beyond the map's, and takes much longer.
+fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
+}
+
 /// Ribs and gullies that run along `way`, from 1 on a rib to -1 in a gully, then how fast that changes across them.
 /// Patches of even stripes, each with its own place, melt into each other, so that gullies fork and end.
 fn stripes([x, y]: [f32; 2], way: [f32; 2], size: f32, salt: i32) -> [f32; 2] {
@@ -85,11 +97,12 @@ fn stripes([x, y]: [f32; 2], way: [f32; 2], size: f32, salt: i32) -> [f32; 2] {
         if near <= 0. {
             continue;
         }
-        let (sin, cos) = (TAU * (dy * way[0] - dx * way[1])).sin_cos();
+        let turn = dy * way[0] - dx * way[1];
+        let (sin, cos) = (wave(turn), wave(turn + 0.25));
         let weight = near * near * near;
         sum = [sum[0] + weight * cos, sum[1] + weight * sin];
     }
-    let long = sum[0].hypot(sum[1]).max(0.12);
+    let long = length(sum[0], sum[1]).max(0.12);
     [sum[0] / long, -sum[1] / long]
 }
 
@@ -99,7 +112,7 @@ fn off([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> (f32, [f32; 2], f32) {
     let t = ((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / (dx * dx + dy * dy);
     let t = t.clamp(0., 1.);
     let (x, y) = (at[0] - a[0] - t * dx, at[1] - a[1] - t * dy);
-    let far = x.hypot(y);
+    let far = length(x, y);
     (far, [x, y].map(|v| v / far.max(0.001)), t)
 }
 
@@ -216,7 +229,7 @@ fn own(tile: usize, middle: [f32; 2]) -> Vec<Crest> {
 /// The crest from one summit to the next, dipping to a pass, with a spur to either side.
 fn joint(a: [f32; 3], b: [f32; 3], luck: impl Fn(i64) -> f32) -> Vec<Crest> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let long = dx.hypot(dy);
+    let long = length(dx, dy);
     // Some passes are deep and some are hardly a dip.
     let pass = 0.44 + 0.18 * luck(15);
     let point = |k: i64| {
@@ -356,7 +369,7 @@ impl Mountain {
         ];
         let mut rock = [-SOFT, 0., 0., 0.];
         for ([x, y], reach, set) in &self.crests {
-            let past = ((at[0] - x).hypot(at[1] - y) - reach).max(0.);
+            let past = (length(at[0] - x, at[1] - y) - reach).max(0.);
             let past = 0.6 * past * past;
             if past < 60. {
                 rock = set.iter().fold(rock, |lie, c| c.over(lie, bent, past));
@@ -377,7 +390,7 @@ impl Mountain {
         let full = smooth([0.5, 9.], lie[0]) * smooth([0.5, 6.], lie[3]);
         for (k, [size, deep]) in GULLIES.into_iter().enumerate() {
             let [_, x, y, _] = lie;
-            let steep = x.hypot(y).max(0.001);
+            let steep = length(x, y).max(0.001);
             let way = [x / steep, y / steep];
             let [rib, change] = stripes(at, way, size, 750 + k as i32);
             let deep = deep * full * (steep / 1.1).min(1.2);
@@ -388,7 +401,7 @@ impl Mountain {
             lie[2] += across * way[0];
         }
         let high = (lie[0] + carved).clamp(0., bank * (0.9 + 0.01 * bank * bank));
-        let steep = lie[1].hypot(lie[2]);
+        let steep = length(lie[1], lie[2]);
         let ragged = 0.6 * swell(at, 5., 746) + 0.4 * swell(at, 1.8, 747);
         Rise {
             high,
