@@ -126,7 +126,36 @@ impl Planner<'_> {
         if r.current.is_none() && self.prepare_border_defense() {
             return;
         }
-        let order = self.research_order();
+        let mut order = self.research_order();
+        // One more upkeep-free city can prevent a forced disband before the
+        // normal military research queue reaches Code of Laws.
+        if self.faction == Faction::Rome
+            && self.hard_defense()
+            && self.view().turn <= 100
+            && let Some(runway) = self.gold_runway()
+            && runway < self.runway_floor()
+            && r.available.iter().any(|o| {
+                o.tech == TechId::CodeOfLaws && o.turns.is_some_and(|t| t <= runway as i32)
+            })
+            && let Some(i) = order.iter().position(|t| *t == TechId::CodeOfLaws)
+            && {
+                let rules = self.view().rule_experiments;
+                let cities = self
+                    .ctx
+                    .own_cities
+                    .iter()
+                    .filter(|c| {
+                        c.detail
+                            .as_ref()
+                            .is_some_and(|d| d.disposition.is_annexed())
+                    })
+                    .count() as i32;
+                let free = rules.city_upkeep_free() + data::CODE_OF_LAWS_FREE_CITIES;
+                rules.city_upkeep(cities) > rules.city_upkeep_with_free(cities, cities, free)
+            }
+        {
+            order[..=i].rotate_right(1);
+        }
         if order.is_empty() || order == self.view().research.queue {
             return;
         }
@@ -1023,6 +1052,46 @@ mod tests {
             .build();
         view.turn_limit = None;
         view
+    }
+
+    #[test]
+    fn roman_laws_only_jump_the_queue_when_the_savings_arrive_in_time() {
+        use TechId::*;
+        use legatum_core::AiDifficulty;
+        for (cities, gold, turns, difficulty, saves) in [
+            (6, 30, 2, AiDifficulty::Hard, true),
+            (5, 30, 2, AiDifficulty::Hard, false),
+            (6, 40, 2, AiDifficulty::Hard, false),
+            (6, 30, 4, AiDifficulty::Hard, false),
+            (6, 30, 2, AiDifficulty::Normal, false),
+        ] {
+            let mut builder = ViewBuilder::new(40, 20)
+                .faction(Faction::Rome)
+                .known_techs(&[Writing, Currency, BronzeWorking, Irrigation]);
+            for i in 1..=cities {
+                builder = builder.city(i, ME, off(5 * i as i32, 5), 3);
+            }
+            let mut v = builder.build();
+            v.turn = 66;
+            v.economy.gold = gold;
+            v.economy.gold_per_turn.total = -10;
+            v.research
+                .available
+                .iter_mut()
+                .find(|o| o.tech == CodeOfLaws)
+                .unwrap()
+                .turns = Some(turns);
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+            p.difficulty = difficulty;
+            let mut expected = p.research_order();
+            let index = expected.iter().position(|t| *t == CodeOfLaws).unwrap();
+            assert!(index > 0);
+            if saves {
+                expected[..=index].rotate_right(1);
+            }
+            p.plan_research();
+            assert_eq!(queue_of(&p), expected);
+        }
     }
 
     #[test]
