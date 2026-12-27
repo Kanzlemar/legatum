@@ -8355,9 +8355,8 @@ mod tests {
             "score_arena must not pay capture bonus for a Peace-team city: unfiltered={sc_unfiltered}, peace={sc_peace}"
         );
 
-        // End-to-end `choose()` check for both jtd=2 and jtd=3 when proposing Peace to ENEMY:
-        // no returned order targets the Peace city hex (in world coords).
-        let brain = ScriptedBrain::with_difficulty(Faction::Mongols, 42, ME, AiDifficulty::Hard);
+        // A peace partner's garrison stays off limits even if a nearby
+        // field clash uses Rome's ordinary two-turn opening search.
         let peace_scripted = vec![
             Order::ProposeTreaty {
                 to: v.team_of(ENEMY),
@@ -8370,15 +8369,32 @@ mod tests {
             Order::SkipUnit { unit: UnitId(2) },
         ];
         let world_peace_hex = BTreeSet::from([city]);
-        for spec in ["k=0,jt,jtd=2", "k=0,jt,jtd=3"] {
+        for (faction, spec) in [
+            (Faction::Mongols, "k=0,jt,jtd=2"),
+            (Faction::Mongols, "k=0,jt,jtd=3"),
+            (Faction::Rome, "k=0,jt,vf,wp"),
+        ] {
+            let mut v = v.clone();
+            v.turn = 50;
+            v.players.iter_mut().find(|p| p.id == ME).unwrap().faction = faction;
+            let brain = ScriptedBrain::with_difficulty(faction, 42, ME, AiDifficulty::Hard);
             let cfg = SearchConfig::parse(spec).unwrap();
-            let (out, _ev) = choose(
+            let (out, event) = choose(
                 &brain,
                 &cfg,
                 &v,
                 peace_scripted.clone(),
                 &crate::OperationAllocation::default(),
             );
+            if faction == Faction::Rome {
+                let event = event.expect("the nearby field engagement must remain active");
+                assert_eq!(event.horizon, 2);
+                assert!(event.options.iter().any(|o| {
+                    o.posture
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("jt:field:"))
+                }));
+            }
             assert!(
                 !out.iter().any(|o| order_targets_hex(o, &world_peace_hex)),
                 "{spec} end-to-end choose() must never target Peace city hex {city:?}: {out:?}"
