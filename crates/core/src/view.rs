@@ -94,6 +94,9 @@ impl TileView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TileImprovement {
     pub kind: ImprovementKind,
+    /// This Farm's additional Food from an active Fertilizer Works, before city modifiers.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub fertilizer_food: i32,
     /// The upgraded form (Deep Mine...): known only for the viewer's own tiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upgraded: bool,
@@ -784,6 +787,15 @@ pub struct UpkeepPreview {
 pub struct ProductionOption {
     pub item: ProductionItem,
     pub cost: i32,
+    /// Additional Food before modifiers if the proposed Fertilizer Works is supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fertilizer_food: Option<i32>,
+    /// A human player's map highlights the affected Farms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fertilizer_farms: Vec<Hex>,
+    /// Empire Machines capacity after this Factory commits its Steel to ammonia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plant_machines_after: Option<i32>,
     /// Progress this item would have if selected now: its own progress when active, else its
     /// banked progress plus any unassigned Production (overflow, idle banking).
     pub production_stored: i32,
@@ -864,6 +876,10 @@ fn taken_on(state: &GameState, c: &City, turn: u32) -> bool {
 /// Full detail, only for this player's own cities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CityDetail {
+    /// Net Food change from the road network, included in yields. Tribute
+    /// uses the local balance because it suspends sharing.
+    #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
+    pub shared_food: i32,
     /// The owner took this city from another founder, so a Raze control is relevant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub captured: bool,
@@ -2744,6 +2760,7 @@ fn improvement_view(
     me: PlayerId,
     t: &crate::state::Tile,
     seen: Option<(bool, Option<ImprovementKind>, bool)>,
+    worked_at: Option<Hex>,
 ) -> Option<TileImprovement> {
     let (improved, terrain_improvement, pillaged) = seen?;
     if !improved {
@@ -2762,8 +2779,25 @@ fn improvement_view(
         && t.resource
             .and_then(crate::improvements::production_bonus_tech)
             .is_some_and(|tech| state.player(me).techs.contains(&tech));
+    let fertilized = state.setup.rule_experiments.industry
+        && kind == ImprovementKind::Farm
+        && !pillaged
+        && t.owner == Some(me)
+        && t.landmark.is_none()
+        && t.city
+            .and_then(|id| state.cities.get(&id))
+            .is_some_and(|city| {
+                worked_at.is_some_and(|h| {
+                    h != city.pos && city.pos.distance(h) <= data::CITY_WORK_RADIUS
+                }) && crate::resources::building_is_working(
+                    state,
+                    city,
+                    BuildingKind::FertilizerWorks,
+                )
+            });
     Some(TileImprovement {
         kind,
+        fertilizer_food: i32::from(fertilized) * economy::FOOD_PER_FERTILIZED_FARM,
         upgraded,
         railways,
         pillaged,
@@ -2781,7 +2815,7 @@ fn improvement_preview(state: &GameState, c: &City, tile: Hex) -> Option<Improve
     } else {
         crate::improvements::terrain_kind(t.terrain)?
     };
-    let (gain, upgrade_gain) = if let Some(resource) = known_resource {
+    let (mut gain, upgrade_gain) = if let Some(resource) = known_resource {
         (
             crate::improvements::resource_yields(resource, knows),
             crate::improvements::upgrade_yields(resource),
@@ -2792,6 +2826,12 @@ fn improvement_preview(state: &GameState, c: &City, tile: Hex) -> Option<Improve
             crate::improvements::terrain_upgrade_yields(kind),
         )
     };
+    if kind == ImprovementKind::Farm
+        && state.setup.rule_experiments.industry
+        && crate::resources::building_is_working(state, c, BuildingKind::FertilizerWorks)
+    {
+        gain.food += economy::FOOD_PER_FERTILIZED_FARM;
+    }
     let upgrade = crate::improvements::upgrade_tech(kind)
         .filter(|tech| !knows(*tech) && upgrade_gain != Yields::ZERO)
         .map(|tech| ImprovementUpgrade {
@@ -3224,6 +3264,7 @@ enum BuildMode {
 
 fn tactical_city_detail(state: &GameState, c: &City) -> CityDetail {
     CityDetail {
+        shared_food: 0,
         captured: c.founder != c.owner,
         original_capital: c.original_capital,
         former_owner: (c.founder != c.owner).then(|| crate::rules::cities::former_owner(state, c)),
@@ -3414,6 +3455,11 @@ fn build_player_view(
         .as_ref()
         .map(|iv| crate::industry::transfers_from_corridors(&iv.active_corridors))
         .unwrap_or_default();
+    let food = if lightweight || !state.map.has_roads() {
+        BTreeMap::new()
+    } else {
+        crate::food::forecast_with_exports(state, me, &corridor_out)
+    };
     let has_project_export = corridor_out.iter().any(|(&cid, &exported)| {
         exported > 0
             && state.cities.get(&cid).is_some_and(|c| {
@@ -3427,6 +3473,13 @@ fn build_player_view(
         if has_project_export {
             let wonders = economy::map_wonders(state);
             return economy::player_income_with_exports(state, me, &wonders, &corridor_out);
+        }
+        if state
+            .diplomacy
+            .as_ref()
+            .is_some_and(|d| !d.gpt_deals.is_empty())
+        {
+            return economy::player_income_visible(state, me);
         }
         let cached = public
             .player_incomes
@@ -3443,12 +3496,12 @@ fn build_player_view(
     });
     let mut forecasts = income
         .as_ref()
-        .map(|income| forecast::forecast_cities(state, me, income));
+        .map(|income| forecast::forecast_cities(state, me, income, &food));
     let military_units = forecasts.as_ref().map_or(0, |f| f.military_units);
     let gold_per_turn = income.as_ref().map_or(0, |i| i.gold.total);
     // Counted against the forecast's unit total, like a build card's upkeep preview.
     let disband_saves = full.then(|| economy::disband_upkeep_saving(state, me, military_units));
-    let supply = (mode != BuildMode::Map).then(|| crate::resources::ViewSupply::new(state, me));
+    let supply = (mode != BuildMode::Map).then(|| crate::resources::ViewSupply::visible(state, me));
     let tile_count = state.map.tiles.len();
     let mut own_city_count: usize = 0;
     let blocked_hexes: Vec<bool> = if tactical {
@@ -3513,6 +3566,7 @@ fn build_player_view(
                     me,
                     t,
                     Some((t.improved, t.terrain_improvement, t.pillaged)),
+                    (!blocked).then(|| state.map.hex_at(i)),
                 )
             };
             let tv = TileView {
@@ -3566,7 +3620,7 @@ fn build_player_view(
                 let imp_state = memory.map(|m| (m.improved, m.terrain_improvement, m.pillaged));
                 let improvement = match imp_state {
                     Some((false, None, _)) | None => None,
-                    other => improvement_view(state, me, t, other),
+                    other => improvement_view(state, me, t, other, None),
                 };
                 let tv = TileView {
                     explored: true,
@@ -3762,6 +3816,7 @@ fn build_player_view(
                         gold_per_turn,
                         corridor_in.get(&c.id).copied().unwrap_or(0),
                         corridor_out.get(&c.id).copied().unwrap_or(0),
+                        food.get(&c.id).copied().unwrap_or(0),
                         detail,
                         supply.as_ref().expect("city detail needs supply"),
                         cache.as_deref_mut().expect("city detail needs cache"),
@@ -4213,6 +4268,9 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
         .enumerate()
         .map(|(i, t)| {
             let hex = state.map.hex_at(i);
+            let blocked = t
+                .owner
+                .is_some_and(|owner| crate::resources::tile_occupied_by_enemy(state, owner, hex));
             TileView {
                 explored: true,
                 visible: true,
@@ -4228,12 +4286,11 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
                     t.owner.unwrap_or(perspective),
                     t,
                     Some((t.improved, t.terrain_improvement, t.pillaged)),
+                    (!blocked).then_some(hex),
                 ),
                 road: t.road,
                 river: t.river,
-                blocked: t.owner.is_some_and(|owner| {
-                    crate::resources::tile_occupied_by_enemy(state, owner, hex)
-                }),
+                blocked,
             }
         })
         .collect();
@@ -4264,27 +4321,7 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
             territory.entry(cid).or_default().push(state.map.hex_at(i));
         }
     }
-    let (obs_corridor_in, obs_corridor_out) =
-        if state.setup.rule_experiments.industry && state.map.has_roads() {
-            let wonders = economy::map_wonders(state);
-            let mut denials_by_player: BTreeMap<PlayerId, Vec<Hex>> = BTreeMap::new();
-            let all_yields: BTreeMap<CityId, Yields> = state
-                .cities
-                .values()
-                .map(|c| {
-                    let denials = denials_by_player
-                        .entry(c.owner)
-                        .or_insert_with(|| economy::denial_sources(state, c.owner));
-                    (
-                        c.id,
-                        economy::city_totals_with_wonders_and_denials(state, c, &wonders, denials),
-                    )
-                })
-                .collect();
-            crate::industry::corridor_transfers(state, &all_yields)
-        } else {
-            (BTreeMap::new(), BTreeMap::new())
-        };
+    let snapshot = crate::rules::cities::city_snapshot(state);
     let mut owner_ctx = BTreeMap::new();
     let mut cities: Vec<CityView> = state
         .cities
@@ -4293,7 +4330,8 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
             let (gold_per_turn, forecasts, supply, cache) =
                 owner_ctx.entry(c.owner).or_insert_with(|| {
                     let income = economy::player_income(state, c.owner);
-                    let forecasts = forecast::forecast_cities(state, c.owner, &income);
+                    let forecasts =
+                        forecast::forecast_cities(state, c.owner, &income, &snapshot.food);
                     let supply = crate::resources::ViewSupply::new(state, c.owner);
                     let mut cache = crate::yields_cache::ViewCache::default();
                     cache.begin(state);
@@ -4313,8 +4351,9 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
                     forecasts.stalls.remove(&c.id),
                     military_units,
                     *gold_per_turn,
-                    obs_corridor_in.get(&c.id).copied().unwrap_or(0),
-                    obs_corridor_out.get(&c.id).copied().unwrap_or(0),
+                    snapshot.corridor_in.get(&c.id).copied().unwrap_or(0),
+                    snapshot.corridor_out.get(&c.id).copied().unwrap_or(0),
+                    snapshot.food.get(&c.id).copied().unwrap_or(0),
                     ViewDetail::Full,
                     supply,
                     cache,
@@ -4597,6 +4636,7 @@ fn city_detail(
     gold_per_turn: i32,
     corridor_in: i32,
     corridor_out: i32,
+    shared_food: i32,
     detail: ViewDetail,
     supply: &crate::resources::ViewSupply,
     cache: &mut crate::yields_cache::ViewCache,
@@ -4630,27 +4670,55 @@ fn city_detail(
             crate::types::CityFocus::Production => 7,
         },
     };
-    let yields =
+    let mut yields =
         economy::city_yields_for_item_with_export(state, c, c.producing, &base, full, corridor_out);
+    let apply_food = |y: &mut economy::CityYields, item: Option<ProductionItem>| {
+        // A switch away from Grow must not turn imports into build progress.
+        if item.is_some_and(|i| {
+            crate::rules::cities::egypt_building(state, c, i)
+                && economy::production_check::<economy::Blocked>(state, c, i, false).is_none()
+        }) {
+            return;
+        }
+        if shared_food != 0 {
+            y.total.food += shared_food;
+            if full {
+                y.sources.push(economy::YieldSource {
+                    label: if shared_food > 0 {
+                        "Food from road network"
+                    } else {
+                        "Food sent by road"
+                    }
+                    .into(),
+                    yields: Yields::new(shared_food, 0, 0, 0),
+                });
+            }
+        }
+    };
     let mut item_yields_cache: [Option<(Yields, crate::types::CityFocus)>; 8] = Default::default();
     if !full && corridor_out == 0 {
         item_yields_cache[slot_of(c.producing)] = Some((yields.total, yields.focus));
     }
+    apply_food(&mut yields, c.producing);
     let mut yields_for = |item: Option<ProductionItem>| -> economy::CityYields {
         if full {
-            return economy::city_yields_for_item(state, c, item, &base, true);
+            let mut y = economy::city_yields_for_item(state, c, item, &base, true);
+            apply_food(&mut y, item);
+            return y;
         }
         let (total, focus) = *item_yields_cache[slot_of(item)].get_or_insert_with(|| {
             let y = economy::city_yields_for_item(state, c, item, &base, false);
             (y.total, y.focus)
         });
-        economy::CityYields {
+        let mut y = economy::CityYields {
             total,
             sources: Vec::new(),
             worked: Vec::new(),
             focus,
             focus_reason: String::new(),
-        }
+        };
+        apply_food(&mut y, item);
+        y
     };
     // Only a human's panel and map show tile prices and next-claim previews; the AI never buys
     // tiles or inspects `next_claim`, so a decision view skips the territory candidate walk.
@@ -4779,8 +4847,37 @@ fn city_detail(
         let preview = yields_for(Some(item));
         let supply_need =
             crate::resources::item_need_in(state.setup.rule_experiments, owner_player, item);
+        let works = matches!(
+            item,
+            ProductionItem::Building {
+                building: BuildingKind::FertilizerWorks
+            }
+        );
+        let farms = if works {
+            economy::fertilizer_farms(state, c)
+        } else {
+            Vec::new()
+        };
         options.push(ProductionOption {
             item,
+            fertilizer_food: works
+                .then_some(farms.len() as i32 * economy::FOOD_PER_FERTILIZED_FARM),
+            fertilizer_farms: if full { farms } else { Vec::new() },
+            plant_machines_after: (item == crate::industry::PLANT).then(|| {
+                let summary = crate::industry::supply_summary_for(
+                    state,
+                    c.owner,
+                    supply.supplied(c.owner, crate::resources::Resource::Oil),
+                );
+                let diverted = if crate::industry::steel_diverted(c)
+                    || !crate::industry::city_has_working_factory(state, c)
+                {
+                    0
+                } else {
+                    crate::industry::STEEL_PER_FACTORY
+                };
+                (summary.steel_supply - diverted).clamp(0, summary.machines_supply)
+            }),
             cost,
             production_stored: stored,
             production_banked: banked,
@@ -4811,15 +4908,16 @@ fn city_detail(
             resource_blocker: (!is_producing
                 && (supply_need.is_some()
                     || (state.setup.rule_experiments.industry
-                        && crate::industry::item_machines_need(item))))
-            .then(|| {
-                worded(
-                    full,
-                    || crate::resources::start_check_with_supply(state, c, item, Some(supply)),
-                    || crate::resources::start_check_with_supply(state, c, item, Some(supply)),
-                )
-            })
-            .flatten(),
+                        && (crate::industry::item_machines_need(item)
+                            || item == crate::industry::PLANT))))
+                .then(|| {
+                    worded(
+                        full,
+                        || crate::resources::start_check_with_supply(state, c, item, Some(supply)),
+                        || crate::resources::start_check_with_supply(state, c, item, Some(supply)),
+                    )
+                })
+                .flatten(),
             upkeep: full
                 .then(|| unit_upkeep_preview(state, c, item, military_units, gold_per_turn))
                 .flatten(),
@@ -4830,7 +4928,20 @@ fn city_detail(
             wonder: match item {
                 ProductionItem::Wonder { tile, .. } => state.map.get(tile).map(|t| WonderPreview {
                     tile,
-                    lost: economy::owner_tile_yields(state, c.owner, t, None),
+                    lost: {
+                        let mut lost = economy::owner_tile_yields(state, c.owner, t, None);
+                        if state.setup.rule_experiments.industry
+                            && crate::resources::building_is_working(
+                                state,
+                                c,
+                                BuildingKind::FertilizerWorks,
+                            )
+                            && economy::fertilizer_farms(state, c).contains(&tile)
+                        {
+                            lost.food += economy::FOOD_PER_FERTILIZED_FARM;
+                        }
+                        lost
+                    },
                 }),
                 _ => None,
             },
@@ -4917,6 +5028,14 @@ fn city_detail(
                     ProductionItem::Building {
                         building: BuildingKind::UpgradeWalls,
                     } if c.wall_tier() == 0 => Some(BuildingKind::Walls),
+                    ProductionItem::Building {
+                        building: BuildingKind::FertilizerWorks,
+                    } if !c.buildings.has_building(BuildingKind::Mill) => Some(BuildingKind::Mill),
+                    ProductionItem::Building {
+                        building: BuildingKind::HaberBoschPlant,
+                    } if !c.buildings.has_building(BuildingKind::Factory) => {
+                        Some(BuildingKind::Factory)
+                    }
                     ProductionItem::Building { building } => {
                         crate::data::building_predecessor(building)
                             .filter(|previous| !c.buildings.has_building(*previous))
@@ -4933,16 +5052,19 @@ fn city_detail(
         let walls = ProductionItem::Building {
             building: BuildingKind::UpgradeWalls,
         };
-        let preview = yields_for(Some(walls));
         if crate::rules::cities::egypt_building(state, c, walls) {
-            (preview.total.food - FOOD_PER_POP * c.population)
+            // UpgradeWalls stands in for a generic build even when the city has
+            // no walls to upgrade. Only the local harvest buys construction.
+            let local = economy::city_yields_for_item(state, c, Some(walls), &base, false);
+            (local.total.food - FOOD_PER_POP * c.population)
                 .max(0)
                 .saturating_mul(2)
         } else {
-            preview.total.production
+            yields_for(Some(walls)).total.production
         }
     };
     CityDetail {
+        shared_food,
         captured: c.founder != c.owner,
         original_capital: crate::rules::cities::is_original_capital(state, c),
         former_owner: (c.founder != c.owner).then(|| crate::rules::cities::former_owner(state, c)),
@@ -6367,6 +6489,70 @@ pub(crate) mod tests {
                 .is_some_and(|i| i.pillaged)
         );
         assert!(p2_view.tiles[idx(blocked_hex)].blocked);
+    }
+
+    #[test]
+    fn fertilizer_forecast_matches_the_works_and_only_highlights_working_farms() {
+        let mut s = test_state(12, 12);
+        s.setup.industry = true;
+        s.setup.rule_experiments.industry = true;
+        s.player_mut(P0).techs.extend(TechId::ALL);
+        let center = at(5, 5);
+        let id = add_city(&mut s, P0, center, 8);
+        economy::install_building(s.cities.get_mut(&id).unwrap(), BuildingKind::Mill);
+        let [wheat, farm, pillaged, ..] = center.neighbors();
+        for h in [wheat, farm, pillaged] {
+            s.map.get_mut(h).unwrap().improved = true;
+        }
+        s.map.get_mut(wheat).unwrap().resource = Some(crate::Resource::Wheat);
+        s.map.get_mut(pillaged).unwrap().pillaged = true;
+        visibility::update_explored(&mut s);
+        let v = player_view(&s, P0);
+        let before = city(&v, id).unwrap().detail.as_ref().unwrap();
+        let option = before
+            .options
+            .iter()
+            .find(|o| {
+                o.item
+                    == ProductionItem::Building {
+                        building: BuildingKind::FertilizerWorks,
+                    }
+            })
+            .unwrap();
+        assert!(option.resource_blocker.is_some());
+        assert_eq!(option.fertilizer_food, Some(4));
+        assert_eq!(option.fertilizer_farms.len(), 2);
+        for h in [wheat, farm] {
+            assert!(option.fertilizer_farms.contains(&h));
+        }
+        s.map.get_mut(center).unwrap().resource = Some(crate::Resource::Niter);
+        economy::install_building(
+            s.cities.get_mut(&id).unwrap(),
+            BuildingKind::FertilizerWorks,
+        );
+        crate::resources::update_supply(&mut s, &mut vec![]);
+        let after = player_view(&s, P0);
+        for (h, bonus) in [(wheat, 2), (farm, 2), (pillaged, 0)] {
+            assert_eq!(
+                after.tile(h).unwrap().improvement.unwrap().fertilizer_food,
+                bonus
+            );
+        }
+        let detail = city(&after, id).unwrap().detail.as_ref().unwrap();
+        assert!(
+            detail
+                .yields
+                .sources
+                .iter()
+                .any(|line| line.label.starts_with("Fertilizer Works") && line.yields.food == 4)
+        );
+        let repair = detail
+            .options
+            .iter()
+            .filter_map(|o| o.improvement.as_ref())
+            .find(|imp| imp.tile == pillaged)
+            .unwrap();
+        assert_eq!(repair.gain.food, 3);
     }
 
     #[test]

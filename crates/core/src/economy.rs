@@ -89,6 +89,31 @@ pub fn worked_tiles(state: &GameState, city: &City) -> Vec<Hex> {
     worked_tiles_for(state, city)
 }
 
+/// Additional Food per worked Farm before city modifiers, including Wheat Farms.
+pub const FOOD_PER_FERTILIZED_FARM: i32 = 2;
+
+fn working_farm(state: &GameState, tile: &crate::state::Tile) -> bool {
+    tile.improved
+        && !tile.pillaged
+        && tile.landmark.is_none()
+        && crate::improvements::tile_kind(state, tile) == Some(ImprovementKind::Farm)
+}
+
+/// Potential recipients. The city centre never counts, even if founded on Wheat.
+pub(crate) fn fertilizer_farms(state: &GameState, city: &City) -> Vec<Hex> {
+    if !state.setup.rule_experiments.industry || city.resistance > 0 {
+        return Vec::new();
+    }
+    let mut farms = worked_tiles(state, city);
+    farms.retain(|h| state.map.get(*h).is_some_and(|t| working_farm(state, t)));
+    farms
+}
+
+/// Potential extra Food from a supplied Fertilizer Works in this city.
+pub fn fertilizer_food(state: &GameState, city: &City) -> i32 {
+    fertilizer_farms(state, city).len() as i32 * FOOD_PER_FERTILIZED_FARM
+}
+
 /// Tile yields for this city's owner, including resources it knows (or is about to learn).
 pub(crate) fn owner_tile_yields(
     state: &GameState,
@@ -890,9 +915,15 @@ fn yields_base<const FULL: bool, const NEED_WORKED: bool>(
     let mut improvements = Yields::ZERO;
     let mut names = Vec::new();
     let mut imp_names = Vec::new();
+    let has_works = state.setup.rule_experiments.industry
+        && city.buildings.has_building(BuildingKind::FertilizerWorks);
+    let mut farms = 0;
     let mut add_tile_bonus = |tile: &crate::state::Tile, is_centre: bool| {
         if tile.landmark.is_some() {
             return;
+        }
+        if has_works && !is_centre && working_farm(state, tile) {
+            farms += 1;
         }
         let bonus = crate::improvements::tile_improvement_yields(tile, is_centre, knows);
         if bonus != Yields::ZERO {
@@ -987,12 +1018,22 @@ fn yields_base<const FULL: bool, const NEED_WORKED: bool>(
     for b in &city.buildings {
         let mut tier = Some(*b);
         while let Some(building) = tier {
-            let yields = state
-                .setup
-                .rule_experiments
-                .building_stats_for(owner.faction, building)
-                .yields;
-            y.add(data::building_name_for(owner.faction, building), yields);
+            let yields = if building == BuildingKind::FertilizerWorks && has_works {
+                let bonus = Yields::new(farms * FOOD_PER_FERTILIZED_FARM, 0, 0, 0);
+                y.add(
+                    || format!("Fertilizer Works ({farms} × {FOOD_PER_FERTILIZED_FARM} Food)"),
+                    bonus,
+                );
+                bonus
+            } else {
+                let yields = state
+                    .setup
+                    .rule_experiments
+                    .building_stats_for(owner.faction, building)
+                    .yields;
+                y.add(data::building_name_for(owner.faction, building), yields);
+                yields
+            };
             // Short of strategic supply, the tier yields nothing until supply returns.
             if let Some(r) = crate::resources::idle_tier_in(
                 state.setup.rule_experiments,
@@ -1642,6 +1683,14 @@ pub(crate) fn effective_gpt_transfers(
     state: &GameState,
     available: impl Fn(crate::types::PlayerId) -> i64,
 ) -> Vec<i32> {
+    gpt_transfers(state, None, available)
+}
+
+fn gpt_transfers(
+    state: &GameState,
+    viewer: Option<crate::types::PlayerId>,
+    available: impl Fn(crate::types::PlayerId) -> i64,
+) -> Vec<i32> {
     let Some(d) = state.diplomacy.as_ref() else {
         return Vec::new();
     };
@@ -1653,6 +1702,7 @@ pub(crate) fn effective_gpt_transfers(
             || deal.gold_per_turn <= 0
             || !state.player(deal.from).alive
             || !state.player(deal.to).alive
+            || !crate::roads::commercial_connected_inner(state, deal.from, deal.to, viewer)
         {
             out.push(0);
             continue;
@@ -1670,6 +1720,11 @@ pub(crate) fn effective_gpt_transfers(
 pub fn player_income(state: &GameState, p: crate::types::PlayerId) -> PlayerIncome {
     let wonders = map_wonders(state);
     player_income_with_wonders(state, p, &wonders)
+}
+
+/// Planning income uses only the viewer's known routes and revealed blockers.
+pub fn player_income_visible(state: &GameState, p: crate::types::PlayerId) -> PlayerIncome {
+    player_income_with_wonders_and_yields(state, p, &map_wonders(state), None, Some(p))
 }
 
 fn apply_gpt_deals(
@@ -1715,7 +1770,7 @@ pub(crate) fn player_income_with_wonders(
     p: crate::types::PlayerId,
     wonders: &[(usize, crate::wonders::Wonder)],
 ) -> PlayerIncome {
-    player_income_with_wonders_and_yields(state, p, wonders, None)
+    player_income_with_wonders_and_yields(state, p, wonders, None, None)
 }
 
 /// `player_income_with_wonders`, accounting for `corridor_out` Production exported from donor
@@ -1738,7 +1793,7 @@ pub(crate) fn player_income_with_exports(
             )
         })
         .collect();
-    player_income_with_wonders_and_yields(state, p, wonders, Some(&city_yields))
+    player_income_with_wonders_and_yields(state, p, wonders, Some(&city_yields), Some(p))
 }
 
 fn player_income_with_wonders_and_yields(
@@ -1746,6 +1801,7 @@ fn player_income_with_wonders_and_yields(
     p: crate::types::PlayerId,
     wonders: &[(usize, crate::wonders::Wonder)],
     city_yields: Option<&std::collections::BTreeMap<crate::types::CityId, Yields>>,
+    viewer: Option<crate::types::PlayerId>,
 ) -> PlayerIncome {
     let mut income = base_player_income_inner(state, p, city_yields, wonders);
     if let Some(d) = state.diplomacy.as_ref()
@@ -1753,7 +1809,7 @@ fn player_income_with_wonders_and_yields(
             deal.turns_left > 0 && deal.gold_per_turn > 0 && (deal.from == p || deal.to == p)
         })
     {
-        let transfers = effective_gpt_transfers(state, |payer| {
+        let transfers = gpt_transfers(state, viewer, |payer| {
             let base = if payer == p {
                 income.gold.total
             } else {
@@ -2809,6 +2865,25 @@ fn building_check_at_era<R: Reason>(
             )
         }));
     }
+    if building == BuildingKind::FertilizerWorks {
+        if !city.buildings.has_building(BuildingKind::Mill) {
+            return Some(R::word(|| {
+                format!(
+                    "Requires {}",
+                    data::building_name_for(state.player(city.owner).faction, BuildingKind::Mill)
+                )
+            }));
+        }
+        if starting && fertilizer_food(state, city) == 0 {
+            return Some(R::word(|| "Requires a worked, unpillaged Farm".into()));
+        }
+    }
+    if building == BuildingKind::HaberBoschPlant
+        && starting
+        && !crate::industry::city_has_working_factory(state, city)
+    {
+        return Some(R::word(|| crate::industry::NEEDS_WORKING_FACTORY.into()));
+    }
     let required = data::building_min_population(building);
     if (starting
         || (state.player(city.owner).faction == Faction::Egypt
@@ -3410,13 +3485,24 @@ mod tests {
 
     #[test]
     fn player_incomes_all_matches_player_income_with_gpt_deals() {
-        let mut setup = GameSetup::all_ai(7);
-        setup.players.truncate(3);
-        let mut s = crate::new_game(&setup);
+        use crate::rules::cities::tests::{at, found, test_game};
+        let mut s = test_game(&[
+            (Faction::Athens, 0),
+            (Faction::Rome, 1),
+            (Faction::India, 2),
+        ]);
         let p0 = PlayerId(0);
         let p1 = PlayerId(1);
         let p2 = PlayerId(2);
         s.player_mut(p2).alive = false;
+        for r in &mut s.diplomacy.as_mut().unwrap().relations {
+            r.state = crate::diplomacy::RelationState::Peace;
+        }
+        found(&mut s, p0, at(3, 5));
+        found(&mut s, p1, at(10, 5));
+        crate::roads::connect(&mut s.map, at(3, 5), &[at(10, 5)]);
+        s.player_mut(p0).gold = 10;
+        assert!(crate::roads::commercial_connected(&s, p0, p1));
         s.diplomacy
             .as_mut()
             .expect("new_game enables diplomacy")

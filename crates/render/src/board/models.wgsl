@@ -9,6 +9,8 @@ const FIRE = vec2f(28.8,16.4);
 const PILLAGED = 7u;
 // `scatter::TREE`: a tree, which burns with nothing and shows the page's marks.
 const TREE = 6u;
+// `works::GIFTS`: an Ancient Ruin, whose gold and lit door catch the eye until it is claimed.
+const GIFTS = 5u;
 
 struct Corner {
     @location(0) p: vec3f,
@@ -32,6 +34,7 @@ struct Stand {
     @location(9) owner: vec4f,
     // Multiplies its paint, half for no change. Then 1 in sight, 0 for what is only remembered.
     @location(10) tint: vec4f,
+    @location(11) blend: vec4u,
 }
 struct Solid {
     @builtin(position) clip: vec4f,
@@ -54,11 +57,31 @@ fn bone(k: u32, row: u32) -> mat3x4f {
     let at = vec2(k*3u,row);
     return mat3x4f(textureLoad(poses,at,0),textureLoad(poses,at+vec2(1u,0u),0),textureLoad(poses,at+vec2(2u,0u),0));
 }
+fn between(k: u32, rows: vec2u, part: f32) -> mat3x4f {
+    return bone(k,rows.x)*(1.-part)+bone(k,rows.y)*part;
+}
+fn pose(k: u32, s: Stand) -> mat3x4f {
+    let gun = s.blend.z != 0u;
+    let part = f32(s.blend.y)/255.;
+    if gun && k == 2u {
+        // Turn about the axle first, then follow the carriage through recoil or a fall.
+        let wheel = between(k,s.blend.zw,part);
+        let carriage = between(1u,s.rows,s.owner.w);
+        return mat4x4f(wheel[0],wheel[1],wheel[2],vec4f(0.,0.,0.,1.))*carriage;
+    }
+    let moving = between(k,s.rows,s.owner.w);
+    if s.blend.x == 0u { return moving; }
+    // The last two rows are the breathing poses appended by idle::prepare.
+    let last = textureDimensions(poses).y-1u;
+    let rest = select(vec2u(last-1u,last),vec2u(0u),gun);
+    let weight = f32(s.blend.x)/255.;
+    return moving*(1.-weight)+between(k,rest,part)*weight;
+}
 fn bent(h: Hold, s: Stand) -> mat3x4f {
     var m = mat3x4f();
     for (var i = 0; i < 4; i++) {
         if h.shares[i] == 0. { continue; }
-        m += h.shares[i]*(bone(h.bones[i],s.rows.x)*(1.-s.owner.w)+bone(h.bones[i],s.rows.y)*s.owner.w);
+        m += h.shares[i]*pose(h.bones[i],s);
     }
     return m;
 }
@@ -129,6 +152,15 @@ fn firelight(fires: u32, at: vec3f, n: vec3f, paint: vec3f, black: f32) -> vec3f
     // It strikes the walls. The roofs, which are above it, catch little.
     return min(light,1.)*mix(.75,.2,max(n.z,0.))*(paint+.03)*vec3(1.,.42,.12)+hot*vec3(.32,.08,.01);
 }
+// The warm light on a ruin's gold, `at` from the hex's middle: a steady sheen, and every few seconds a soft gleam that
+// passes over it. The clock stands at 0 when nothing may move, and then the gleam is away.
+fn gilt(shine: f32, at: vec3f, foot: vec3f, paint: vec3f) -> vec3f {
+    let own = fract(board.seconds/7.+chance(floor(foot.xy)));
+    let gleam = exp(-pow((at.x+.5*at.z-mix(-40.,220.,own))/9.,2.))*f32(board.seconds > 0.);
+    // The door is lit from inside. Bronze and stone only shine by daylight.
+    let lamp = smoothstep(.95,.99,shine);
+    return smoothstep(.85,.9,shine)*(paint*(.35+.5*lamp)+vec3(1.,.86,.45)*.8*gleam*(1.-lamp));
+}
 @fragment fn solid_color(v: Solid) -> @location(0) vec4f {
     var n = normalize(v.n.xyz);
     let own = textureSample(paint,repeated,v.uv);
@@ -136,7 +168,9 @@ fn firelight(fires: u32, at: vec3f, n: vec3f, paint: vec3f, black: f32) -> vec3f
     var c = own.rgb;
     c = mix(c,c*pow(v.owner,vec3(2.2)),v.extra.x)*v.tint.rgb*1.9921875;
     var fire = vec3(0.);
-    if v.fires != 0u && v.fires != TREE {
+    if v.fires == GIFTS {
+        if v.tint.w > .5 { fire = gilt(v.extra.y,v.p-v.foot,v.foot,c); }
+    } else if v.fires != 0u && v.fires != TREE {
         let black = charred(v.fires,v.p-v.foot);
         // Soot is grey, whatever it lies on.
         let soot = mix(vec3(dot(c,vec3(.3,.6,.1))),c,select(1.,.45,(v.fires&7u) == PILLAGED));

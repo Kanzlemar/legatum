@@ -15,6 +15,7 @@ mod idle;
 mod land;
 mod landmarks;
 mod light;
+mod march;
 mod models;
 pub mod pack;
 pub mod packets;
@@ -101,8 +102,6 @@ pub struct Board {
     borders: Vec<u8>,
     units: Vec<Unit>,
     poses: Vec<Pose>,
-    /// Everyone on a walk, by unit.
-    gaits: BTreeMap<u32, Gait>,
     /// The clock at the last frame.
     drawn: f32,
     /// A visible effect requested another slow frame. Rebuilt during each draw.
@@ -137,27 +136,6 @@ struct Work {
 /// Squares of land that [`Board::get_ready`] works out at a time, and after them hexes that it plants.
 const STEP: [usize; 2] = [400, 32];
 
-/// Map units over which a piece goes from standing to walking, and back: half a hex, so that one hex is one swing.
-const SETTLES: f32 = geom::HEX_W / 2.;
-
-/// Rounds of its walk a piece's legs may make in a second. One that moves faster glides on its base.
-const PACE: f32 = 2.;
-
-/// How far a piece had rolled when last drawn, and how many rounds its legs have made on this walk.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Gait {
-    rolled: f32,
-    rounds: f32,
-}
-
-impl Gait {
-    fn step(&mut self, rolled: f32, stride: f32, seconds: f32) {
-        let ground = (rolled - self.rolled).max(0.) / stride;
-        self.rounds += ground.min(PACE * seconds.max(0.));
-        self.rolled = rolled;
-    }
-}
-
 /// Where one unit stands in a frame, and what it is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
@@ -170,8 +148,8 @@ struct Pose {
     share: f32,
     /// Units it has walked since it set off.
     rolled: f32,
-    /// Units to the nearer end of its walk.
-    inside: f32,
+    /// Number of steps on this road.
+    steps: f32,
     fade: f32,
     /// Where its siege gear stands, if it has any.
     gear: [f32; 2],
@@ -218,7 +196,7 @@ impl Pose {
             clip,
             share: share.clamp(0., 1.),
             rolled,
-            inside: done.min(total - done).max(0.),
+            steps: total,
             fade: fade.clamp(0., 1.),
             gear: [gear_x, gear_y],
         })
@@ -309,7 +287,6 @@ impl Board {
             borders: vec![],
             units: vec![],
             poses: vec![],
-            gaits: BTreeMap::new(),
             drawn: 0.,
             ambient: false,
             swims: false,
@@ -361,7 +338,7 @@ impl Board {
             self.fish.clear();
             self.bare.clear();
             // Without known land no ground is laid, and nothing would set the bridges out again.
-            (self.bridges, self.bridges_changed, self.gaits) = Default::default();
+            (self.bridges, self.bridges_changed) = Default::default();
         }
         self.hexes_changed |= another || !changed.is_empty();
         for (tile, new) in changed {
@@ -1033,10 +1010,11 @@ impl Board {
     /// The hexes with something on them that no tree beside it may hide, each with how far from its middle that reaches.
     fn shown(&self) -> BTreeMap<usize, f32> {
         use packets::SiteKind::*;
-        let tomb = |s: &&Site| matches!(s.kind, TombStage1 | TombStage2 | TombStage3 | Tomb);
-        let tombs = self.sites.iter().filter(tomb).map(|s| s.tile);
+        // A ruin the seat only remembers opens the wood as well: a changed wood would tell that it was claimed.
+        let front = |s: &&Site| !matches!(s.kind, Camp);
+        let fronts = self.sites.iter().filter(front).map(|s| s.tile);
         let wonders = (self.land.sight.iter()).flat_map(|s| self.land.wonders.all(s));
-        let courts = tombs.chain(wonders.map(|w| w.0)).map(|t| (t, COURT));
+        let courts = fronts.chain(wonders.map(|w| w.0)).map(|t| (t, COURT));
         let built = self.landmarks().into_iter().map(|t| (t, LANDMARK));
         let towns = self.cities.iter().map(|c| (c.tile, RING * size(c)));
         courts
@@ -1077,11 +1055,8 @@ impl Board {
             border: &|i| self.borders[i],
             works: &|i, at| {
                 let from = from_work(i, at);
-                // No tree stands in a field, inside a stockade or before a tomb.
-                let site = self
-                    .sites
-                    .iter()
-                    .any(|s| s.tile as usize == i && s.kind != packets::SiteKind::Ruin);
+                // No tree stands in a field, inside a stockade or before a tomb or a ruin.
+                let site = self.sites.iter().any(|s| s.tile as usize == i);
                 let open = site || kinds.get(&i) == Some(&ImprovementKind::Farm);
                 if open {
                     from.min(at[0].hypot(at[1]) - 27.)
@@ -1167,7 +1142,7 @@ impl Board {
         let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
         self.lamp[0] = glide(self.lamp, passed);
         self.ambient = false;
-        self.crowd(&view, density, passed, &sees, &sun.sees());
+        self.crowd(&view, density, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
         self.swims = self.fish.swim(d, q, seconds, &sees, scale(&view, 1.));
         self.ambient |= self.swims;
@@ -1362,7 +1337,6 @@ impl Board {
         &mut self,
         view: &View,
         density: f32,
-        passed: f32,
         sees: &impl Fn([f32; 3], f32) -> bool,
         sunlit: &impl Fn([f32; 3], f32) -> bool,
     ) {
@@ -1405,7 +1379,6 @@ impl Board {
                 }
             };
         let mut room = Vec::new();
-        let before = std::mem::take(&mut self.gaits);
         for (p, ((name, piece), [x, y])) in self.poses.iter().zip(pieces) {
             let unit = &self.units[p.unit];
             let Some((pack, loaded)) = models.find(&name) else {
@@ -1422,22 +1395,34 @@ impl Board {
                 up * (1. - relief::smooth(4., 12., (a + e - x).hypot(b + s - y)))
             });
             let at = [x, y, land.under(x, y, base).max(over) + on];
-            let march = p.clip == Some("march");
             // pose_units already rejects tiles that are only remembered.
             let idle = loaded.idle.filter(|_| self.drawn > 0. && p.clip.is_none());
-            let (rows, part) = match p.clip.and_then(|c| loaded.clips.get(c)) {
-                Some(clip) if march && clip.stride > 0. => {
-                    let set_off = Gait {
-                        rolled: p.rolled,
-                        rounds: 0.,
-                    };
-                    let mut gait = *before.get(&unit.id).unwrap_or(&set_off);
-                    gait.step(p.rolled, clip.stride, passed);
-                    self.gaits.insert(unit.id, gait);
-                    clip.eased(gait.rounds, p.inside / SETTLES)
+            let mut blend = [0; 4];
+            let march = loaded.clips.get("march");
+            let gun = name == "unit-gun";
+            // Keep the wheel angle through a strike or fall as well as at rest.
+            if let Some(clip) = march.filter(|_| gun) {
+                let ([a, b], part) = clip.at(p.rolled / clip.stride);
+                blend = [0, part, a as u8, b as u8];
+            }
+            let (rows, part) = match (p.clip, march) {
+                (Some("march") | None, Some(clip)) if loaded.idle.is_none() && !gun => {
+                    clip.at(p.rolled / clip.stride)
                 }
-                Some(clip) => clip.at(p.share),
-                None => idle.map_or(([0; 2], 0), |rows| {
+                (Some("march"), Some(clip)) => {
+                    let bones = loaded.pack.bend.as_ref().map_or(0, |b| b.bones);
+                    let (phase, rest) = march::step(p.share, p.steps, bones);
+                    blend[0] = rest;
+                    if !gun {
+                        blend[1] = idle::breath(unit.id, self.drawn);
+                    }
+                    clip.at(phase)
+                }
+                (Some(key), _) => loaded
+                    .clips
+                    .get(key)
+                    .map_or(([0; 2], 0), |clip| clip.at(p.share)),
+                (None, _) => idle.map_or(([0; 2], 0), |rows| {
                     (rows, idle::breath(unit.id, self.drawn))
                 }),
             };
@@ -1453,6 +1438,7 @@ impl Board {
                 let body = Stand {
                     scale,
                     rows,
+                    blend,
                     owner: [r, g, b, part],
                     ..Stand::new(at, p.turn(loaded.base.map_or(0., |b| b.rest)), true)
                 };
@@ -1584,7 +1570,7 @@ impl Board {
                 under.sort_by(f32::total_cmp);
                 let z = under.get(under.len() / 2).copied().unwrap_or(0.);
                 let body = Stand {
-                    rows: [if work.pillaged { works::PILLAGED } else { 0 }, 0],
+                    rows: [works::fires(work.model, work.pillaged), 0],
                     ..Stand::new([x, y, z], work.turn, live(tile))
                 };
                 stand(pack, model, body, [60., 0.], 1.);
@@ -1709,13 +1695,13 @@ fn changed<T: PartialEq>(before: &[T], after: &[T], tile: impl Fn(&T) -> u32) ->
 /// How far a town's own Walls stand from its middle, and its outermost ones, before [`size`].
 const WALL: f32 = 21.;
 const RING: f32 = 23.;
-/// How far a tomb's court reaches from the middle, or a natural wonder.
+/// How far a tomb's court reaches from the middle, or a ruin's, or a natural wonder.
 const COURT: f32 = 26.;
 /// The same for a wonder an empire built.
 const LANDMARK: f32 = 30.;
 
 /// What one hex grows, each with the height of its foot.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 struct Growth {
     trees: Vec<(f32, Tree)>,
     bushes: Vec<(f32, u32, growth::Bush)>,
@@ -1846,7 +1832,7 @@ mod tests {
         let half = Pose { heading: 3.1, ..p };
         assert!((half.turn(-1.) + 2.0916).abs() < 1e-3);
         assert_eq!((p.clip, p.share, p.rolled), (Some("march"), 0.2, 99.));
-        assert_eq!(p.inside, 12.);
+        assert_eq!(p.steps, 60.);
         for (i, bad) in [
             (0, 0.5),
             (0, -1.),
@@ -1859,24 +1845,6 @@ mod tests {
             row[i] = bad;
             assert!(Pose::read(&row).is_none(), "column {i} took {bad}");
         }
-    }
-
-    #[test]
-    fn legs_keep_to_their_pace_while_the_piece_glides() {
-        let mut gait = Gait {
-            rolled: 100.,
-            rounds: 0.,
-        };
-        // Slow enough, the feet hold the ground: half a stride of ground, half a round.
-        gait.step(110., 20., 1.);
-        assert_eq!(gait.rounds, 0.5);
-        // Ten strides of ground in a second are two rounds of the legs.
-        gait.step(310., 20., 1.);
-        assert_eq!(gait.rounds, 2.5);
-        // On a stopped clock it glides, and a new count of the ground is no step back.
-        gait.step(330., 20., 0.);
-        gait.step(5., 20., 1.);
-        assert_eq!((gait.rounds, gait.rolled), (2.5, 5.));
     }
 
     /// Needs no graphics, so a damaged pack fails here on any machine.
@@ -1974,14 +1942,9 @@ mod tests {
             turn: 0.,
             model: "bridge0",
         });
-        let set_off = Gait {
-            rolled: 0.,
-            rounds: 0.,
-        };
-        board.gaits.insert(1, set_off);
         board.update(d, &land(1, None)).unwrap();
         board.prepare(d, q);
-        assert!(board.bridges.is_empty() && board.gaits.is_empty());
+        assert!(board.bridges.is_empty());
     }
 
     #[test]
@@ -2215,7 +2178,8 @@ mod tests {
                     .update_improvements(&serde_json::json!([seat, rows]).to_string())
                     .unwrap();
                 let rows: Vec<_> = (camps.iter().filter(|t| on(t)))
-                    .map(|t| serde_json::json!({"tile": t, "kind": "Camp"}))
+                    .map(|t| (t, ["Camp", "Ruin"][*t as usize % 2]))
+                    .map(|(t, kind)| serde_json::json!({"tile": t, "kind": kind}))
                     .collect();
                 board
                     .update_sites(&serde_json::json!([seat, rows]).to_string())
@@ -2288,6 +2252,48 @@ mod tests {
             schools[0] > 100 && schools[1] > 20,
             "only {schools:?} schools, without a work and with one"
         );
+    }
+
+    /// A wood opens before a ruin, on its own hex and the ones about it, and does so alike for a ruin in sight and one the
+    /// seat only remembers. Once the ruin is gone the wood closes again.
+    #[test]
+    fn no_tree_stands_before_a_ruin() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        const SIZE: [i32; 2] = [8, 7];
+        const RUIN: i32 = 3 * SIZE[0] + 3;
+        let [x, y] = geom::center(RUIN % SIZE[0], RUIN / SIZE[0]);
+        // How near the ruin's middle the ground is hidden by a tree, seen from any side in the normal view.
+        let hidden = |board: &Board| {
+            let trees = board.growth.iter().flat_map(|g| &g.trees);
+            let reach = trees.map(|(_, t)| {
+                let high = scatter::HIGH[t.model as usize] * t.scale;
+                (t.at[0] - x).hypot(t.at[1] - y) - scatter::NORMAL * high
+            });
+            reach.fold(f32::MAX, f32::min)
+        };
+        let mut opened = Vec::new();
+        for live in [true, false] {
+            let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
+            let tiles = vec![("Forest", live, 0); (SIZE[0] * SIZE[1]) as usize];
+            let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+            board.update(d, &land.to_string()).unwrap();
+            board.prepare(d, q);
+            let wood = board.growth.clone();
+            assert!(hidden(&board) < 0., "no wood here to open");
+            let ruin = serde_json::json!([0, [{"tile": RUIN, "kind": "Ruin"}]]);
+            board.update_sites(&ruin.to_string()).unwrap();
+            board.prepare(d, q);
+            assert!(hidden(&board) >= COURT - 0.01, "{}", hidden(&board));
+            opened.push(board.growth.clone());
+            board.update_sites("[0, []]").unwrap();
+            board.prepare(d, q);
+            assert_eq!(board.growth, wood);
+        }
+        assert_eq!(opened[0], opened[1], "the wood tells what is in sight");
     }
 
     /// The last game's works face the way its own rivers had them. The next game's first frame may come before its rivers.

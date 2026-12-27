@@ -348,6 +348,9 @@ fn hard_byzantium_production_chooser_enforces_walls_start_threshold_and_keeps_st
     use legatum_core::view::ProductionOption;
 
     let opt = |item: ProductionItem, cost: i32, turns: i32| ProductionOption {
+        fertilizer_food: None,
+        fertilizer_farms: Vec::new(),
+        plant_machines_after: None,
         item,
         cost,
         production_stored: 0,
@@ -440,6 +443,9 @@ fn hard_byzantium_capital_guard_does_not_reward_delay_and_respects_hangar_cap() 
     use legatum_core::view::{AircraftView, ProductionOption};
 
     let opt = |item: ProductionItem, cost: i32, turns: i32| ProductionOption {
+        fertilizer_food: None,
+        fertilizer_farms: Vec::new(),
+        plant_machines_after: None,
         item,
         cost,
         production_stored: 0,
@@ -1088,6 +1094,7 @@ fn hard_byzantium_win_plan_overrides_prior_peace_decline_unless_vp_threat() {
             relation_version: 1,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
             consents: vec![enemy_team],
             needs: vec![my_team],

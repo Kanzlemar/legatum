@@ -175,7 +175,9 @@ export type BuildingKind =
   | 'AirDefence'
   | 'WallsOfConstantinople'
   | 'BletchleyPark'
-  | 'KennedySpaceCenter';
+  | 'KennedySpaceCenter'
+  | 'FertilizerWorks'
+  | 'HaberBoschPlant';
 /** Declaration order is research order: five or six per era, nine eras (core `eras::TECHS`). `Cannonry` is the
  * Industrial-era "Ballistics". */
 export type TechId =
@@ -219,6 +221,7 @@ export type TechId =
   | 'ArmouredWarfare'
   | 'AirPower'
   | 'Electronics'
+  | 'Refrigeration'
   | 'MechanisedWarfare'
   | 'CompositeArmour'
   | 'GuidedMissiles'
@@ -299,6 +302,7 @@ export interface TileView {
 
 /** A built improvement as the viewer sees it; the upgraded form shows only on the viewer's own tiles. */
 interface TileImprovement {
+  fertilizer_food?: number;
   kind: ImprovementKind;
   upgraded?: boolean;
   railways?: boolean;
@@ -476,6 +480,10 @@ export interface UpkeepPreview {
 export type BuyBlock = 'already_bought' | 'resistance' | 'settler_population' | 'not_buyable' | 'walls_need_production' | 'no_spawn_tile' | 'resource' | 'not_enough_gold' | 'egypt_buildings_need_food' | 'under_threat';
 
 export interface ProductionOption {
+  /** Strategic Industry forecasts supplied by the engine for these two buildings only. */
+  fertilizer_food?: number;
+  fertilizer_farms?: Hex[];
+  plant_machines_after?: number;
   item: ProductionItem;
   cost: number;
   /** Progress this item would have if selected now: its own progress when active, else its
@@ -526,7 +534,21 @@ export type CityDisposition = 'Annexed' | 'Pending' | 'Occupied';
 export type CityDispositionChoice = 'Annex' | 'Occupy' | 'Raze';
 export type ProvinceProgramme = 'Develop' | 'Industrialize' | 'Fortify';
 
+/** Core `provinces::ProvinceView`: one of this empire's provincial Seats. */
+export interface ProvinceView {
+  seat: CityId;
+  name: string;
+  programme: ProvinceProgramme;
+  members: CityId[];
+  pattern: BuildingKind[];
+  remaining_pattern_production: number;
+  estimated_turns?: number | null;
+  manual_overrides?: CityId[];
+}
+
 export interface CityDetail {
+  /** Net change from sharing and trade already included in this city's Food yield. */
+  shared_food?: number;
   /** This city's founder differs from its current owner. */
   captured?: boolean;
   original_capital?: boolean;
@@ -546,6 +568,8 @@ export interface CityDetail {
   build_automation?: CityBuildFocus | null;
   last_auto_pick?: ProductionItem | null;
   auto_queued?: ProductionItem | null;
+  /** Campaign target city this city's current build is automatically reinforcing (`campaigns`, #3333). */
+  campaign_reinforcement?: CityId | null;
   production_stored: number;
   production_cost: number | null;
   turns_to_complete: number | null;
@@ -977,6 +1001,7 @@ export interface PeaceProposal {
   gold?: number;
   /** Deals: Gold per turn paid for 30 turns after the treaty takes effect. Same sign convention as `gold`. Omitted when 0. */
   gold_per_turn?: number;
+  food_per_turn?: number;
   /** Deals: strategic resource supply leased for 30 turns after the deal takes effect. Positive: proposer supplies recipient; negative: recipient supplies proposer. Omitted when empty. */
   resources?: ResourceTerm[];
   /** Peace only: the teams that have agreed so far, the proposer first. A Peace binds only its two named teams. */
@@ -1103,6 +1128,10 @@ export interface DiplomacyView {
   open_borders?: [TeamId, TeamId][];
   /** Active Gold-per-turn obligations involving this team. Omitted when none. */
   gpt_deals?: ActiveGptDeal[];
+  food_deals?: { from: PlayerId; to: PlayerId; food_per_turn: number; turns_left: number }[];
+  commercial_partners?: PlayerId[];
+  exportable_food?: [PlayerId, number][];
+  effective_food_transfers?: [PlayerId, number][];
   /** Active strategic resource supply leases involving this team. Omitted when none. */
   resource_deals?: ActiveResourceDeal[];
   /** Public spare strategic resource supply per met living empire (mutually revealed resources only). Omitted when empty. */
@@ -1261,6 +1290,22 @@ export interface CampaignView {
   gathered: boolean;
   /** Turns of Prepared assault still to come. */
   prepared_left: number;
+  /** Whether automatic replacement feeding is enabled (`Order::SetCampaignMaintain`, #3333). */
+  maintain?: boolean;
+  /** Whether Maintain can currently be enabled on this campaign. */
+  can_maintain?: boolean;
+  /** Why Maintain cannot be enabled now. */
+  maintain_blocker?: string | null;
+  /** Target force composition snapshotted when Maintain is enabled. */
+  target_composition?: [UnitKind, number][];
+  /** Units still missing from `target_composition`. */
+  missing_units?: [UnitKind, number][];
+  /** Explicit owned supplier cities configured for replacements. */
+  reinforcing_cities?: CityId[];
+  /** True when the player explicitly restricted replacement supply to named cities. */
+  explicit_suppliers?: boolean;
+  /** True when all configured supplier cities were lost and replacement queuing is paused. */
+  suppliers_paused?: boolean;
 }
 export type CampaignEnd = 'Taken' | 'Lost' | 'Peace' | 'Defeated' | 'CalledOff';
 
@@ -1287,6 +1332,8 @@ export interface IndustryView {
 export interface PlayerView {
   /** Only this player's open campaigns. */
   campaigns?: CampaignView[];
+  /** Provinces (#3333): this empire's provincial Seats, member cities, paid Patterns, and catch-up forecasts. */
+  provinces?: ProvinceView[];
   /** Extra Gold per turn if this empire gains one city. */
   added_city_upkeep?: number;
   army_breakdown?: ArmyContribution[];
@@ -1456,13 +1503,15 @@ export type Order =
   /** Byzantium only, at War with `to`: pay the quoted price and begin an enforced Peace this turn. */
   | { type: 'BreakTreaty'; with: TeamId; agreement: Agreement }
   /** `gold` / `gold_per_turn` / `resources` (deals only): positive, the proposer pays/supplies; negative, the other team is asked to pay/supply. Omitted when 0/empty. */
-  | { type: 'ProposeTreaty'; to: TeamId; kind: TreatyKind; gold?: number; gold_per_turn?: number; resources?: ResourceTerm[] }
+  | { type: 'ProposeTreaty'; to: TeamId; kind: TreatyKind; gold?: number; gold_per_turn?: number; food_per_turn?: number; resources?: ResourceTerm[] }
   | { type: 'RespondToProposal'; proposal: number; accept: boolean; explanation?: DecisionExplanation }
   | { type: 'WithdrawProposal'; proposal: number }
   | { type: 'SetAutomation'; unit: UnitId; automation: Automation | null; path?: Hex[]; stop_reason?: ExploreStopReason | null }
   | { type: 'SetAutoFire'; unit: UnitId; enabled: boolean; target?: Hex | null }
   /** Free action: join a campaign against an enemy city (`city`) or leave it (`null`); the unit keeps its one order. */
   | { type: 'SetCampaign'; unit: UnitId; city: CityId | null }
+  /** Free action: toggle automatic replacement feeding for an active campaign (`campaigns`, #3333). */
+  | { type: 'SetCampaignMaintain'; city: CityId; maintain: boolean; suppliers?: CityId[] }
   | { type: 'MoveUnit'; unit: UnitId; to: Hex }
   | { type: 'MoveUnitPath'; unit: UnitId; to: Hex; path: Hex[]; stop_on_block?: boolean }
   /** `until_healed`: rest like Sleep, then wake and ask for orders the turn HP is full. */
@@ -1484,8 +1533,10 @@ export type Order =
   | { type: 'SetResearchGoal'; tech: TechId | null }
   | { type: 'SetScienceConversion'; to: 'Gold' | 'Food' | 'Production' }
   | { type: 'RangedAttack'; unit: UnitId; target: Hex }
-  /** An aircraft in a city's hangar strikes a tile within its range: a Bomber's 5, a Fighter's 3 (core `rules::air`). A striking Fighter does not intercept that turn. */
+  /** An aircraft in a city's hangar strikes a tile within its range (core `rules::air`). A striking Fighter does not intercept that turn. */
   | { type: 'AirStrike'; plane: UnitId; target: Hex }
+  /** Stand down for one turn so incoming raids cannot interrupt repairs. */
+  | { type: 'AirHeal'; plane: UnitId }
   /** An aircraft scouts a tile within its strike range: the tiles within `RULES.reconRadius` of it are visible next turn only, so a strike can be ordered then (core `rules::air`). It uses the aircraft's one order. */
   | { type: 'AirRecon'; plane: UnitId; target: Hex }
   /** An aircraft moves to another own city's hangar. */
@@ -1722,6 +1773,9 @@ export type Event =
   /** A team that was holding its VP target dropped below it (or was eliminated): its count is back to zero. Public. */
   | { type: 'VictoryHoldBroken'; team: TeamId; turns_held: number; vp: number; target: number }
   | { type: 'GameWon'; team: TeamId; reason: string }
+  | { type: 'CampaignReinforcement'; player: PlayerId; target: CityId; unit: UnitId; kind: UnitKind; from_city: CityId }
+  | { type: 'ProvinceFormed'; owner: PlayerId; seat: CityId; name: string; at: Hex }
+  | { type: 'CityDispositionSet'; owner: PlayerId; city: CityId; disposition: CityDispositionChoice }
   | { type: 'GameDrawn'; reason: string };
 
 
@@ -1870,6 +1924,10 @@ export interface RuleSwitches {
   no_purchase_under_threat?: boolean;
   /** Opt-in Industry (Beta) mode (#3333): uneven Coal/Oil fields, Steel & Machines chain, and road corridors. */
   industry?: boolean;
+  /** Beta: Provinces & Outposts (#3333). */
+  provinces?: boolean;
+  /** Beta: Campaign Mobilization (#3333). */
+  mobilization?: boolean;
 }
 
 /** What end_turn returns. `turn` is the turn just resolved; `hash` is a u64 as a decimal string. */

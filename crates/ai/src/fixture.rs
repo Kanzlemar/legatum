@@ -258,6 +258,10 @@ impl ViewBuilder {
                     deals: false,
                     open_borders: Default::default(),
                     gpt_deals: Vec::new(),
+                    food_deals: Vec::new(),
+                    commercial_partners: Vec::new(),
+                    exportable_food: Vec::new(),
+                    effective_food_transfers: Vec::new(),
                     resource_deals: Vec::new(),
                     effective_resource_transfers: Vec::new(),
                     spare_supply: Default::default(),
@@ -666,6 +670,7 @@ impl ViewBuilder {
         items.sort();
         let production = 4;
         CityDetail {
+            shared_food: 0,
             captured: false,
             original_capital: false,
             former_owner: None,
@@ -735,6 +740,9 @@ impl ViewBuilder {
                         full
                     };
                     ProductionOption {
+                        fertilizer_food: None,
+                        fertilizer_farms: Vec::new(),
+                        plant_machines_after: None,
                         wonder: None,
                         item,
                         cost,
@@ -951,6 +959,7 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
             }
             Order::AirStrike { plane, .. }
             | Order::Rebase { plane, .. }
+            | Order::AirHeal { plane }
             | Order::AirRecon { plane, .. }
             | Order::UpgradeAircraft { plane, .. } => {
                 assert!(
@@ -1222,4 +1231,17 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
         }
     }
     assert!(research <= 1, "more than one research order");
+}
+
+/// A road known to every partner for tests of active trade.
+pub(crate) fn connect_markets(s: &mut GameState) {
+    let cities: Vec<_> = s.cities.values().map(|c| c.pos).collect();
+    legatum_core::roads::connect(&mut s.map, cities[0], &cities[1..]);
+    for p in &mut s.players {
+        for (i, t) in s.map.tiles.iter().enumerate() {
+            if t.is_road() {
+                p.explored.set(i);
+            }
+        }
+    }
 }

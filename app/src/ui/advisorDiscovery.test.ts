@@ -335,6 +335,34 @@ describe('feature discovery', () => {
     expect(discoverySuggestion(ctx, learned, [], {})).toBeNull();
   });
 
+  it('does not teach Automate on a province-managed member city, while retaining it for manual cities', async () => {
+    const { ctx, view, city } = await fixture();
+    view.turn = 90;
+    view.rule_experiments = { ...(view.rule_experiments ?? {}), provinces: true };
+    const seat = { ...city, id: 50, name: 'Delhi', population: 5, detail: { ...city.detail!, province_seat: true, province_of: null } };
+    const member = {
+      ...city,
+      id: 51,
+      name: 'Agra',
+      population: 5,
+      detail: { ...city.detail!, province_seat: false, province_of: seat.id, province_manual_override: false, province_scheduled_programmes: ['Develop' as const] },
+    };
+    const third = { ...city, id: 52, name: 'Pataliputra', population: 3 };
+    view.cities = [seat, member, third];
+    view.provinces = [{ seat: seat.id, name: 'Delhi', programme: 'Develop', members: [member.id], pattern: [], remaining_pattern_production: 0, estimated_turns: null, manual_overrides: [] }];
+    ctx.selection = { kind: 'city', id: member.id };
+    // Managed member: Automate control is unavailable, so cityAutomation lesson must NOT trigger (desktop or touch).
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('cityAutomation');
+    expect(discoverySuggestion({ ...ctx, touch: true }, seen, [], {})?.id).not.toBe('cityAutomation');
+    // Manually overridden member: Automate control IS available, so cityAutomation lesson fires normally.
+    ctx.orders = [{ type: 'SetCityProvinceOverride', city: member.id, manual: true }];
+    expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('cityAutomation');
+    // Provincial Seat (manual city): once the first-Seat cue is seen, cityAutomation fires normally.
+    ctx.orders = [];
+    ctx.selection = { kind: 'city', id: seat.id };
+    expect(discoverySuggestion(ctx, [...seen, 'provinceSeat'], [], {})?.id).toBe('cityAutomation');
+  });
+
   it('preserves core unit and urgent teaching after learning Automate', async () => {
     const { ctx, view, city, scout } = await fixture();
     ctx.selection = { kind: 'city', id: city.id };
@@ -657,6 +685,7 @@ describe('feature discovery', () => {
     rival.faction = faction;
 
     // Deals toggle controls whether Gold / Open Borders trading is promised.
+    view.diplomacy.commercial_partners = [rival.id];
     view.diplomacy.deals = true;
     expect(discoverySuggestion(ctx, seen, [], {})!.why).toContain('trade Gold or Open Borders');
     view.diplomacy.deals = false;
@@ -787,6 +816,46 @@ describe('feature discovery', () => {
     }
   });
 
+  it('rings a city whose Food balance changed on the road network, even with deals off', async () => {
+    const { ctx, city, view } = await fixture();
+    view.diplomacy.deals = false;
+    const known = DISCOVERY_IDS.filter((id) => id !== 'foodSharing');
+    expect(discoverySuggestion(ctx, known, [], {})).toBeNull();
+    city.detail!.shared_food = -2;
+    expect(discoverySuggestion(ctx, known, [], {})).toMatchObject({
+      id: 'foodSharing', why: expect.stringContaining('share half their surplus Food'),
+      steps: [{ target: { kind: 'tile', hex: city.pos } }],
+    });
+    expect(discoverySuggestion(ctx, known, ['foodSharing'], {})).toBeNull();
+  });
+
+  it('teaches surplus Food only for a reachable buyer with a legal standalone Trade', async () => {
+    const { ctx, view } = await fixture();
+    const rival = view.players.find((p) => p.team !== view.team && p.alive)!;
+    const d = view.diplomacy;
+    d.deals = true;
+    d.met = [rival.team];
+    d.actions = [];
+    d.relations = [{ ...d.relations[0], a: view.team, b: rival.team, state: 'Peace' }];
+    d.commercial_partners = [rival.id];
+    const known = DISCOVERY_IDS.filter((id) => id !== 'foodTrade');
+    expect(discoverySuggestion(ctx, known, [], {})).toBeNull();
+    d.exportable_food = [[rival.id, 2]];
+    expect(discoverySuggestion(ctx, known, [], {})).toMatchObject({
+      id: 'foodTrade', why: expect.stringContaining('30 turns'),
+      steps: [{ instruction: expect.stringContaining('Make a deal'), target: { kind: 'control', name: 'rivalRow', value: String(rival.team) } }],
+    });
+    expect(discoverySuggestion({ ...ctx, phone: true, touch: true }, known, [], {})!.steps[0].instruction)
+      .toContain('Tap the Victory race');
+    d.commercial_partners = [];
+    expect(discoverySuggestion(ctx, known, [], {})).toBeNull();
+    d.commercial_partners = [rival.id];
+    d.relations[0].state = 'War';
+    expect(discoverySuggestion(ctx, known, [], {})).toBeNull();
+    expect(discoveriesUsed([{ type: 'ProposeTreaty', to: rival.team, kind: 'Trade', food_per_turn: 2 }]))
+      .toEqual(expect.arrayContaining(['foodTrade', 'deals']));
+  });
+
   it('teaches Diplomatic Deals when deals are on after basic diplomacy is learned, and suppresses when off, blocked, or used', async () => {
     const { ctx, view } = await fixture();
     view.turn = 8; view.research.era = 0;
@@ -797,6 +866,7 @@ describe('feature discovery', () => {
       { order: { type: 'ProposeTreaty', to: rival.team, kind: 'OpenBorders' }, effective_turn: 9, cost: 0, blocked_reason: null },
     ];
 
+    view.diplomacy.commercial_partners = [rival.id];
     // Basic diplomacy fires first before deals.
     expect(discoverySuggestion(ctx, seen, [], {})?.id).toBe('diplomacy');
 
@@ -819,6 +889,12 @@ describe('feature discovery', () => {
     expect(advice!.why).not.toContain('Offer Peace');
     expect(discoverySuggestion({ ...ctx, touch: true, canSuggestDeal: true }, afterDiplomacy, [], {})!.steps[0].instruction).toContain('Tap');
 
+    view.diplomacy.commercial_partners = [];
+    expect(discoverySuggestion(ctx, seen, [], {})!.why).not.toContain('trade Gold');
+    const cut = discoverySuggestion({ ...ctx, canSuggestDeal: true }, afterDiplomacy, [], {});
+    expect(cut!.why).toContain('Trade needs a road');
+    expect(cut!.why).not.toContain('What would it take?');
+
     // For a wartime Peace-only rival, the reason names Offer Peace and What would it take?.
     const peaceOnlyView = {
       ...view,
@@ -839,6 +915,9 @@ describe('feature discovery', () => {
     const peaceNoCapAdvice = discoverySuggestion({ ...ctx, view: peaceOnlyView, canSuggestDeal: false }, afterDiplomacy, [], {});
     expect(peaceNoCapAdvice!.steps[0].instruction).toContain('Make a deal');
     expect(peaceNoCapAdvice!.why).not.toContain('What would it take?');
+
+    expect(peaceNoCapAdvice!.why).toContain('single Gold payment');
+    view.diplomacy.commercial_partners = [rival.id];
 
     // Without client quote capability (e.g. remote multiplayer), the deals lesson omits What would it take?.
     const noCapAdvice = discoverySuggestion({ ...ctx, canSuggestDeal: false }, afterDiplomacy, [], {});
@@ -917,6 +996,7 @@ describe('feature discovery', () => {
       acknowledge: true,
       steps: [{ target: { kind: 'control', name: 'diplomacy' } }],
     });
+    expect(advice!.why).toContain('available prices');
     expect(advice!.why).toContain('Click a price to open that deal');
     expect(advice!.steps[0].instruction).toContain('open Quick deals');
     expect(discoverySuggestion({ ...ctx, touch: true, canSuggestDeal: true }, afterDeals, [], {})!.steps[0].instruction).toContain('tap Quick deals');
@@ -1299,5 +1379,118 @@ describe('feature discovery', () => {
     expect(milLesson?.steps[0].instruction).toBe('Hover over the river tile to inspect its yields and crossing rules.');
     expect(milLesson?.steps[0].target).toEqual({ kind: 'tile', hex: riverHex });
     expect(discoverySuggestion({ ...ctx, touch: true }, seen, [], {})?.steps[0].instruction).toBe('Press and hold the river tile to see its yields and crossing rules.');
+  });
+
+  it('defers desktop production picker lessons (productionQueue, tileImprovements, projects) on province-managed members until manual override or phone', async () => {
+    const { ctx, view, city } = await fixture();
+    view.rule_experiments = { ...view.rule_experiments, provinces: true };
+    const seat = { ...city, id: 900, name: 'Delhi', detail: { ...city.detail!, province_seat: true, province_of: null } };
+    city.detail!.disposition = 'Annexed';
+    city.detail!.province_seat = false;
+    city.detail!.province_of = seat.id;
+    city.detail!.province_manual_override = false;
+    view.cities = [seat, city];
+    view.provinces = [{
+      seat: seat.id,
+      name: 'Delhi',
+      programme: 'Develop',
+      members: [city.id],
+      pattern: [],
+      remaining_pattern_production: 0,
+      estimated_turns: null,
+      manual_overrides: [],
+    }];
+    ctx.selection = { kind: 'city', id: city.id };
+
+    // 1. productionQueue: city is producing, picker is hidden on desktop -> deferred until manual override or phone.
+    const firstOpt = city.detail!.options.find((o) => o.item.kind !== 'Project' && !o.resource_blocker && o.turns >= 0)!;
+    city.detail!.producing = firstOpt.item;
+    city.detail!.production_queue = [];
+    const seenWithoutQueue = [...seen, 'cityAutomation', 'egyptGrow'].filter((id) => id !== 'productionQueue');
+    expect(discoverySuggestion(ctx, seenWithoutQueue, [], {})?.id).not.toBe('productionQueue');
+    expect(discoverySuggestion({ ...ctx, phone: true, touch: true }, seenWithoutQueue, [], {})?.id).toBe('productionQueue');
+    expect(discoverySuggestion({
+      ...ctx,
+      orders: [{ type: 'SetCityProvinceOverride', city: city.id, manual: true }],
+    }, seenWithoutQueue, [], {})?.id).toBe('productionQueue');
+
+    // 2. tileImprovements: idle city with improvement option -> deferred on desktop managed member, fires on phone or manual override.
+    const impOpt = city.detail!.options.find((o) => o.item.kind === 'Improvement' && !o.resource_blocker && o.turns >= 0);
+    if (impOpt) {
+      city.detail!.producing = null;
+      const seenWithoutImp = [...seen, 'cityAutomation', 'egyptGrow'].filter((id) => id !== 'tileImprovements');
+      expect(discoverySuggestion(ctx, seenWithoutImp, [], {})?.id).not.toBe('tileImprovements');
+      expect(discoverySuggestion({ ...ctx, phone: true, touch: true }, seenWithoutImp, [], {})?.id).toBe('tileImprovements');
+      expect(discoverySuggestion({
+        ...ctx,
+        orders: [{ type: 'SetCityProvinceOverride', city: city.id, manual: true }],
+      }, seenWithoutImp, [], {})?.id).toBe('tileImprovements');
+    }
+
+    // 3. projects: idle city with only Gold project -> deferred on desktop managed member, fires on phone or manual override.
+    city.detail!.producing = null;
+    city.detail!.options = [
+      { item: { kind: 'Project', project: 'Gold' }, cost: 0, turns: 0, buy_cost: null, yields: city.detail!.yields, production_stored: 0, production_banked: 0 },
+    ];
+    const seenWithoutProj = [...seen, 'cityAutomation', 'egyptGrow'].filter((id) => id !== 'projects');
+    expect(discoverySuggestion(ctx, seenWithoutProj, [], {})?.id).not.toBe('projects');
+    expect(discoverySuggestion({ ...ctx, phone: true, touch: true }, seenWithoutProj, [], {})?.id).toBe('projects');
+    expect(discoverySuggestion({
+      ...ctx,
+      orders: [{ type: 'SetCityProvinceOverride', city: city.id, manual: true }],
+    }, seenWithoutProj, [], {})?.id).toBe('projects');
+  });
+
+  it('teaches standing programmes on the first Provincial Seat, and suppresses once used, seen, skipped, or retired', async () => {
+    const { ctx, view, city } = await fixture();
+    view.rule_experiments = { ...view.rule_experiments, provinces: true };
+    city.name = 'Delhi';
+    city.detail!.resistance = 0;
+    city.occupation_lock = null;
+    city.detail!.province_seat = true;
+    city.detail!.province_of = null;
+    view.provinces = [{
+      seat: city.id,
+      name: 'Delhi',
+      programme: 'Develop',
+      members: [],
+      pattern: [],
+      remaining_pattern_production: 0,
+      estimated_turns: null,
+      manual_overrides: [],
+    }];
+    const seenWithoutSeat = seen.filter((id) => id !== 'provinceSeat');
+
+    // Unselected -> step 0 points at Seat tile; selected -> step 1 rings provinceProgramme.
+    ctx.selection = null;
+    const before = discoverySuggestion(ctx, seenWithoutSeat, [], {});
+    expect(before).toMatchObject({
+      id: 'provinceSeat',
+      title: 'Direct Delhi Province',
+      current: 0,
+      steps: [
+        { target: { kind: 'tile', hex: city.pos } },
+        { target: { kind: 'control', name: 'provinceProgramme' } },
+      ],
+    });
+    expect(before!.why.split(/\s+/).length).toBeLessThanOrEqual(25);
+
+    ctx.selection = { kind: 'city', id: city.id };
+    expect(discoverySuggestion(ctx, seenWithoutSeat, [], {})?.current).toBe(1);
+
+    // Setting a programme marks provinceSeat used and suppresses the cue.
+    const progOrder = [{ type: 'SetProvinceProgramme' as const, seat: city.id, programme: 'Industrialize' as const }];
+    expect(discoveriesUsed(progOrder)).toContain('provinceSeat');
+    expect(discoverySuggestion({ ...ctx, orders: progOrder }, seenWithoutSeat, [], {})?.id).not.toBe('provinceSeat');
+
+    // Retiring the Seat, marking seen/skipped, or disabling provinces suppresses it.
+    expect(discoverySuggestion({
+      ...ctx,
+      orders: [{ type: 'SetProvinceSeat', city: city.id, active: false }],
+    }, seenWithoutSeat, [], {})?.id).not.toBe('provinceSeat');
+    expect(discoverySuggestion(ctx, [...seenWithoutSeat, 'provinceSeat'], [], {})?.id).not.toBe('provinceSeat');
+    expect(discoverySuggestion(ctx, seenWithoutSeat, ['provinceSeat'], {})?.id).not.toBe('provinceSeat');
+    view.rule_experiments = { ...view.rule_experiments, provinces: false };
+    expect(discoverySuggestion(ctx, seenWithoutSeat, [], {})?.id).not.toBe('provinceSeat');
   });
 });
