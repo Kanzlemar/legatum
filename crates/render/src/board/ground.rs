@@ -46,7 +46,7 @@ pub struct Ground {
     grounds: Texture,
     wonders: Texture,
     yards: Texture,
-    store: Texture,
+    pub store: Texture,
     ready: Texture,
     sheet: Texture,
     marks: Texture,
