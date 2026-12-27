@@ -259,6 +259,9 @@ impl Planner<'_> {
             .copied()
             .filter(|h| h.distance(home) <= radius && self.ctx.unexplored_near(*h) > 0)
             .collect();
+        if land.is_empty() {
+            return;
+        }
         let alone = |p: &Self, u: &legatum_core::view::UnitView| {
             p.ctx.own_cities.iter().any(|c| c.pos == u.pos)
                 && p.ctx
@@ -279,6 +282,9 @@ impl Planner<'_> {
             })
             .take(2)
             .collect();
+        if searchers.is_empty() {
+            return;
+        }
         // A scout moves first. Prefer a different sector, but keep narrow
         // frontiers usable when only the scout's corridor leads out.
         let mut scouts = Vec::new();
@@ -689,6 +695,46 @@ mod tests {
                 "{faction:?} {difficulty:?} {:?}",
                 p.orders
             );
+        }
+    }
+
+    #[test]
+    fn roman_search_uses_the_mountain_pass_and_skips_a_blocked_frontier() {
+        let start = off(6, 4);
+        let near = off(8, 4);
+        let pass = off(8, 10);
+        assert!(start.distance(near) < start.distance(pass));
+        for blocked in [false, true] {
+            let mut builder = ViewBuilder::new(16, 14)
+                .faction(Faction::Rome)
+                .unexplored_from_col(9)
+                .city(1, ME, off(4, 6), 2)
+                .unit(1, ME, UnitKind::Spearman, start);
+            for row in 0..9 {
+                builder = builder.terrain(off(7, row), legatum_core::Terrain::Mountains);
+            }
+            if blocked {
+                builder = builder.unit(2, ENEMY, UnitKind::Spearman, off(8, 7));
+            }
+            let view = builder.build();
+            let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            let costs = p.ctx.distance_field(start, true);
+            let detour = costs[view.index(near).unwrap()];
+            assert_eq!(detour == crate::analysis::UNREACHABLE, blocked);
+            assert!(detour > costs[view.index(pass).unwrap()]);
+            // With a blocked pass, offer only the inaccessible goal.
+            p.ctx.frontier = if blocked {
+                vec![near]
+            } else {
+                vec![near, pass]
+            };
+            p.sparta_opening_search(&[&view.units[0]]);
+            if blocked {
+                assert!(p.orders.is_empty());
+            } else {
+                assert!(matches!(p.orders.as_slice(), [Order::MoveUnit { to, .. }] if *to == pass));
+            }
         }
     }
 
