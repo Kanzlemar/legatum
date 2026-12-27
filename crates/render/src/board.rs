@@ -1240,7 +1240,7 @@ impl Board {
             geom::ROW_H * h as f32 - 10.,
         ];
         let (sees, sun) = (view.sees(), light::Sun::over(&view, bounds));
-        self.drawn = seconds;
+        let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
         self.crowd(&view, density, &sees, &sun.sees());
         self.fly(d, q, &view, [seconds, passed], density, &sees);
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
