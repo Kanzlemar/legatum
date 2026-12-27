@@ -30,6 +30,20 @@ pub struct Snapshot {
     captures: u32,
     purchases: u32,
     city_turns: u32,
+    #[serde(default)]
+    watch: Vec<Watch>,
+    #[serde(default)]
+    changes: Vec<(u32, u32, String, u8)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Watch {
+    turn: u32,
+    city: u32,
+    walls: bool,
+    hp: i32,
+    // owner, distance, HP, at war, id. Visible military only.
+    nearby: Vec<(u8, i32, i32, bool, u32)>,
 }
 
 #[derive(Default)]
@@ -46,6 +60,36 @@ fn field(kind: UnitKind) -> bool {
 }
 
 impl Observer {
+    pub fn warning(&mut self, v: &legatum_core::PlayerView) {
+        for c in v.cities.iter().filter(|c| c.owner == v.me) {
+            let nearby = v
+                .units
+                .iter()
+                .filter(|u| {
+                    field(u.kind)
+                        && u.pos.distance(c.pos) <= 5
+                        && (u.owner == v.me || v.tile(u.pos).is_some_and(|t| t.visible))
+                })
+                .map(|u| {
+                    (
+                        u.owner.0,
+                        u.pos.distance(c.pos),
+                        u.hp,
+                        u.owner.is_barbarian() || (u.owner != v.me && v.at_war(v.me, u.owner)),
+                        u.id.0,
+                    )
+                })
+                .collect();
+            self.totals.watch.push(Watch {
+                turn: v.turn,
+                city: c.id.0,
+                walls: c.walls,
+                hp: c.hp,
+                nearby,
+            });
+        }
+    }
+
     // Only consider live camps at positions remembered by the team. Legality is
     // observer truth at turn start, including hidden spacing and rite ownership,
     // not the planner's estimate or a guarantee at movement resolution.
@@ -112,6 +156,47 @@ impl Observer {
     ) {
         let s = &mut self.totals;
         for e in events {
+            let change = match e {
+                Event::CityFounded {
+                    owner,
+                    city,
+                    veteran,
+                    ..
+                } if *owner == seat => {
+                    Some((city, if *veteran { "veteran" } else { "other" }, seat))
+                }
+                Event::CityCaptured { city, from, to, .. } if *from == seat => {
+                    Some((city, "lost", *to))
+                }
+                Event::CityCaptured { city, from, to, .. } if *to == seat => {
+                    Some((city, "taken", *from))
+                }
+                Event::CityRazed {
+                    city,
+                    by,
+                    from,
+                    ordered,
+                    ..
+                } if (if *ordered { *by } else { *from }) == seat => {
+                    Some((city, if *ordered { "ordered" } else { "sacked" }, *by))
+                }
+                Event::CityBought {
+                    city,
+                    seller,
+                    buyer,
+                    ..
+                } if *seller == seat => Some((city, "sold", *buyer)),
+                Event::CityBought {
+                    city,
+                    seller,
+                    buyer,
+                    ..
+                } if *buyer == seat => Some((city, "bought", *seller)),
+                _ => None,
+            };
+            if let Some((city, kind, other)) = change {
+                s.changes.push((turn, city.0, kind.into(), other.0));
+            }
             match e {
                 Event::UnitPromoted {
                     owner,
@@ -200,6 +285,8 @@ impl Observer {
         s.camps_near = self.near.len() as u32;
         s.field_units = state.units_of(seat).filter(|u| field(u.kind)).count() as u32;
         record.rome_opening.insert(turn.to_string(), s.clone());
+        s.watch.clear();
+        s.changes.clear();
     }
 }
 

@@ -907,6 +907,12 @@ fn play_with_brains(
                             legatum_core::ViewDetail::Decisions,
                             &mut view_cache,
                         );
+                        if view.turn <= 100
+                            && let Some((_, observer)) =
+                                romans.iter_mut().find(|(seat, _)| seat == id)
+                        {
+                            observer.warning(&view);
+                        }
                         if ignore_missions[usize::from(id.0)] {
                             view.missions.clear();
                         }
