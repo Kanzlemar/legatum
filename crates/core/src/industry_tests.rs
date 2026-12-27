@@ -2447,10 +2447,17 @@ mod nitrogen {
         put_deposit(&mut s, OWNER, FACTORY, Hex::from_offset(4, 5), niter);
         resources::update_supply(&mut s, &mut vec![]);
         let exports = resources::exportable_spare_all(&s, &[]);
-        assert_eq!(exports[&OWNER][niter as usize], 2);
+        // The improved deposit gets Germany's supply bonus. The plant's excess stays domestic.
+        let mined = resources::deposit_supply(
+            s.player(OWNER).faction,
+            s.setup.rule_experiments.faction_rules_off,
+            true,
+        );
+        assert_eq!(resources::spare(&s, OWNER, niter, None), mined + 1);
+        assert_eq!(exports[&OWNER][niter as usize], mined);
         assert_eq!(
             resources::exportable_spare_visible(&s, OWNER, niter, OWNER),
-            2
+            mined
         );
     }
 
