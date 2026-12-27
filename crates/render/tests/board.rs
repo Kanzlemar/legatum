@@ -1249,10 +1249,10 @@ fn a_thin_shadow_is_one_unbroken_line() {
     }
 }
 
-/// A Desert hill keeps the sand's warm hue across its slopes—no green hill tint and no stone mottling—while
-/// shading its lee side cleanly against flat sand.
+/// A Desert hill keeps the sand's warm hue across its slopes—no green hill tint—while shading its lee side cleanly
+/// against flat sand.
 #[test]
-fn desert_hill_keeps_sand_colour_without_stone_or_green_tint() {
+fn desert_hill_keeps_sand_colour_without_green_tint() {
     let Some(gpu) = gpu() else {
         return eprintln!("skipped: no graphics here");
     };
@@ -1335,7 +1335,7 @@ fn desert_hill_keeps_sand_colour_without_stone_or_green_tint() {
         .unwrap();
     let (flat_spread, hill_spread) = (luma_range(&flat_px), luma_range(&hill_px));
 
-    // Warm desert sand stays strictly warmer than green/grey across the whole hill (no green tint or stone mottling).
+    // Warm desert sand stays strictly warmer than green/grey across the whole hill (no green tint).
     assert!(
         hill_rg >= flat_rg - 2.0,
         "desert hill shifted away from sand warmth: hill R-G {hill_rg:.2} vs flat {flat_rg:.2}"
