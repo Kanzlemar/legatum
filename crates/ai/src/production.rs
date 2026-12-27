@@ -3713,23 +3713,19 @@ impl Planner<'_> {
                 })
     }
 
-    fn rome_needs_replacement(&self, city: &CityView, army: i32) -> bool {
-        let cities = self.ctx.own_cities.len() as i32;
-        let turn = self.view().turn;
-        if cities < 5 {
-            let target = if city.is_capital && turn <= 40 {
-                (cities + 3).clamp(4, 6)
-            } else {
-                (cities + 2).min(6)
-            };
-            return turn <= 65 && army < target;
-        }
-        // Cover a shortfall after expansion from the capital alone.
-        // Leave the new cities free to build their own infrastructure.
-        city.is_capital
-            && cities < 10
-            && turn <= 90
-            && army < cities
+    // A replacement is discretionary. Wait for any other military orders to
+    // settle so neither their upkeep nor purchases made after the tally are missed.
+    fn roman_guard_shortfall(&self, c: &CityView, army: i32) -> bool {
+        self.faction == Faction::Rome
+            && self.hard_defense()
+            && c.is_capital
+            && (5..10).contains(&self.ctx.own_cities.len())
+            && self.view().turn <= 90
+            && army < self.ctx.own_cities.len() as i32
+            && c.detail.as_ref().is_some_and(|d| d.producing.is_none())
+            && !self.ctx.own_cities.iter().any(|city| city.detail.as_ref().and_then(|d| d.producing).is_some_and(is_military_unit))
+            && !self.orders.iter().any(|order| matches!(order,
+                Order::BuyItem { item, .. } | Order::SetProduction { item, .. } if is_military_unit(*item)))
             && self.planned_net_gold(1) >= 0
     }
 
@@ -4092,7 +4088,14 @@ impl Planner<'_> {
         if self.faction == Faction::Rome
             && self.hard_defense()
             && (c.is_capital || c.population >= 3)
-            && self.rome_needs_replacement(c, tally.army)
+            && self.ctx.own_cities.len() < 5
+            && self.view().turn <= 65
+            && tally.army
+                < if c.is_capital && self.view().turn <= 40 {
+                    (self.ctx.own_cities.len() as i32 + 3).clamp(4, 6)
+                } else {
+                    (self.ctx.own_cities.len() as i32 + 2).min(6)
+                }
             && let Some(item) = c
                 .detail
                 .as_ref()?
@@ -4126,6 +4129,8 @@ impl Planner<'_> {
             return self.early_choice(item, "pre-Settler prerequisite");
         }
         let d = c.detail.as_ref()?;
+        let replace_guard = self.roman_guard_shortfall(c, tally.army);
+        let mut replacement = None;
         let combat_floor = self.city_combat_floor(c);
         let mut best: Option<(i32, ProductionItem)> = None;
         for opt in &d.options {
@@ -4217,10 +4222,28 @@ impl Planner<'_> {
             let score = value.max(0) * horizon / (turns.clamp(0, 400) + horizon)
                 + banked
                 + self.jitter(tag::PRODUCTION, (c.id.0 as u64) << 8 | item_key, 15);
+            // Only prefer a melee unit that survived the routine production gates.
+            if replace_guard
+                && let ProductionItem::Unit { unit } = opt.item
+                && data::unit_class(unit) == Some(legatum_core::UnitClass::Melee)
+                && opt.turns > 0
+                && opt.resource_blocker.is_none()
+                && opt.yields.total.gold >= d.yields.total.gold
+                && !self.industry_discretionary_unit_blocked_with(unit, &self.orders)
+                && self.reserved_set_production_fits_supply(c.id, opt.item)
+            {
+                let key = (data::unit_era_tier(unit), score);
+                if replacement.is_none_or(|(best, _)| key > best) {
+                    replacement = Some((key, opt.item));
+                }
+            }
             self.record_option(opt.item, value, score);
             if best.is_none_or(|(s, _)| score > s) {
                 best = Some((score, opt.item));
             }
+        }
+        if let Some((_, item)) = replacement {
+            return self.early_choice(item, "Roman capital: replace missing guard");
         }
         best.map(|(_, item)| item)
             .or_else(|| self.idle_project_when_full(d))
@@ -10026,28 +10049,59 @@ mod ai_caps_tests {
     }
 
     #[test]
-    fn rome_covers_a_garrison_shortfall_only_from_a_solvent_capital() {
-        for (cities, turn, income, army, expected) in [
-            (5, 65, 10, 4, true),
-            (6, 90, 10, 5, true),
-            (6, 91, 10, 5, false),
-            (6, 75, -1, 5, false),
-            (6, 75, 10, 6, false),
-            (10, 75, 10, 9, false),
-        ] {
-            let mut b = ViewBuilder::new(48, 16).faction(Faction::Rome);
-            for i in 0..cities {
-                b = b.city(i + 1, ME, off(3 + 4 * i as i32, 6), 4);
+    fn roman_guard_requires_paid_upkeep_and_an_idle_capital() {
+        let mut b = ViewBuilder::new(32, 16).faction(Faction::Rome);
+        for i in 0..5 {
+            let at = off(3 + 4 * i as i32, 6);
+            b = b.city(i + 1, ME, at, 4);
+            if i < 4 {
+                b = b.unit(i + 1, ME, UnitKind::Spearman, at);
             }
-            let mut v = b.build();
-            v.turn = turn;
-            v.cities[0].is_capital = true;
-            v.cities[1].is_capital = false;
-            v.economy.gold_per_turn.total = income;
-            let p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
-            assert_eq!(p.rome_needs_replacement(&v.cities[0], army), expected);
-            assert!(!p.rome_needs_replacement(&v.cities[1], army));
         }
+        let mut v = b.build();
+        v.turn = 75;
+        v.cities[0].is_capital = true;
+        let guard = ProductionItem::Unit {
+            unit: UnitKind::Spearman,
+        };
+        for (income, expected) in [(0, false), (1, true)] {
+            v.economy.gold_per_turn.total = income;
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+            p.difficulty = AiDifficulty::Hard;
+            assert_eq!(p.roman_guard_shortfall(&v.cities[0], 4), expected);
+            assert!(!p.roman_guard_shortfall(&v.cities[0], 5));
+            p.orders.push(Order::BuyItem {
+                city: v.cities[1].id,
+                item: guard,
+            });
+            assert!(!p.roman_guard_shortfall(&v.cities[0], 4));
+        }
+        let mut tally = empty_tally();
+        tally.army = 4;
+        for blocked in [false, true] {
+            let d = v.cities[0].detail.as_mut().unwrap();
+            let mut melee = d.options[0].clone();
+            melee.item = guard;
+            melee.turns = 3;
+            melee.yields = d.yields.clone();
+            melee.resource_blocker = blocked.then(|| "No supply".into());
+            let mut market = melee.clone();
+            market.item = ProductionItem::Building {
+                building: BuildingKind::Market,
+            };
+            market.resource_blocker = None;
+            d.options = vec![melee, market];
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+            p.difficulty = AiDifficulty::Hard;
+            let chosen = p.choose_item(0, &v.cities[0], &tally);
+            assert_eq!(chosen == Some(guard), !blocked, "{chosen:?}");
+        }
+        v.cities[0].detail.as_mut().unwrap().producing = Some(ProductionItem::Project {
+            project: legatum_core::IndustryProject::Gold,
+        });
+        let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+        p.difficulty = AiDifficulty::Hard;
+        assert!(!p.roman_guard_shortfall(&v.cities[0], 4));
     }
 
     #[test]
