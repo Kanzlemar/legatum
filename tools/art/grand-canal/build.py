@@ -1,5 +1,5 @@
-"""Rework the finished Grand Canal: a walled courtyard hall on the south-east bank, slate on the pagoda's roofs, and a
-clearer view of the water south of the bridge.
+"""Rework the finished Grand Canal: a walled courtyard hall on the south-east bank, a pagoda with slate roofs and pale
+walls, and a canal that runs out through both ends of the hex.
 
     python3 tools/art/grand-canal/build.py            write assets/tabletop/landmark-grandcanal
     python3 tools/art/grand-canal/build.py --verify   check the shipped files against a fresh build
@@ -8,8 +8,8 @@ Run from the repository root with Python and NumPy. The older model is read from
 script's own output, and everything not named here keeps its exact corners. The paint is not saved again: new
 parts take clean patches that are already on the sheet. No network is used.
 
-The hall is laid out square to the end of the bridge: `s` runs along its long side to the south-south-west, `t` away
-from the bridge, `z` up. Positions on the map are x east and y south from the middle of the hex.
+The hall has its own frame: `s` runs along its long side to the south-west, `t` away from the yard to the south-east, `z`
+up. Positions on the map are x east and y south from the middle of the hex.
 """
 
 import hashlib
@@ -28,9 +28,9 @@ CORNER = np.dtype([("p", "<f4", 3), ("n", "i1", 4), ("uv", "<u2", 2), ("extra", 
 SHEET = np.array([2048, 1024])
 DENSITY = 7.6  # texels a unit, as on the older parts
 
-ANGLE = np.radians(120)
+ANGLE = np.radians(132)
 FRAME = np.array([[np.cos(ANGLE), np.sin(ANGLE), 0], [np.sin(ANGLE), -np.cos(ANGLE), 0], [0, 0, 1]])
-CORNER_OF_HALL = np.array([18.2, 5.0, 0])  # where s, t = 0 lies
+CORNER_OF_HALL = np.array([18.1, 6.3, 0])  # where s, t = 0 lies
 SIZE = PARTS["model"]["footprint_with_eaves"]
 GROUND = 3.3
 FOOT = 0.35  # the footing's top over the ground
@@ -39,6 +39,7 @@ TOUCH = 0.01  # two faces this near are joined
 UNIT = np.array([7.3, -13.4])  # `place` in the manifest: the middle of the open yard
 # The end of the bridge: along its line, and across it. The way off it is kept clear up to 4 from its foot.
 BRIDGE = np.array([[0.866, -0.5], [0.5, 0.866]])
+BRIDGE_TRUE = np.array([[np.cos(np.pi / 6), -0.5], [0.5, np.cos(np.pi / 6)]])  # the same, for measuring
 WAY = ((7.6, 11.6), (7.6, 14.4))
 
 # Clean, opaque patches of the sheet, in texels: left, top, right, bottom.
@@ -61,15 +62,36 @@ WILLOWS = [
 ]
 # The four willows that stay exactly as they were, on the west and south, as triangles: trunks, then leaves.
 STAYING = [[(2015, 2046), (2071, 2994)], [(705, 736), (761, 872)]]
-# The timber barrier at the south end of the canal, as its corners, and how its heights change: down to the bank behind it,
-# which it closes, and no further. Its posts and top rail end up just over that.
-BARRIER = [(2793, 3036), (858, 997)]
-BARRIER_CUT = [(0, 4.4, 5.8), (0, 3.4, 3.75)]  # points to go between, not the highest corners
-# The boat that hid the water south of the bridge, as triangles. The two on the open water stay.
-BOAT = [[(1607, 1644), (1903, 1916)], [(535, 556), (667, 672)]]
+# Triangles that go: the timber barriers at both ends of the canal, and the two boats beside the bridge. The one on the open
+# water stays.
+BARRIERS = [[(1345, 1588)], [(395, 534)]]
+BOATS = [[(1607, 1682), (1903, 1930)], [(535, 578), (667, 678)]]
+# The canal in the frame of the bridge: x across it, y along it. Its ends lay under a plug of level ground, which goes, and
+# the slope of the rim is cut open there. The water then runs down from START to the rim.
+ACROSS = (-14.94, 0.898)
+END = 22.68  # the ends of the banks and of the quay
+START = 20.5
+LEDGE = -17.1  # the outer edge of the level strip on the west bank
+WATER = 1.08
+PLUG = [[(116, 126)], [(246, 252)]]
+RIM = [[(207, 230), (265, 286)], [(285, 296), (309, 320)]]
+SURFACE = [[(72, 77), (84, 89)], [(216, 221), (228, 233)]]
+# Two faces of the south-west bank lay inside out, where the plug hid them.
+TURNED = [[(341, 342)], []]
+# The foot of the west bank at START and at END, for the north and the south.
+BANK = [[(-14.155, -14.94), (-14.927, -13.5)], [(-14.678, -14.94), (-13.839, -13.83)]]
+QUAY = (292, 900, 345, 955)
+
 PAGODA = (-19.7, 4.1)
-# The corners of its roof tiles and the caps over them, at each level.
+PAGODA_TURN = np.radians(-14.9)  # how its walls lie
+# The corners of its roof tiles and the caps over them, of the boards under them, and of its walls from the lowest up.
 PAGODA_ROOFS = [[(3429, 3629)], [(1190, 1250)]]
+PAGODA_BOARDS = [(3037, 3061), None]
+PAGODA_WALLS = [[(3369, 3389), (3389, 3409), (3409, 3429)], [(1130, 1150), (1150, 1170), (1170, 1190)]]
+# Its roofs reach out only this much as far over the walls as before, so that the walls show from above. Half widths: the wall
+# under each roof, and how much of what stands over it is kept.
+TIERS = [(2.76, 7.0, 9.5), (2.14, 10.5, 13), (1.6, 14, 17.2)]
+OVERHANG = 0.4
 
 
 def source(name):
@@ -233,11 +255,11 @@ def hall(near):
     m = Model()
     floor = GROUND + FOOT
     m.part("footing")
-    m.box((0.5, 9.5), (0.45, 5.55), (GROUND - 0.05, floor), FOOTING, PAVING)
+    m.box((0.5, 10.5), (0.45, 5.55), (GROUND - 0.05, floor), FOOTING, PAVING)
 
     m.part("side hall")
     sides = {"w": TIMBER, "e": PLASTER, "n": PLASTER, "s": PLASTER}
-    m.roofed((0, 10), (2.65, 6), (0.6, 0.55), 7.45, 9.5, 0, near, sides, cap=near)
+    m.roofed((0, 11), (2.65, 6), (0.6, 0.55), 7.45, 9.5, 0, near, sides, cap=near)
     m.part("rear hall")
     sides = {"w": PLASTER, "n": PLASTER, "s": TIMBER}
     m.roofed((0.05, 4.3), (0.05, 3.55), (0.5, 0.55), 7.05, 9.05, 1, near, sides, 40, stop=3.2, cap=near)
@@ -245,14 +267,14 @@ def hall(near):
     m.part("court wall")
     top = 5.1
     m.box((2.9, 5.2), (0.5, 0.9), (floor, top), PLASTER, SLATE, open_="n")
-    m.box((6.9, 9.45), (0.5, 0.9), (floor, top), PLASTER, SLATE)
-    m.box((9.05, 9.45), (0.9, 3.3), (floor, top), PLASTER, SLATE, open_="we")
+    m.box((6.9, 10.45), (0.5, 0.9), (floor, top), PLASTER, SLATE)
+    m.box((10.05, 10.45), (0.9, 3.3), (floor, top), PLASTER, SLATE, open_="we")
     m.part("gate")
     if near:
         m.roofed((4.8, 7.3), (0.1, 1.3), (0.3, 0.45), 5.5, 6.25, 0, False, dict.fromkeys("wens", TIMBER), 20)
         # Pale piers between the doors of the two fronts.
         m.part("piers")
-        for x in (4.0, 5.4, 6.8, 8.2):
+        for x in (4.0, 5.6, 7.2, 8.8):
             m.box((x, x + 0.28), (3.05, 3.25), (floor, 7.5), PLASTER, open_="e")
         for y in (1.15, 2.2):
             m.box((2.95, 3.15), (y, y + 0.28), (floor, 7.1), PLASTER, open_="n")
@@ -320,6 +342,180 @@ def slate(v, near):
             v["uv"][k : k + 4] = np.rint(texels(SLATE, np.stack([u, w], 1)) / SHEET * 65535)
 
 
+def pagoda(v, near):
+    """Draw the pagoda's roofs in over its walls, which turn pale and reach up under them. Corners move and take other
+    paint; none is added or lost."""
+    k = 0 if near else 1
+    c, s = np.cos(PAGODA_TURN), np.sin(PAGODA_TURN)
+    turn = np.array([[c, s], [-s, c]])  # from the map to the pagoda's own sides
+    tiles = [r for r in [*PAGODA_ROOFS[k], PAGODA_BOARDS[k]] if r]
+    for first, end in tiles:
+        p = v["p"][first:end].astype(float)
+        q = (p[:, :2] - PAGODA) @ turn.T
+        half = np.abs(q).max(1)
+        shift = np.ones(len(q))
+        for wall, low, high in TIERS:
+            on = (p[:, 2] > low - 0.1) & (p[:, 2] < high) & (half > wall)
+            shift[on] = (wall + (half[on] - wall) * OVERHANG) / half[on]
+        v["p"][first:end, :2] = (q * shift[:, None]) @ turn + PAGODA
+    for first, end in tiles:
+        # Flat faces of four corners each: they lean more steeply now.
+        for j in range(first, end, 4):
+            p = v["p"][j : j + 4].astype(float)
+            n = np.cross(p[2] - p[0], p[1] - p[0])
+            if np.linalg.norm(n) > 1e-6:
+                n /= np.linalg.norm(n)
+                v["n"][j : j + 4, :3] = np.rint(127 * n)
+    for tier, (first, end) in enumerate(PAGODA_WALLS[k]):
+        z = v["p"][first:end, 2].copy()
+        low, high = z.min(), z.max()
+        if tier:
+            v["p"][first:end, 2] = np.where(z < (low + high) / 2, z - 0.4, z)
+        a, b, c, d = PLASTER
+        q = (v["p"][first:end, :2].astype(float) - PAGODA) @ turn.T
+        for j in range(first, end, 4):
+            w, h = q[j - first : j - first + 4], v["p"][j : j + 4, 2]
+            along = w[:, 0] if np.ptp(w[:, 0]) > np.ptp(w[:, 1]) else w[:, 1]
+            up = h if np.ptp(h) > 0.1 else (w[:, 1] if along is w[:, 0] else w[:, 0])
+            uv = np.stack([a + (along - along.min()) * DENSITY, b + (up.max() - up) * DENSITY], 1)
+            v["uv"][j : j + 4] = np.rint(uv / SHEET * 65535)
+
+
+def canal(at):
+    """Places on the map in the canal's frame: x across it, y along it."""
+    return np.c_[at[:, :2] @ BRIDGE_TRUE.T, at[:, 2:]]
+
+
+def cut(tri, axis, at, side):
+    """The part of a face on one side of an upright plane across the canal's frame. Rows are x, y, z and what goes with them."""
+    out = []
+    for p, q in zip(tri, np.roll(tri, -1, 0)):
+        d, e = side * (p[axis] - at), side * (q[axis] - at)
+        if d >= 0:
+            out.append(p)
+        if d * e < 0:
+            out.append(p + (q - p) * d / (d - e))
+    return np.array(out)
+
+
+def fan(ring):
+    return [ring[[0, j, j + 1]] for j in range(1, len(ring) - 1)] if len(ring) > 2 else []
+
+
+def open_ends(v, f, near):
+    """Cut the rim open at both ends of the canal and let the water run out. Returns the new triangles as corners, three
+    each."""
+    k = 0 if near else 1
+    data = np.c_[canal(v["p"].astype(float)), v["uv"], v["extra"][:, 2]].astype(float)
+    normals = v["n"]
+    pieces = []
+
+    def add(tri, normal):
+        area = np.linalg.norm(np.cross(tri[1, :3] - tri[0, :3], tri[2, :3] - tri[0, :3]))
+        if area < 1e-4:
+            return
+        out = np.zeros(3, CORNER)
+        out["p"] = np.c_[tri[:, :2] @ BRIDGE_TRUE, tri[:, 2]]
+        out["n"] = normal
+        out["uv"] = np.rint(tri[:, 3:5].clip(0, 65535))
+        out["extra"][:, 2] = np.rint(tri[:, 5]).clip(0, 255)
+        # Front faces are clockwise.
+        p = out["p"].astype(float)
+        if np.cross(p[2] - p[0], p[1] - p[0]) @ np.array(normal[:3], float) < 0:
+            out = out[::-1]
+        pieces.append(out)
+
+    def wall(ring, out, patch, fade):
+        """An upright face in the canal's frame, by its ring of corners."""
+        ring = np.array(ring, float)
+        n = np.array([*(np.array(out) @ BRIDGE_TRUE), 0])
+        a, b, c, d = patch
+        u = ring[:, 1] if abs(out[0]) else ring[:, 0]
+        uv = np.stack([a + wave((u - u.min()) * DENSITY, c - a), b + wave((ring[:, 2].max() - ring[:, 2]) * DENSITY, d - b)], 1)
+        full = np.c_[ring, uv / SHEET * 65535, np.full(len(ring), fade)]
+        for t in fan(full):
+            add(t, [*np.rint(127 * n), 127])
+
+    for t in np.where(spans(TURNED[k], len(f)))[0]:
+        add(data[f[t]], [*(-normals[f[t]][0][:3].astype(int)), 127])
+    rim = spans(RIM[k], len(f))
+    for side in (-1, 1):
+        foot0, foot1 = BANK[k][0 if side < 0 else 1]
+        left = []
+        for t in np.where(rim)[0]:
+            tri = data[f[t]]
+            if side * tri[:, 1].mean() < 0:
+                continue
+            n = [*normals[f[t]][0][:3], 127]
+            west, east = cut(tri, 0, LEDGE, -1), cut(tri, 0, ACROSS[1], 1)
+            strip = cut(tri, 0, LEDGE, 1)
+            if len(strip) > 2:
+                strip = cut(strip, 0, foot1, -1)
+            if len(strip) > 2:
+                strip = cut(strip, 1, side * END, side)
+            for ring in (west, east, strip):
+                for piece in fan(ring):
+                    add(piece, n)
+                    left.append(piece[:, :3])
+        old = np.array(left)
+        # The quay goes on through the rim, and so does the foot of the bank.
+        for x, toward, patch in ((ACROSS[1], -1, QUAY), (foot1, 1, FOOTING)):
+            spot = np.unique([round(abs(p[1]), 3) for p in old.reshape(-1, 3) if abs(p[0] - x) < 1e-3 and abs(p[1]) > END])
+            spot = np.unique(np.r_[END, spot])
+            if len(spot) < 2:
+                continue
+            near_by = np.array([[x - toward * 1e-3, side * y, 0] for y in np.r_[spot[:-1], spot[-1] - 1e-3]])
+            high = heights(old, near_by)
+            if x == ACROSS[1]:
+                high = np.where(high < 0, GROUND + 0.01, high)
+                # Level ground lies here as far as the top of the rim.
+                high[0] = GROUND + 0.01
+            for y0, y1, z0, z1 in zip(spot, spot[1:], high, high[1:]):
+                wall([(x, side * y0, 0), (x, side * y1, 0), (x, side * y1, max(z1, 0)), (x, side * y0, max(z0, 0))],
+                     (toward, 0), patch, 0)  # fmt: skip
+        # The west bank ends here: its section, its foot under the falling water, and the side of its level strip.
+        top = {(0, -1): -17.04, (0, 1): -14.84, (1, -1): -16.79, (1, 1): -15.2}[(k, side)]
+        level = GROUND + 0.01
+        wall([(LEDGE, side * END, 0), (foot1, side * END, 0), (foot1, side * END, 0.65), (top, side * END, level),
+              (LEDGE, side * END, level)], (0, side), FOOTING, 255)  # fmt: skip
+        foot = np.array([[foot0, side * START, 0], [foot1, side * END, 0], [foot1, side * END, 0.65], [foot0, side * START, 0.65]])
+        uv = np.array(QUAY[:2]) + np.c_[np.abs(foot[:, 1] - foot[0, 1]), 0.65 - foot[:, 2]] * DENSITY
+        n = np.array([1, -(foot1 - foot0) / (side * (END - START))])
+        n = [*np.rint(127 * (n / np.linalg.norm(n)) @ BRIDGE_TRUE), 0, 127]
+        for t in fan(np.c_[foot, uv / SHEET * 65535, np.zeros(4)]):
+            add(t, n)
+        wall([(LEDGE, side * 16.5, 0), (LEDGE, side * END, 0), (LEDGE, side * END, level), (LEDGE, side * 16.5, level)],
+             (-1, 0), FOOTING, 255)  # fmt: skip
+
+        # The water, from START down to the rim, with the paint of the water before it turned back.
+        edge = np.unique(np.round(data[f[rim]].reshape(-1, 6)[:, :3], 3), axis=0)
+        edge = edge[(edge[:, 2] < 0.1) & (side * edge[:, 1] > 0)]
+        edge = edge[np.argsort(edge[:, 0])]
+        assert len(edge), "the rim is cut at one end only"
+        bounds = np.unique(np.r_[ACROSS, foot1, edge[(edge[:, 0] > ACROSS[0]) & (edge[:, 0] < ACROSS[1]), 0]])
+        reach_to = np.interp(bounds, edge[:, 0], np.abs(edge[:, 1]))
+        ends = spans(SURFACE[k], len(f))
+        own = data[np.unique(f[ends])]
+        own = own[side * own[:, 1] > 0]
+        fit = np.linalg.lstsq(np.c_[own[:, :2], np.ones(len(own))], own[:, 3:5], rcond=None)[0]
+
+        def water(x, y, last):
+            z = WATER - (WATER - 0.07) * (y - START) / (last - START)
+            back = np.array([x, side * (2 * START - y), 1]) @ fit
+            return [x, side * y, z, *back]
+
+        for x0, x1, y0, y1 in zip(bounds, bounds[1:], reach_to, reach_to[1:]):
+            rows = [[(START, 0), (y - 1.3, 0), (y, 255)] for y in (y0, y1)]
+            hidden = x1 <= foot1 + 1e-6  # beside the end of the bank
+            for (a0, e0), (a1, e1), (b0, g0), (b1, g1) in zip(rows[0], rows[0][1:], rows[1], rows[1][1:]):
+                ring = np.array([[*water(x0, a0, y0), e0], [*water(x0, a1, y0), e1], [*water(x1, b1, y1), g1], [*water(x1, b0, y1), g0]])
+                if hidden:
+                    ring = cut(ring, 1, side * END, -side)
+                for t in fan(ring):
+                    add(t, [0, 0, 127, 127])
+    return np.concatenate(pieces)
+
+
 def shapes(v, f):
     """Each triangle as the bytes of its three corners, in an order of their own, for comparing."""
     return sorted(v[f].tobytes()[k : k + 72] for k in range(0, 72 * len(f), 72))
@@ -336,17 +532,38 @@ def spans(ranges, size):
 def land(v, f, near):
     k = 0 if near else 1
     old_v, old_f, v = v, f, v.copy()
-    tiles = spans([(a, b - 1) for a, b in PAGODA_ROOFS[k]], len(v))
-    at = v["p"][tiles]
-    on = (np.linalg.norm(at[:, :2] - PAGODA, axis=1) < 8.5) & (at[:, 2] > 6.9) & (at[:, 2] < 17.2)
-    assert on.all() and (np.ptp(at.reshape(-1, 4, 3)[..., 2], axis=1) < 3).all(), "these are not the pagoda's roofs"
-    barrier = spans([BARRIER[k]], len(v))
-    boat = spans(BOAT[k], len(f))
+
+    def corners_of(ranges):
+        return spans([(a, b - 1) for a, b in ranges if a], len(v))
+
+    tiles = corners_of(PAGODA_ROOFS[k])
+    boards = corners_of([PAGODA_BOARDS[k]] if near else [])
+    walls = corners_of(PAGODA_WALLS[k])
+    at = v["p"][tiles | boards | walls]
+    on = (np.linalg.norm(at[:, :2] - PAGODA, axis=1) < 8.5) & (at[:, 2] > 4.3) & (at[:, 2] < 17.2)
+    assert on.all(), "these are not the pagoda's roofs and walls"
+    surface = spans(SURFACE[k], len(f))
+    gone = spans(BARRIERS[k] + BOATS[k] + PLUG[k] + RIM[k] + TURNED[k], len(f))
     which = willow_of(v, f, near)
+    pagoda(v, near)
     slate(v, near)
-    v["p"][barrier, 2] = np.interp(v["p"][barrier, 2], *BARRIER_CUT)
+    ends_v = open_ends(old_v, old_f, near)
+
+    # The water stops at START, where the part that runs down begins, with its paint where it was.
+    water = np.zeros(len(v), bool)
+    water[np.unique(f[surface])] = True
+    place = canal(v["p"].astype(float))
+    far = water & (np.abs(place[:, 1]) > END - 0.1)
+    for side in (-1, 1):
+        own = np.where(water & (side * place[:, 1] > 0))[0]
+        fit = np.linalg.lstsq(np.c_[place[own, :2], np.ones(len(own))], v["uv"][own].astype(float), rcond=None)[0]
+        for c in own[far[own]]:
+            to = np.array([place[c, 0], side * START])
+            v["p"][c, :2] = to @ BRIDGE_TRUE
+            v["uv"][c] = np.rint(np.array([*to, 1]) @ fit)
+
     moved = np.zeros(len(v), bool)
-    keep = (which < 0) & ~boat
+    keep = (which < 0) & ~gone
     for j, (_, shift, _) in enumerate(WILLOWS):
         if shift:
             own = np.unique(f[which == j])
@@ -356,12 +573,15 @@ def land(v, f, near):
             keep |= which == j
 
     # What changes is what parts.json lists, and only in the way it says. Nothing shares a corner with a changed part.
-    for corners, same in ((tiles, ("p", "n", "extra")), (barrier, ("n", "uv", "extra")), (moved, ("n", "uv", "extra"))):
+    for corners, same in ((tiles, ("extra",)), (boards, ("uv", "extra")), (walls, ("n", "extra")), (far, ("n", "extra")),
+                          (moved, ("n", "uv", "extra"))):  # fmt: skip
+        assert all((v[x][corners] == old_v[x][corners]).all() for x in same), "a part changed in another way"
+    for corners in (tiles, boards, walls, moved, water):
         mixed = corners[old_f]
         assert (mixed.all(1) == mixed.any(1)).all(), "a changed part shares corners"
-        assert all((v[x][corners] == old_v[x][corners]).all() for x in same), "a part changed in another way"
-    assert (v["p"][barrier, :2] == old_v["p"][barrier, :2]).all() and (v["p"][moved, 2] == old_v["p"][moved, 2]).all()
-    changed = tiles | barrier | moved
+    assert (v["p"][tiles | boards | far | moved, 2] == old_v["p"][tiles | boards | far | moved, 2]).all()
+    assert (v["p"][walls, :2] == old_v["p"][walls, :2]).all(), "the pagoda's walls moved"
+    changed = tiles | boards | walls | far | moved
     assert (v[~changed] == old_v[~changed]).all(), "an old part changed"
 
     m = hall(near)
@@ -370,33 +590,78 @@ def land(v, f, near):
     used = np.unique(f)
     order = np.full(len(v), -1)
     order[used] = np.arange(len(used))
-    whole = np.concatenate([v[used], new_v]), np.vstack([order[f], new_f + len(used)])
+    ends_v, back = np.unique(ends_v, return_inverse=True)
+    ends_f = back.reshape(-1, 3)
+    whole = (
+        np.concatenate([v[used], ends_v, new_v]),
+        np.vstack([order[f], ends_f + len(used), new_f + len(used) + len(ends_v)]),
+    )
 
-    # Everything else is still there, corner for corner, in the finished mesh: the other willows, bridge, yard and water.
-    gone = boat | (which >= 0)
-    rest = ~gone & ~changed[old_f].any(1)
+    # Everything else is still there, corner for corner, in the finished mesh: the other willows, bridge, yard and banks.
+    out = gone | (which >= 0)
+    rest = ~out & ~changed[old_f].any(1)
     count = len(f)
     same = ~changed[used][whole[1][:count]].any(1)
     assert shapes(old_v, old_f[rest]) == shapes(whole[0], whole[1][:count][same]), "an old part changed"
     assert rest[spans(STAYING[k], len(old_f))].all(), "a willow that stays was changed"
     tree = v["p"][old_f[[bool(j >= 0 and WILLOWS[j][1]) for j in which]]].astype(float)
-    south_end(old_v, old_f, v, barrier, boat, near)
+    parts_that_go(old_v, old_f, near)
+    water_runs(whole, near)
+    pagoda_stands(v, near)
     check(whole, m, which, old_v, old_f, tree, near)
-    print(f"{'fine' if near else 'coarse'}: {rest.sum()} old triangles unchanged, {boat.sum()} of the boat out")
+    print(f"{'fine' if near else 'coarse'}: {rest.sum()} old triangles unchanged, {gone.sum()} out at the canal, {len(ends_f)} new there")
     return whole
 
 
-def south_end(old_v, old_f, v, barrier, boat, near):
-    """The barrier still hides the open end of the canal, and what went was the boat south of the bridge."""
+def parts_that_go(v, f, near):
+    """The triangles taken out are the barriers, the two boats, and the ground across the canal's ends."""
+    k = 0 if near else 1
+
+    def of(ranges):
+        return canal(v["p"][f[spans(ranges, len(f))]].astype(float).reshape(-1, 3))
+
+    p = of(BARRIERS[k])
+    assert (np.abs(p[:, 1]) > 19.4).all() and (p[:, 0] > -17.5).all() and (p[:, 0] < 4.5).all(), "that is not a barrier"
+    p = of(BOATS[k])
+    assert p[:, 2].min() > 0.8 and p[:, 2].max() < 3.8 and (p[:, 1] > -5.4).all(), "that is not a boat beside the bridge"
+    assert (p[:, 0] > -10.3).all() and (p[:, 0] < -3).all(), "that is not a boat beside the bridge"
+    p = of(PLUG[k])
+    assert (np.abs(p[:, 1]) > 20.2).all() and np.ptp(p[:, 2]) < 0.01, "that is not the ground across the canal"
+
+
+def pagoda_stands(v, near):
+    """Each wall of the pagoda starts inside the roof under it, and ends under its own roof and over that roof's eaves."""
+    k = 0 if near else 1
     level = "fine" if near else "coarse"
-    wall = v["p"][old_f[barrier[old_f].all(1)]].astype(float)
-    assert wall[..., 2].max() < 3.8 and wall[..., 2].min() == 0, f"{level}: the barrier has the wrong height"
-    # Its boards keep their plan and still stand from the ground up to the top of the bank.
-    boards = wall[(np.ptp(wall[..., 2], axis=1) > 3) & (wall[..., 2].max(1) < 3.5)]
-    assert len(boards) >= 8, f"{level}: the barrier has lost its boards"
-    assert boards[..., 2].max(1).min() > GROUND, f"{level}: a gap over the barrier's boards"
-    p = old_v["p"][old_f[boat]]
-    assert p[..., 2].min() > 0.8 and p[..., 2].max() < 3.8 and p[..., 1].min() > 11, f"{level}: that is not the south boat"
+    tiles = np.concatenate([v["p"][a:b].astype(float).reshape(-1, 4, 3) for a, b in PAGODA_ROOFS[k]])
+    roofs = np.concatenate([tiles[:, [0, 1, 2]], tiles[:, [0, 2, 3]]])
+    middle = roofs[:, :, 2].mean(1)
+    before = None
+    for (first, end), (_, low, high) in zip(PAGODA_WALLS[k], TIERS):
+        p = v["p"][first:end].astype(float)
+        foot, top = p[p[:, 2] < p[:, 2].mean()], p[p[:, 2] > p[:, 2].mean()]
+        roof = roofs[(middle > low - 0.1) & (middle < high)]
+        inside = PAGODA + (top[:, :2] - PAGODA) * 0.98
+        over = heights(roof, np.c_[inside, 0 * inside[:, 0]]) - top[:, 2]
+        assert over.min() > -TOUCH, f"{level}: a wall of the pagoda stands {-over.min():.2f} out of its roof"
+        assert top[:, 2].min() > roof[:, :, 2].min() - 0.5, f"{level}: a wall of the pagoda ends below its roof"
+        if before is not None:
+            sunk = heights(before, np.c_[foot[:, :2], 0 * foot[:, 0]]) - foot[:, 2]
+            assert sunk.min() > 0, f"{level}: a wall of the pagoda hangs {-sunk.min():.2f} over the roof under it"
+        before = roof
+
+
+def water_runs(whole, near):
+    """At both ends the canal is open: water and nothing else on it as far as the rim. Measured on the finished mesh."""
+    level = "fine" if near else "coarse"
+    v, f = whole
+    tris = canal(v["p"][f].astype(float).reshape(-1, 3)).reshape(-1, 3, 3)
+    for x in (-12, -10, -7.5, -2, 0):
+        # The rim ends just past 24 on the west side, and the barriers stood from 19.7 to 23.5.
+        y = np.r_[np.arange(-24, -18.5, 0.5), np.arange(18.5, 24.1, 0.5)]
+        z = heights(tris, np.c_[np.full(len(y), x), y, 0 * y])
+        assert (z > -0.01).all(), f"{level}: a hole in the canal at {x}, {y[z < 0]}"
+        assert (z < WATER + 0.01).all(), f"{level}: something lies on the water at {x}, {y[z > WATER + 0.01]}"
 
 
 def columns(tris, axis, at):
@@ -498,9 +763,10 @@ def check(whole, m, which, old_v, old_f, tree, near):
     level = "fine" if near else "coarse"
     v, f = whole
     new = v["p"][f[-len(m.faces) :]].astype(float)
-    old = old_v["p"][old_f[which < 0]].astype(float)
+    stands = (which < 0) & ~spans(BARRIERS[0 if near else 1], len(old_f))
+    old = old_v["p"][old_f[stands]].astype(float)
     # The footing stands in level ground, with nothing older over it, and nothing hangs over the water.
-    under = heights(old, rectangle((0.5, 9.5), (0.45, 5.55)))
+    under = heights(old, rectangle((0.5, 10.5), (0.45, 5.55)))
     assert under.min() > GROUND - 0.03 and under.max() < GROUND + 0.03, f"{level}: the footing leaves the level bank"
     over = heights(old, rectangle((0, SIZE[0]), (0, SIZE[1])))
     assert over.min() > 2 and over.max() < 3.6, f"{level}: something older stands under the eaves"
