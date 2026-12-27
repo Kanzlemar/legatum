@@ -795,7 +795,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const mapCovers = [...bannerCovers, ...townCovers];
   // On the 3D table no mark looks for a new place while the view moves, nor while the plates slide to theirs.
   const moves = !!inp.viewMoves || platesSlide;
-  if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), at: new Map() };
+  if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), zoom: 0, at: new Map() };
   const steady = (mark: string) => table ? holding(heldMarks.at, mark, moves) : afresh;
   // New improvements and roads draw themselves in (momentFx.ts): the land from before outside what they have reached.
   const reveal = moments && momentView ? revealAt(moments.plan, moments.t, view, momentView) : null;
@@ -912,7 +912,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     screenT();
     // A gap beside each panel, so a label never reads as part of a chip above it.
     const panels = (inp.lensAvoid ?? []).map((b) => ({ x: b.x - 6, y: b.y - 6, w: b.w + 12, h: b.h + 12 }));
-    labelRects.push(...drawAirLabels(ctx, inp.air, (x, y) => worldToScreen(cam, w, h, x, y), inp.seatColor, FONTS[look].sans, { w, h }, [...panels, ...bannerCovers]));
+    labelRects.push(...drawAirLabels(ctx, inp.air, (x, y) => worldToScreen(cam, w, h, x, y), inp.seatColor, FONTS[look].sans, { w, h }, [...panels, ...bannerCovers], steady('air')));
     worldT();
   };
   if (table) {
@@ -953,14 +953,15 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     const clear = (r: Rect, others: readonly Rect[]) => others.every((o) => r.x + r.w + 4 <= o.x || o.x + o.w + 4 <= r.x || r.y + r.h + 2 <= o.y || o.y + o.h + 2 <= r.y);
     const avoid = isFar(hexPx) ? bannerCovers : [];
     // At one zoom a name that shows, or does not, stays so while the table moves.
-    const letters = steady('letters');
+    const letters = table ? holding(heldMarks.at, 'letters', moves && heldMarks.zoom === z) : afresh;
+    heldMarks.zoom = z;
     for (const [i, l] of sortedLabels.entries()) {
       const p = worldToScreen(cam, w, h, l.x, l.y);
       // The table's sea is deep and painted: pale letters with a dark edge read on it, on its shallows and on remembered water.
       const pale = !!table && l.kind === 'sea', color = pale ? S.ink.deepSea : l.kind === 'sea' ? S.ink.sea : S.ink.land, edge = pale ? S.ink.deepSeaEdge : undefined;
       const rect = drawLabel(ctx, look, l.kind, l.text, color, p.x, p.y, l.angle, lscale, dpr, false, edge);
       const shows = () => clear(rect, kept) && clear(rect, avoid);
-      if (!letters(i, z, shows, shows)) continue;
+      if (!letters(i, z, shows)) continue;
       kept.push(rect);
       if (p.x < -300 || p.x > w + 300 || p.y < -60 || p.y > h + 60) continue;
       labelRects.push(drawLabel(ctx, look, l.kind, l.text, color, p.x, p.y, l.angle, lscale, dpr, true, edge));
@@ -2286,7 +2287,7 @@ const gameOf = (view: PlayerView) => [view.me, view.width, view.height].join();
 /** The spots of the wonders' names on the 3D table, kept the same way. */
 let tableNames = { game: '', spots: new Map<number, number | null>() };
 /** The places of the medallions and yield icons on the 3D table, kept the same way. */
-let heldMarks = { game: '', at: new Map<string, Held>() };
+let heldMarks = { game: '', zoom: 0, at: new Map<string, Held>() };
 /** The places of the natural wonders' badges on the 3D table, kept the same way. */
 let wonderSpots = { game: '', spots: new Map<number, BadgeSpot>() };
 /** Which side of its seal each city's name stands on, zoomed out on the 3D table, so that none changes over while the view moves. */

@@ -3,8 +3,11 @@ import { hexToPixel } from '../hex';
 import type { PlayerView } from '../types';
 import { HEX_SIZE } from './grid';
 import { type Held, holding } from './hold';
+import { airLabelLayout, airRings } from './airOverlay';
 import { drawLens } from './drawLens';
 import { drawResourceIcons } from './resourceIcons';
+import { tableStandIn } from './tableStandIn';
+import { Board, type Camera, worldToScreen } from './view';
 import { drawYieldIcons } from './yieldIcons';
 
 vi.mock('../icons', async (original) => ({ ...await original<object>(), resourceArtSprite: () => ({ width: 32, height: 32 }), tintedIcon: () => ({ width: 16, height: 16 }) }));
@@ -79,4 +82,25 @@ it('a recommended site keeps its badge in one place on the 3D table while the vi
   const rests = badge(2, true, false)!;
   expect(Math.abs(rests.y - start.y)).toBeGreaterThan(10);
   expect(badge(3, false, true)!.y).toBeCloseTo(rests.y);
+});
+
+it("a bomber's range label keeps its bearing on the ring while a plate passes, and makes way at rest", () => {
+  const places = new Map<string, Held>(), board = new Board(tableStandIn(36, 36, 0)), center = { q: 12, r: 12 };
+  const label = (pan: number, plate: number | null, moves: boolean) => {
+    const cam: Camera = { ...hexToPixel(center, HEX_SIZE), zoom: 0.8, table: { lean: 45, turn: 0, board } };
+    cam.x += pan;
+    board.look(cam, 1000, 600);
+    const [at] = airLabelLayout({ center, rings: airRings(['Bomber']), candidates: [], pickKind: null, hover: null }, (x, y) => worldToScreen(cam, 1000, 600, x, y), (text) => 6 * text.length, { w: 1000, h: 600 }, plate === null ? [] : [{ x: 612, y: plate, w: 120, h: 28 }], holding(places, 'air', moves));
+    return { x: at!.x, y: at!.y };
+  };
+  const start = label(0, 28, true);
+  expect(label(0, 89, true)).toEqual(start);
+  expect(label(0, 160, true)).toEqual(start);
+  const panned = label(20, 89, true);
+  expect(start.x - panned.x).toBeGreaterThan(8); expect(start.x - panned.x).toBeLessThan(24);
+  const rests = label(0, 89, false);
+  expect(Math.abs(rests.x - start.x)).toBeGreaterThan(50);
+  expect(label(0, null, true)).toEqual(rests);
+  // Far off to the side it waits at the edge of the screen.
+  expect(label(2000, null, true).x).toBeGreaterThan(0);
 });
