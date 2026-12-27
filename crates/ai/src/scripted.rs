@@ -960,7 +960,11 @@ impl ScriptedBrain {
         p.plan_research();
         p.plan_yields();
         p.pass("age_cards");
-        p.plan_age_cards();
+        if p.plays_missions() {
+            p.choose_missions();
+        } else {
+            p.plan_age_cards();
+        }
         p.pass("execute_hold");
         if p.active_defend_operation().is_none() {
             p.execute_hold();
@@ -1780,10 +1784,13 @@ impl ScriptedBrain {
             .into_iter()
             .chain(p.posture_event.take())
             .chain(p.stance_event.take());
-        let turn_gold_floor = p
+        let mut turn_gold_floor = p
             .city_buy_savings
             .max(p.closing_tribute_reserve_for(&orders))
             .max(p.operation_reserve_for(&orders));
+        if p.plays_missions() {
+            turn_gold_floor = turn_gold_floor.max(p.allocation.gold_floor);
+        }
         let mut allocation = self.allocation.with_min_gold_floor(turn_gold_floor);
         allocation
             .protected_units

@@ -45,6 +45,7 @@ import { Amounts } from './Amounts';
 import { OrderText } from './OrderText';
 import { SiegeAlerts } from './SiegeAlerts';
 import { useCityAlarms } from './useCityAlarms';
+import { missionsOn } from '../missions/model';
 
 class OrderListBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -283,7 +284,7 @@ export function SeatBar({ phoneDetails = false, onDone, race }: { phoneDetails?:
       {/* A city under attack is the turn's first concern: its card leads the body, outside the collapsed details. */}
       <SiegeAlerts />
       <CampaignRows view={view} />
-      {!race && <><GoalActionRow /><FactionGoalProgressLine view={view} /></>}
+      {!race && !missionsOn(view) && <><GoalActionRow /><FactionGoalProgressLine view={view} /></>}
       <details className="sidebar-turn-more" open={!race || hostCanOpenSeat || undefined}><summary hidden={!race}>Turn details · {counted(seatOrders.length + automated.length, 'order')}</summary>
       <AirWatch view={view} />
       {remote && net && <OnlineSeats />}
