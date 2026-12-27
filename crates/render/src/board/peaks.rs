@@ -145,7 +145,7 @@ fn summit(tile: usize, [x, y]: [f32; 2]) -> [f32; 3] {
     let luck = |salt: i64| rnd(tile as i64, 17, salt) as f32;
     let (sin, cos) = (TAU * luck(700)).sin_cos();
     let far = 6. * luck(701).sqrt();
-    [x + far * cos, y + far * sin, 45. + 10. * luck(702)]
+    [x + far * cos, y + far * sin, 39. + 17. * luck(702)]
 }
 
 /// A spur from a place on a crest: down and out, with one bend and a shoulder on the way.
