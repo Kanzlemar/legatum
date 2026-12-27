@@ -3236,27 +3236,6 @@ fn unit_portfolio(
         let moves = data::unit_moves_for(faction, u.kind).max(1);
         let charges = u.ranged == 0 || crate::composition::charges(u.kind);
         if charges {
-            // During resistance a hit on a besieger can save the new garrison
-            // even without winning the duel. Let the defense search price it.
-            if profile.v2
-                && faction == legatum_core::Faction::Rome
-                && let Some(city) = own_city
-                && real_view
-                    .cities
-                    .iter()
-                    .any(|c| c.id == city.id && c.detail.as_ref().is_some_and(|d| d.resistance > 0))
-            {
-                for e in &foes {
-                    if e.military
-                        && e.pos.distance(city.pos) == 1
-                        && u.pos.distance(e.pos) == 1
-                        && forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee)
-                            .is_some()
-                    {
-                        push_unique(&mut out, Order::MoveUnit { unit, to: e.pos });
-                    }
-                }
-            }
             if let Some(c) = enemy_city
                 && c.pos.distance(u.pos) <= moves
                 && forecast_attack_mode_quiet(arena_view, unit, c.pos, AttackMode::Melee).is_some()
@@ -3432,6 +3411,37 @@ fn unit_portfolio(
                     until_healed: true,
                 },
             );
+        }
+    }
+
+    // Append marginal attacks last so ordinary choices keep priority. During
+    // resistance, chipping a besieger can save the city even without a kill.
+    if !pinned
+        && profile.v2
+        && faction == legatum_core::Faction::Rome
+        && (u.ranged == 0 || crate::composition::charges(u.kind))
+        && let Some(city) = own_city
+        && real_view
+            .cities
+            .iter()
+            .any(|c| c.id == city.id && c.detail.as_ref().is_some_and(|d| d.resistance > 0))
+    {
+        let mut threats: Vec<_> = foes
+            .iter()
+            .filter(|e| e.military && e.pos.distance(city.pos) == 1 && u.pos.distance(e.pos) == 1)
+            .collect();
+        threats.sort_unstable_by_key(|e| (e.hp, e.id));
+        for e in threats {
+            let to = arena.to_real(e.pos);
+            if real_view
+                .tile(to)
+                .is_some_and(|t| t.visible && real_view.passage_allowed(u.owner, u.kind, t.owner))
+                && (real_view.tile_move_cost_for(u.owner, to).is_some()
+                    || real_view.can_attack_peak(u.owner, u.kind, to))
+                && forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee).is_some()
+            {
+                push_unique(&mut out, Order::MoveUnit { unit, to: e.pos });
+            }
         }
     }
 
@@ -7350,12 +7360,24 @@ mod tests {
             .into_iter()
             .find(|h| h.distance(foe) == 1)
             .unwrap();
-        for (faction, depth, pinned, resistance, expected) in [
-            (Faction::Rome, 3, false, 1, true),
-            (Faction::Rome, 3, false, 0, false),
-            (Faction::Rome, 2, false, 1, false),
-            (Faction::Rome, 3, true, 1, false),
-            (Faction::India, 3, false, 1, false),
+        use legatum_core::TeamId;
+        use legatum_core::diplomacy::{Relation, RelationState};
+        for (faction, depth, pinned, resistance, terrain, owner, expected) in [
+            (Faction::Rome, 3, false, 1, Terrain::Plains, ENEMY, true),
+            (Faction::Rome, 3, false, 1, Terrain::Coast, ENEMY, false),
+            (
+                Faction::Rome,
+                3,
+                false,
+                1,
+                Terrain::Plains,
+                PlayerId(3),
+                false,
+            ),
+            (Faction::Rome, 3, false, 0, Terrain::Plains, ENEMY, false),
+            (Faction::Rome, 2, false, 1, Terrain::Plains, ENEMY, false),
+            (Faction::Rome, 3, true, 1, Terrain::Plains, ENEMY, false),
+            (Faction::India, 3, false, 1, Terrain::Plains, ENEMY, false),
         ] {
             let mut v = ViewBuilder::new(20, 14)
                 .faction(faction)
@@ -7363,8 +7385,21 @@ mod tests {
                 .unit(1, ME, UnitKind::Spearman, city)
                 .unit(2, ME, UnitKind::Spearman, side)
                 .unit(10, ENEMY, UnitKind::Knight, foe)
+                .terrain(foe, terrain)
+                .owner(foe, owner)
                 .build();
-            v.diplomacy.legacy = true;
+            v.diplomacy.legacy = false;
+            v.diplomacy.relations.push(Relation {
+                a: TeamId(0),
+                b: TeamId(2),
+                state: RelationState::War,
+                effective_turn: 1,
+                guarantee_until: 0,
+                version: 1,
+                security: None,
+                war_id: None,
+                declarers: Vec::new(),
+            });
             v.cities[0].detail.as_mut().unwrap().resistance = resistance;
             let unit = UnitId(2);
             let theater = Theater {
@@ -7392,7 +7427,7 @@ mod tests {
             assert_eq!(
                 opts.contains(&Order::MoveUnit { unit, to }),
                 expected,
-                "{faction:?} {depth} {pinned} {opts:?}"
+                "{faction:?} {depth} {pinned} {resistance} {terrain:?} {owner:?} {opts:?}"
             );
         }
     }
