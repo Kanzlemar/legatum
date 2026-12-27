@@ -113,6 +113,11 @@ impl Planner<'_> {
         // threatened cities and retaking a weakened lost city come before any withdrawal.
         self.pass("door_military");
         self.door_military(&army);
+        let mut camps = Vec::new();
+        if self.faction == Faction::Rome && self.view().turn <= 100 {
+            self.pass("rome_guarded_camps");
+            self.assign_rome_camps(&army, true, &mut camps);
+        }
         // Gene `rome_opening_finish`: every fit melee unit hits the opening's city each turn.
         self.pass("rome_finish_assault");
         self.rome_finish_assault(&army);
@@ -180,29 +185,12 @@ impl Planner<'_> {
         self.recover_city_fire(&army);
         self.pass("pillage_heal");
         self.pillage_heal(&army);
-        // Wounded recruits and riders are outside the veteran rest pass in plan_settlers.
-        if self.rome_camp_cities_on() && !self.view().barbarian_camps.is_empty() {
-            self.pass("rome_camp_before_recovery");
-            let resting: Vec<_> = army
-                .iter()
-                .copied()
-                .filter(|u| {
-                    !self.has_acted(u.id)
-                        && !self.unit_protected_by_allocation(u.id)
-                        && u.hp < self.recover_hp_for(u)
-                        && self.exposure_at(u.pos) == 0
-                })
-                .collect();
-            if !resting.is_empty() {
-                self.rome_camp_assignments(&resting, true);
-            }
-        }
         self.pass("recover_wounded");
         self.recover_wounded(&army);
         // Hard Rome (+50% vs. Barbarians, Rules 117): let level-0 melee recruits claim
         // safe Barbarian kills BEFORE ranged/focus fire can steal the killing blow and XP.
         self.pass("rome_barbarian_xp_hunt");
-        self.rome_barbarian_xp_hunt(&army);
+        self.rome_barbarian_xp_hunt(&army, camps);
         // Gene `focus_fire`: joint kill plans take their units before single-unit attacks.
         self.pass("focus_fire");
         self.focus_fire(&army);
@@ -810,26 +798,24 @@ impl Planner<'_> {
         }
     }
 
-    fn rome_at_war_with_rival(&self) -> bool {
+    /// Prioritize nearby visible guards after emergency defense. The later pass
+    /// keeps distant and remembered camps and skips targets already assigned.
+    fn assign_rome_camps(&mut self, army: &[&UnitView], early: bool, taken: &mut Vec<Hex>) {
         let v = self.view();
-        v.players
-            .iter()
-            .any(|p| p.id != v.me && p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id))
-    }
 
-    /// The pre-rest pass only commits an otherwise resting soldier to a safe conversion now.
-    /// Guarded camps, remembered targets and multi-turn approaches remain military decisions.
-    pub(crate) fn rome_camp_assignments(
-        &mut self,
-        army: &[&UnitView],
-        before_rest: bool,
-    ) -> Vec<Hex> {
-        let v = self.view();
-        let at_war_rival = self.rome_at_war_with_rival();
-        let mut taken: Vec<Hex> = Vec::new();
         // Pass 0 (Rules 162, #2228): Camp-to-City expansion — any non-Scout Roman combat unit
         // converts a legal barbarian camp into a pop-1 Roman city without being consumed.
-        if self.rome_camp_cities_on() && self.ctx.own_cities.len() < 8 {
+        if self.rome_camp_cities_on()
+            && self.ctx.own_cities.len() < 8
+            && !v.barbarian_camps.is_empty()
+        {
+            let at_war_rival = v
+                .players
+                .iter()
+                .any(|p| p.id != v.me && p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id));
+            let homes: Vec<Hex> = self.ctx.own_cities.iter().map(|c| c.pos).collect();
+            let home_distance = |h: Hex| homes.iter().map(|c| c.distance(h)).min().unwrap_or(0);
+
             let max_home = if at_war_rival {
                 8
             } else if self.ctx.own_cities.len() < 4 {
@@ -844,47 +830,33 @@ impl Planner<'_> {
             } else {
                 8
             };
-            let gap = v.rule_experiments.min_city_gap(self.faction);
             let mut legal_camps: Vec<(i32, Hex, bool)> = v
                 .barbarian_camps
                 .iter()
-                .filter_map(|c| {
-                    let dist = self.ctx.nearest_own_city(c.pos)?.pos.distance(c.pos);
-                    (dist <= max_home && self.rome_legal_camp_site(c.pos))
-                        .then_some((dist, c.pos, c.visible))
-                })
+                .filter(|c| home_distance(c.pos) <= max_home && self.rome_legal_camp_site(c.pos))
+                .map(|c| (home_distance(c.pos), c.pos, c.visible))
                 .collect();
             legal_camps.sort_by_key(|&(d, h, _)| (d, h));
             for (_, pos, visible) in legal_camps {
-                if self.mil_dest.contains(&pos) && self.settle_targets.contains(&pos) {
-                    taken.push(pos);
-                    continue;
-                }
-                if before_rest
-                    && (!visible
-                        || self.exposure_at(pos) > 0
-                        || self.settle_targets.iter().any(|h| h.distance(pos) <= gap))
-                {
-                    continue;
-                }
                 let guard = self
                     .ctx
                     .enemy_units
                     .iter()
                     .find(|e| e.pos == pos && e.military)
                     .copied();
+                if taken.contains(&pos)
+                    || (early && (!visible || !guard.is_some_and(|e| e.owner.is_barbarian())))
+                {
+                    continue;
+                }
                 let mut combat: Vec<&UnitView> = self
                     .free(army)
                     .into_iter()
                     .filter(|u| {
                         u.kind != UnitKind::Scout
-                            && u.occupation_lock.is_none()
-                            && (!before_rest
-                                || (guard.is_none()
-                                    && self.free_tile_for(u, pos)
-                                    && self.reaches_this_turn(u, pos)))
                             && u.hp >= if guard.is_none() { 40 } else { 60 }
-                            && u.pos.distance(pos) <= max_walk
+                            && u.occupation_lock.is_none()
+                            && u.pos.distance(pos) <= if early { 5 } else { max_walk }
                             && self.roman_unit_can_leave(u)
                             && !self.defending(u.pos)
                             && !self.ctx.enemy_cities.iter().any(|c| {
@@ -921,9 +893,6 @@ impl Planner<'_> {
                                 },
                             );
                             self.mil_dest.insert(pos);
-                            if before_rest {
-                                self.settle_targets.push(pos);
-                            }
                             taken.push(pos);
                         } else if let Some(step) = self.campaign_approach(u, pos)
                             && !self.mil_dest.contains(&step)
@@ -984,22 +953,24 @@ impl Planner<'_> {
                 }
             }
         }
-        taken
     }
 
     /// Hard Rome (+50% combat strength vs. Barbarians, Rules 117): let healthy level-0 melee
     /// recruits take immediate favourable Barbarian kills (even during the opening) and farm
     /// nearby Barbarian units/camps while at peace with rivals so Rome earns early level-1
     /// founders instead of stalling at 1–2 cities.
-    fn rome_barbarian_xp_hunt(&mut self, army: &[&UnitView]) {
+    fn rome_barbarian_xp_hunt(&mut self, army: &[&UnitView], mut taken: Vec<Hex>) {
         if self.faction != Faction::Rome || !self.hard_defense() || !self.rome_wants_more_cities() {
             return;
         }
         let v = self.view();
-        let at_war_rival = self.rome_at_war_with_rival();
+        let at_war_rival = v
+            .players
+            .iter()
+            .any(|p| p.id != v.me && p.alive && !p.id.is_barbarian() && v.at_war(v.me, p.id));
         let homes: Vec<Hex> = self.ctx.own_cities.iter().map(|c| c.pos).collect();
         let home_distance = |h: Hex| homes.iter().map(|c| c.distance(h)).min().unwrap_or(0);
-        let mut taken = self.rome_camp_assignments(army, false);
+        self.assign_rome_camps(army, false, &mut taken);
         if v.faction_goal.as_ref().is_some_and(|g| g.done) {
             return;
         }
@@ -5310,5 +5281,41 @@ mod mongol_defend_tests {
             0,
             "must not divert recruits on a turn with a staged DeclareWar"
         );
+    }
+}
+
+#[test]
+fn guarded_rome_camps_require_visible_guard_and_free_recruit() {
+    use crate::fixture::{ME, ViewBuilder, planner};
+    use legatum_core::{AiDifficulty, PlayerId, view::BarbarianCampView};
+    let camp = Hex::new(16, 8);
+    let home = Hex::new(10, 8);
+    for (visible, locked, assigned) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let mut v = ViewBuilder::new(48, 24)
+            .faction(Faction::Rome)
+            .city(1, ME, home, 3)
+            .unit(1, ME, UnitKind::Spearman, Hex::new(15, 8))
+            .unit(2, ME, UnitKind::Spearman, home)
+            .unit_hp(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp, 20)
+            .build();
+        v.barbarian_camps
+            .push(BarbarianCampView { pos: camp, visible });
+        v.units
+            .iter_mut()
+            .find(|u| u.id == legatum_core::UnitId(1))
+            .unwrap()
+            .occupation_lock = locked.then_some(crate::fixture::ENEMY);
+        let mut p = planner(&v, 7);
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions.rome_camp_cities = 1;
+        let mut taken = Vec::new();
+        let army = p.ctx.own_units.clone();
+        p.assign_rome_camps(&army, true, &mut taken);
+        assert_eq!(taken.contains(&camp), assigned, "{:?}", p.orders);
+        assert_eq!(p.has_acted(legatum_core::UnitId(1)), assigned);
     }
 }
