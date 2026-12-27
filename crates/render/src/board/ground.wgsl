@@ -630,8 +630,8 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let rise = smoothstep(.03,.22,steep)*g.hills*bare;
     if rise > 0. {
         let lit_ = facing+.2*grain(q,.13,scale);
-        let shadow_ = .45*(1.-smoothstep(.36,.52,lit_))+.55*foot;
-        let crest = .4*smoothstep(.72,.84,lit_)+.6*crown;
+        let shadow_ = .45*(1.-smoothstep(.36,.52,lit_))+.68*foot;
+        let crest = .4*smoothstep(.72,.84,lit_)+.8*crown;
         var h = c*mix(vec3(1.),vec3(228.,232.,218.)/255.,b.x+b.y);
         // Each biome's hills stay covered by its own ground, with a warm lit brow and a deeper lee slope.
         h = mix(h,vec3(114.,128.,96.)/255.,.52*shadow_*(b.x+b.y));
@@ -643,7 +643,7 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
         h = mix(h,vec3(168.,158.,122.)/255.,.18*smoothstep(.45,.75,steep+.6*grain(q,.09,scale))*(1.-b.w));
         c = mix(c,h,rise);
     }
-    c *= 1.-.2*foot*vec3(1.,.94,.82);
+    c *= 1.-.27*foot*vec3(1.,.94,.82);
     if tilled { c = mix(c,farm.color,farm.cover); }
     if field == 3u {
         let grazed = 1.-smoothstep(20.,29.,distance(p,middle(hex))+14.*grain(p,.07,scale));
