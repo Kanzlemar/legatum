@@ -787,7 +787,11 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         } else {
             cli.brain.name()
         },
-        if cli.deals { ", deals" } else { "" },
+        if opts.deals || opts.rule_experiments.missions {
+            ", deals"
+        } else {
+            ""
+        },
         if cli.determinism { ", determinism" } else { "" }
     );
 
@@ -925,6 +929,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         min_entropy: cli.diversity_min_entropy,
         min_matchup_games: cli.diversity_min_matchup_games,
     });
+    let first_setup = runner::setup_for(cli.seed, &opts);
     let meta = RunMeta {
         label: label.clone(),
         date: clock::date(started_secs),
@@ -944,7 +949,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         strategies: cli.strategies.clone(),
         strategy_matchups: cli.strategy_matchups,
         all_factions: cli.all_factions,
-        deals: cli.deals,
+        deals: first_setup.deals,
         rival_search: cli.rival_search.map(|c| c.label()),
         safety_cap: opts.safety_cap(),
         turn_limit: opts.turn_limit,
@@ -952,7 +957,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         wall_ms,
         source,
         command: std::env::args().collect(),
-        first_setup: runner::setup_for(cli.seed, &opts),
+        first_setup,
     };
 
     fs::create_dir_all(&cli.out_dir)
@@ -1920,7 +1925,8 @@ mod tests {
         assert_eq!(on_json["deals"], json!(true));
         assert_eq!(on_json["first_setup"]["deals"], json!(true));
         let on_md = stats::render_markdown(&meta, &summarize(&[]), &[]);
-        assert!(on_md.contains("Diplomatic deals (`--deals` / `GameSetup::deals`): on."));
+        assert!(on_md.contains("Diplomatic deals (`GameSetup::deals`): on."));
+        assert!(!on_md.contains("--deals"));
 
         // End-to-end CLI run() wiring into written JSON + Markdown reports.
         let dir = std::env::temp_dir().join(format!("legatum-sim-deals-{}", std::process::id()));
@@ -1961,7 +1967,54 @@ mod tests {
         assert_eq!(report["meta"]["deals"], json!(true));
         assert_eq!(report["meta"]["first_setup"]["deals"], json!(true));
         let md_text = fs::read_to_string(md_entry.path()).unwrap();
-        assert!(md_text.contains("Diplomatic deals (`--deals` / `GameSetup::deals`): on."));
+        assert!(md_text.contains("Diplomatic deals (`GameSetup::deals`): on."));
         let _ = fs::remove_dir_all(&dir);
+
+        // Missions-only run (without --deals) must keep deals enabled in both setup and RunMeta
+        // without attributing it to an explicit `--deals` CLI flag.
+        let missions_dir =
+            std::env::temp_dir().join(format!("legatum-sim-missions-deals-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&missions_dir);
+        fs::create_dir_all(&missions_dir).unwrap();
+        let cli_missions = Cli::try_parse_from([
+            "legatum-sim",
+            "--rules-experiment",
+            "missions",
+            "--players",
+            "2",
+            "--map-size",
+            "small",
+            "--games",
+            "1",
+            "--seed",
+            "91244",
+            "--safety-cap",
+            "2",
+            "--label",
+            "missions-deals",
+            "--out-dir",
+            missions_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(!cli_missions.deals);
+        assert_eq!(run(&cli_missions, 1).unwrap(), ExitCode::SUCCESS);
+        let m_json_entry = fs::read_dir(&missions_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            .expect("missions json report written");
+        let m_md_entry = fs::read_dir(&missions_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "md"))
+            .expect("missions md report written");
+        let m_report: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(m_json_entry.path()).unwrap()).unwrap();
+        assert_eq!(m_report["meta"]["deals"], json!(true));
+        assert_eq!(m_report["meta"]["first_setup"]["deals"], json!(true));
+        let m_md_text = fs::read_to_string(m_md_entry.path()).unwrap();
+        assert!(m_md_text.contains("Diplomatic deals (`GameSetup::deals`): on."));
+        assert!(!m_md_text.contains("--deals"));
+        let _ = fs::remove_dir_all(&missions_dir);
     }
 }

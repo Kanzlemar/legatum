@@ -558,12 +558,9 @@ fn setup_for_game(seed: u64, index: usize, opts: &RunOpts) -> GameSetup {
     }
     setup.rule_experiments = opts.rule_experiments;
     // Gift, Friends and Abroad require the diplomatic options in the missions lobby.
-    if setup.rule_experiments.missions {
-        setup.deals = true;
-    }
+    setup.deals = opts.deals || opts.rule_experiments.missions;
     setup.industry = opts.rule_experiments.industry;
     setup.barbarians = opts.barbarians;
-    setup.deals = opts.deals;
     setup.turn_limit = opts.turn_limit;
     setup
 }

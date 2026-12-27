@@ -860,7 +860,7 @@ pub struct RunMeta {
     /// `--all-factions`: the cyclic census rosters over every faction. Omitted when off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_factions: bool,
-    /// `--deals`: diplomatic deals enabled (`GameSetup::deals`). Omitted when off.
+    /// Effective diplomatic deals setting (`GameSetup::deals`, from `--deals` or missions). Omitted when off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deals: bool,
     /// `--rival-search`: non-focal Hard AI search profile label. Omitted when unset.
@@ -1073,7 +1073,7 @@ pub fn render_markdown(meta: &RunMeta, s: &Summary, records: &[GameRecord]) -> S
     );
 
     if meta.deals {
-        o += "Diplomatic deals (`--deals` / `GameSetup::deals`): on.\n\n";
+        o += "Diplomatic deals (`GameSetup::deals`): on.\n\n";
     }
     if let Some(rival) = &meta.rival_search {
         o += &format!("Rival Hard AI search profile (`--rival-search`): `{rival}`.\n\n");
