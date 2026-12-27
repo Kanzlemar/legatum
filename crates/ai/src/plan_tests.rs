@@ -109,8 +109,21 @@ fn hard(state: &GameState, player: PlayerId) -> ScriptedBrain {
 
 #[test]
 fn hard_snipes_an_exposed_settler_with_a_surprise_war_and_then_seeks_peace() {
+    verify_settler_raid(false);
+}
+
+#[test]
+fn hard_captures_an_adjacent_settler_across_a_border_opened_by_war() {
+    verify_settler_raid(true);
+}
+
+fn verify_settler_raid(closed: bool) {
     let mut state = early_game(711);
     let (site, beside) = open_ground(&state);
+    if closed {
+        state.map.get_mut(site).unwrap().owner = Some(RIVAL);
+        assert!(!state.passage_allowed(ME, UnitKind::Spearman, Some(RIVAL)));
+    }
     let settler = spawn_unit(&mut state, RIVAL, UnitKind::Settler, site);
     let spearman = spawn_unit(&mut state, ME, UnitKind::Spearman, beside);
     let rival = state.player(RIVAL).team;
