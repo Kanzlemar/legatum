@@ -8,9 +8,10 @@ ground textures. The 2D map's paintings (app/public/wonders) were looked at, nev
 import sys
 from canyon import canyon
 from falls import victoria
+from iguazu import iguazu
 from wonder_kit import Pack
 
-BUILT = {'VictoriaFalls': victoria, 'GrandCanyon': canyon}
+BUILT = {'VictoriaFalls': victoria, 'GrandCanyon': canyon, 'IguazuFalls': iguazu}
 if __name__ == '__main__':
     pack = Pack()
     for name in sys.argv[1:] or BUILT:

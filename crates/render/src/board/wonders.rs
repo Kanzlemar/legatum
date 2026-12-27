@@ -173,5 +173,5 @@ pub fn stand(wonder: Wonder) -> [f32; 2] {
 
 /// Whether the model of one has water that never stands still.
 pub fn flows(wonder: Wonder) -> bool {
-    matches!(wonder, Wonder::VictoriaFalls)
+    matches!(wonder, Wonder::VictoriaFalls | Wonder::IguazuFalls)
 }
