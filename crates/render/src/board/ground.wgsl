@@ -409,35 +409,42 @@ fn toss(cell: vec2i, salt: u32) -> vec4f {
 }
 // The ground by weight: plains, grassland, desert, tundra. Then how much is wood, how much hills and how much mountains.
 struct Grounds { biome: vec4f, wood: f32, hills: f32, peaks: f32 }
+const WIDE = 80.;
 fn grounds_at(p0: vec2f, scale: f32) -> Grounds {
-    // The borders between grounds wander, by 13 units at most, so that the middle of a hex always shows its own.
-    let bend = 48.*vec2(grain(p0,.026,scale),grain(p0.yx+vec2(40.,7.),.026,scale))
-        +10.*vec2(grain(p0,.09,scale),grain(p0.yx,.1,scale));
-    let p = p0+bend*min(1.,13./max(length(bend),.001));
-    let row = i32(floor(p.y/DOWN));
+    // The borders between grounds wander, by 10 units at most, so that the middle of a hex always shows its own.
+    let bend = 34.*vec2(grain(p0,.017,scale),grain(p0.yx+vec2(40.,7.),.017,scale))
+        +9.*vec2(grain(p0,.09,scale),grain(p0.yx,.1,scale));
+    let p = p0+bend*min(1.,10./max(length(bend),.001));
+    // Every hex whose middle is within `WIDE` has a say in the ground, or its borders would step along the hexes' sides.
+    let row = i32(ceil((p.y-WIDE)/DOWN));
     var out: Grounds;
     var all_ = 0.;
-    for (var r = row; r <= row+1; r++) {
-        let col = i32(floor(p.x/ACROSS-.5*f32(r&1)));
-        for (var c = col; c <= col+1; c++) {
+    var tall = 1e-9;
+    for (var r = row; r <= row+2; r++) {
+        let col = i32(ceil((p.x-WIDE)/ACROSS-.5*f32(r&1)));
+        for (var c = col; c <= col+2; c++) {
             let hex = hex_at(vec2(c,r));
             let ground = hex.y&255u;
             if ground > 3u { continue; }
             let d = distance(p,middle(vec2(c,r)));
-            let k = exp(-.0055*d*d)+1e-9;
+            let near = max(1.-d*d/(WIDE*WIDE),0.);
+            let k = near*near*near+1e-9;
             out.biome[ground] += k;
-            out.wood += k*f32((hex.z&3u) == WOOD);
-            out.hills += k*f32((hex.z&3u) == HILLS);
-            out.peaks += k*f32((hex.z&3u) == PEAKS);
             all_ += k;
+            // What stands on a hex keeps closer to it.
+            let own = exp(-.0055*d*d)+1e-9;
+            out.wood += own*f32((hex.z&3u) == WOOD);
+            out.hills += own*f32((hex.z&3u) == HILLS);
+            out.peaks += own*f32((hex.z&3u) == PEAKS);
+            tall += own;
         }
     }
-    let w = pow(out.biome/max(all_,1e-9),vec4(1.4));
+    let w = pow(out.biome/max(all_,1e-9),vec4(4.));
     // A spit of land in the sea, with no known land near it, is dry plains. Without a ground it would be black.
     out.biome = select(w/max(dot(w,vec4(1.)),1e-9),vec4(1.,0.,0.,0.),all_ == 0.);
-    out.wood = smoothstep(.35,.75,out.wood/max(all_,1e-9));
-    out.hills /= max(all_,1e-9);
-    out.peaks /= max(all_,1e-9);
+    out.wood = smoothstep(.35,.75,out.wood/tall);
+    out.hills /= tall;
+    out.peaks /= tall;
     return out;
 }
 fn double(a: vec2f) -> vec2f { return vec2(a.x*a.x-a.y*a.y,2.*a.x*a.y); }
@@ -673,6 +680,12 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let deep = smoothstep(.35,.9,abs(over.shade))*sign(over.shade);
     c *= 1.-.09*under.cover*mix(1.,.3,b.z)*bare+.05*under.shade;
     c *= 1.+over.cover*(bold*deep+.02*over.shade+.07*over.light);
+    // Close by, blades and clods finer than any house.
+    let fine = smoothstep(2.6,5.5,scale)*bare*(1.-farm.cover);
+    if fine > 0. {
+        let blades = brushed_on(p*2.4,dir,vec2(3.4,.62),.5,17u,scale/2.4);
+        c *= 1.+fine*blades.cover*(.11*blades.shade+.12*blades.light);
+    }
     // Hollows go dark and warm, ridges catch the light.
     let stand = standing(p);
     let hollow = .42*smoothstep(0.,.030,-stand)*mix(1.,.6,here.hills);
