@@ -1866,6 +1866,7 @@ mod tests {
             board.update(d, &land.to_string()).unwrap();
             let sites = serde_json::json!([0, [{"tile": 34, "kind":kind}]]);
             board.update_sites(&sites.to_string()).unwrap();
+            board.settle();
             board.drawn = seconds;
             board.crowd(&view, 1., &|_, _| eye, &|_, _| shadow);
             board.ambient()

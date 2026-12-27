@@ -826,6 +826,7 @@ fn a_gun_keeps_its_wheel_angle_through_a_shot() {
         assert_eq!(board.pose_units(&pose), [1]);
         gpu.picture(&mut board, [256, 256])
     };
+    let unturned = shot(&files, 0.);
     let actual = shot(&files, rolled);
     // Without a march clip the shader reads bone 2 straight from the strike.
     // Apply the resting eighth-turn first, then bone 1 (the carriage), to every row.
@@ -845,12 +846,19 @@ fn a_gun_keeps_its_wheel_angle_through_a_shot() {
     *files.get_mut("manifest.json").unwrap() = serde_json::to_vec(&pack.manifest).unwrap();
     *files.get_mut("poses.f32").unwrap() = bytemuck::cast_slice(&bend.poses).to_vec();
     let expected = shot(&files, 0.);
-    let changed = actual
-        .pixels()
-        .zip(expected.pixels())
-        .filter(|(a, b)| a != b)
-        .count();
-    assert!(changed < 20, "{changed} pixels differ");
+    let changed = |image: &image::RgbaImage| {
+        actual
+            .pixels()
+            .zip(image.pixels())
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    assert!(changed(&unturned) > 100, "the wheel turn must be visible");
+    assert!(
+        changed(&expected) < 20,
+        "{} pixels differ",
+        changed(&expected)
+    );
 }
 
 /// A gleam passes over a ruin's gold while the seat sees it. A remembered one keeps still, and so does every one while the
