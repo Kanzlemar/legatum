@@ -1831,7 +1831,8 @@ mod tests {
             .find(|o| o.tech == CodeOfLaws)
             .unwrap()
             .turns = Some(3);
-        for current in [Horsemanship, CodeOfLaws] {
+        for current in [Philosophy, CodeOfLaws] {
+            assert!(v.research.available.iter().any(|o| o.tech == current));
             v.research.current = Some(current);
             v.research.queue = vec![current];
             v.research.turns_left = Some(if current == CodeOfLaws { 3 } else { 4 });

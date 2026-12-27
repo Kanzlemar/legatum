@@ -1109,7 +1109,29 @@ mod tests {
             }
             p.plan_research();
             assert_eq!(queue_of(&p), expected);
+            assert_valid(&v, &p.orders);
             if saves {
+                let mut outpost = v.clone();
+                outpost.rule_experiments.provinces = true;
+                assert!(rome_emergency_laws(&outpost));
+                let city = outpost.cities.last_mut().unwrap();
+                city.detail.as_mut().unwrap().disposition =
+                    legatum_core::provinces::CityDisposition::Occupied;
+                assert!(!rome_emergency_laws(&outpost));
+
+                let mut diverted = v.clone();
+                diverted
+                    .players
+                    .iter_mut()
+                    .find(|p| p.id == ME)
+                    .unwrap()
+                    .treatise = Some(legatum_core::objectives::Treatise {
+                    era: 1,
+                    price: 100,
+                    paid: 0,
+                });
+                assert!(!rome_emergency_laws(&diverted));
+
                 let active = v
                     .research
                     .available
