@@ -9,7 +9,7 @@
     "jet-fighter": {"neck": 22, "middle": 31, "foot": 68}
   },
   "sweep": {
-    "biplane": "tip leans toward the tail, nose at the left of the picture",
+    "biplane": "tip leans toward the tail, nose at the left of the picture; the stand is turned half round",
     "bomber": "tip leans toward the nose, nose at the right",
     "jet-fighter": "tip leans toward the nose, nose at the right"
   },
