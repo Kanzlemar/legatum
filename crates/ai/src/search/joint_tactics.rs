@@ -4652,9 +4652,23 @@ pub(crate) fn choose_with_air(
     held_planes: &mut BTreeSet<UnitId>,
 ) -> (Vec<Order>, Option<SearchEvent>) {
     let profile = TacticsProfile::from_config(config);
-    // Compute peace_teams BEFORE find_theaters so Attack theaters against a Peace-turn rival are
-    // skipped before Field-clash deduplication, theater capping, and unit assignment.
-    let peace_teams = peace_teams_for_turn(view, &scripted, profile);
+    let me_faction = view.faction_of(view.me);
+    // Keep explicit budgets and timed experiments on their requested profiles,
+    // including the ordinary tactical pass after a deep-search cutoff.
+    let coordinated_assault = !profile.deep
+        && config.joint_tactics_budget == 0
+        && brain
+            .search
+            .is_none_or(|c| c.joint_tactics_max_turn.is_none())
+        && me_faction == legatum_core::Faction::Rome
+        && view.turn <= data::FIRST_THIRD_TURNS;
+    let attack_profile = if coordinated_assault {
+        TacticsProfile::from_depth_and_air(3, false)
+    } else {
+        profile
+    };
+    // Exclude peace partners before deduplication and unit assignment.
+    let peace_teams = peace_teams_for_turn(view, &scripted, attack_profile);
     let theaters = find_theaters(view, profile, &peace_teams);
     if theaters.is_empty() {
         return (scripted, None);
@@ -4722,7 +4736,6 @@ pub(crate) fn choose_with_air(
         BTreeSet::new()
     };
     let mut always_fixed: BTreeSet<UnitId> = BTreeSet::new();
-    let me_faction = view.faction_of(view.me);
     for o in &scripted {
         if let Order::FoundCity { unit, .. }
         | Order::UpgradeUnit { unit, .. }
@@ -4752,17 +4765,21 @@ pub(crate) fn choose_with_air(
     let mut any_changed = false;
     let mut used_planes: BTreeSet<UnitId> = BTreeSet::new();
 
+    let mut max_horizon = profile.horizon;
     for (t_idx, theater) in theaters.iter().enumerate() {
-        // Spend the existing opening assault budget on coordinated siege
-        // replies, wall HP progress and the matching adoption check.
-        let profile = if !profile.deep
-            && theater.kind == TheaterKind::Attack
-            && view.turn <= data::FIRST_THIRD_TURNS
-            && view.faction_of(view.me) == legatum_core::Faction::Rome
-        {
-            TacticsProfile::from_depth_and_air(3, false)
+        let opening_attack = coordinated_assault && theater.kind == TheaterKind::Attack;
+        let profile = if opening_attack {
+            attack_profile
         } else {
             profile
+        };
+        max_horizon = max_horizon.max(profile.horizon);
+        // Give each coordinated assault at least the ordinary single-front
+        // budget so screening four replies still leaves room for melee orders.
+        let per_theater_budget = if opening_attack {
+            per_theater_budget.max(DEFAULT_BUDGET)
+        } else {
+            per_theater_budget
         };
         let base_seed = Rng::derive(
             brain.seed,
@@ -5065,7 +5082,9 @@ pub(crate) fn choose_with_air(
             }
         };
 
-        if !profile.v2 {
+        // With a small assault budget, refine one plan before splitting
+        // trials across two alternatives and pair swaps.
+        if !profile.v2 || (opening_attack && budget < 24 * screen_n) {
             run_descent(
                 &mut rollouts,
                 &mut best_orders,
@@ -5369,7 +5388,7 @@ pub(crate) fn choose_with_air(
         analytic: 0,
         omniscient: false,
         trigger: "joint_tactics".into(),
-        horizon: profile.horizon,
+        horizon: max_horizon,
     };
     (scripted, Some(event))
 }
@@ -7793,6 +7812,55 @@ mod tests {
                 )),
                 "{spec} must not override disengagement to march melee adjacent to undamaged walled fortress: {out:?}"
             );
+        }
+    }
+
+    #[test]
+    fn roman_opening_assault_respects_peace_budgets_and_turn_limit() {
+        for (faction, turn, budget, horizon) in [
+            (Faction::Rome, 100, 0, 4),
+            (Faction::Rome, 101, 0, 2),
+            (Faction::Rome, 50, 48, 2),
+            (Faction::India, 50, 0, 2),
+        ] {
+            let mut view = ViewBuilder::new(24, 16)
+                .faction(faction)
+                .city(9, ENEMY, off(10, 8), 4)
+                .unit(1, ME, UnitKind::Archer, off(8, 8))
+                .unit(2, ME, UnitKind::Spearman, off(9, 8))
+                .build();
+            view.turn = turn;
+            view.diplomacy.legacy = true;
+            let brain = ScriptedBrain::with_difficulty(faction, 42, ME, AiDifficulty::Hard);
+            let mut config = SearchConfig::experimental_full();
+            config.joint_tactics_budget = budget;
+            let mut orders = vec![
+                Order::SkipUnit { unit: UnitId(1) },
+                Order::SkipUnit { unit: UnitId(2) },
+            ];
+            let run = |orders| {
+                choose(
+                    &brain,
+                    &config,
+                    &view,
+                    orders,
+                    &crate::OperationAllocation::default(),
+                )
+            };
+            let event = run(orders.clone()).1.unwrap();
+            assert_eq!(event.horizon, horizon);
+            if horizon == 4 {
+                orders.push(Order::ProposeTreaty {
+                    to: view.team_of(ENEMY),
+                    kind: legatum_core::diplomacy::TreatyKind::Peace,
+                    gold: 0,
+                    gold_per_turn: 0,
+                    resources: Vec::new(),
+                });
+                let (actual, event) = run(orders.clone());
+                assert_eq!(actual, orders);
+                assert!(event.is_none());
+            }
         }
     }
 

@@ -59,7 +59,9 @@ fn cutoff_changes_one_tactical_pass_on_the_same_brain() {
         control = control.with_search(if turn <= 50 {
             deep
         } else {
-            SearchConfig::experimental_full()
+            // Pin ordinary depth zero. The default Roman assault may otherwise
+            // use four turns even though this explicit experiment has ended.
+            SearchConfig::parse("k=0,jt,jtb=140,vf,wp").unwrap()
         });
         assert_eq!(brain.orders(&view), control.orders(&view));
         assert_eq!(brain.plan_profile(), profile);
