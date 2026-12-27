@@ -459,7 +459,7 @@ impl Planner<'_> {
             .filter(|a| {
                 u.pos.distance(a.pos) <= 6
                     && v.tile(a.pos).is_some_and(|t| t.visible)
-                    && self.ctx.enemy_reachable(a, u.pos)
+                    && crate::hard_defense::declaration_arrival_turns(v, a, u.pos, 3).is_some()
             })
             .map(|a| a.pos)
             .collect();
@@ -543,7 +543,7 @@ impl Planner<'_> {
         if let Some(h) = held
             && support(h) <= here.min(3)
             && rival(h) >= danger
-            && (danger <= 2 && rival(h) > danger
+            && (danger <= 3 && rival(h) > danger
                 || v.observed_threats.iter().any(|o| {
                     o.seen_turn.checked_add(1) == Some(v.turn)
                         && !o.owner.is_barbarian()

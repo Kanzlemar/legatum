@@ -780,7 +780,7 @@ fn isolated_veteran_seeks_support_only_when_a_rival_is_close() {
 fn remembered_foundation_does_not_displace_a_safe_site_without_recent_danger() {
     let at = Hex::new(20, 12);
     let next = Hex::new(20, 11);
-    for age in [None, Some(1), Some(2)] {
+    for age in [None, Some(0), Some(1), Some(2)] {
         let mut v = at_peace(
             veteran(
                 rome(1).unit(20, ME, UnitKind::Spearman, Hex::new(23, 9)),
@@ -791,6 +791,11 @@ fn remembered_foundation_does_not_displace_a_safe_site_without_recent_danger() {
             .build(),
         );
         v.turn = 25;
+        if age == Some(0) {
+            v = ViewBuilder { view: v }
+                .unit(30, ENEMY, UnitKind::Spearman, Hex::new(20, 15))
+                .build();
+        }
         if let Some(age) = age {
             v.observed_threats
                 .push(legatum_core::state::ThreatObservation {
@@ -804,7 +809,7 @@ fn remembered_foundation_does_not_displace_a_safe_site_without_recent_danger() {
         let mut p = hard(&v, 1);
         p.campaigns.rome_found_sites.insert(UnitId(1), next);
         p.plan_settlers();
-        if age == Some(1) {
+        if matches!(age, Some(0 | 1)) {
             assert_eq!(walks(&p, 1), Some(next));
         } else {
             assert!(founds(&p, 1), "{:?}", p.orders);
@@ -821,7 +826,7 @@ fn supported_site_requires_a_visible_rival_a_real_defender_and_a_safe_route() {
     let ally = Hex::new(23, 8);
     for case in [
         "open", "ally", "fog", "retiring", "remote", "blocked", "coast", "mountain", "occupied",
-        "scout",
+        "scout", "closed", "flank", "isolated", "alpine", "ridge", "veteran",
     ] {
         let mut b = veteran(rome(1), 1, at, 100)
             .unit(
@@ -846,7 +851,38 @@ fn supported_site_requires_a_visible_rival_a_real_defender_and_a_safe_route() {
             );
         let middle = Hex::new(20, 11);
         match case {
-            "coast" => b = b.terrain(middle, Terrain::Coast),
+            "coast" => {
+                b = b
+                    .known_techs(&[data::EMBARK_TECH])
+                    .terrain(middle, Terrain::Coast)
+            }
+            "closed" => b = b.owner(rival, ENEMY),
+            "flank" => {
+                let flank = Hex::new(21, 10);
+                b = b
+                    .owner(flank, ENEMY)
+                    .unit(31, ENEMY, UnitKind::Spearman, flank);
+            }
+            "isolated" | "alpine" => {
+                for h in rival.neighbors() {
+                    b = b.terrain(h, Terrain::Mountains);
+                }
+            }
+            "ridge" => {
+                b = b
+                    .terrain(Hex::new(22, 8), Terrain::Mountains)
+                    .terrain(Hex::new(22, 9), Terrain::Mountains)
+            }
+            "veteran" => {
+                let troop = b
+                    .view
+                    .units
+                    .iter_mut()
+                    .find(|a| a.id == UnitId(20))
+                    .unwrap();
+                troop.level = 1;
+                troop.xp = Some(20);
+            }
             "mountain" => b = b.terrain(middle, Terrain::Mountains),
             "occupied" => b = b.unit(40, ME, UnitKind::Scout, middle),
             "blocked" => {
@@ -857,6 +893,26 @@ fn supported_site_requires_a_visible_rival_a_real_defender_and_a_safe_route() {
             _ => {}
         }
         let mut v = at_peace(b.build());
+        // The fixture defaults to Switzerland, whose Alpine Passes make
+        // the same mountain ring traversable for the positive control.
+        if case == "isolated" {
+            v.players[ENEMY.0 as usize].faction = Faction::Egypt;
+        }
+        if matches!(case, "isolated" | "alpine") {
+            assert_eq!(v.can_cross_mountains(ENEMY), case == "alpine");
+        }
+        if case == "coast" {
+            assert!(v.can_embark_coast(ME));
+        }
+        if case == "ridge" {
+            assert!(
+                v.movement_path(ME, UnitKind::Spearman, ally, next)
+                    .is_some_and(|path| path.len() > 3)
+            );
+        }
+        if case == "closed" {
+            assert!(!v.passage_allowed(ME, UnitKind::Spearman, Some(ENEMY)));
+        }
         if case == "fog" {
             let i = v.index(rival).unwrap();
             v.tiles[i].visible = false;
@@ -886,7 +942,7 @@ fn supported_site_requires_a_visible_rival_a_real_defender_and_a_safe_route() {
         let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
         assert_eq!(
             p.rome_supported_site(u, |h| h == next),
-            (case == "open").then_some(next),
+            matches!(case, "open" | "closed" | "alpine").then_some(next),
             "{case}"
         );
     }
