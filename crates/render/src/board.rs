@@ -4,6 +4,7 @@
 //! frames. Of a hex the seat has not explored it knows only a built wonder the seat is told of, so nothing drawn
 //! can tell of the land there.
 
+mod birds;
 mod bridges;
 pub mod cast;
 mod finish;
@@ -75,6 +76,7 @@ pub struct Board {
     pages: pages::Pages,
     ground: ground::Ground,
     models: Models,
+    birds: birds::Birds,
     finish: finish::Finish,
     light: Light,
     view: Option<View>,
@@ -277,6 +279,7 @@ impl Board {
         let ground = ground::Ground::new(d, &lit, &blind);
         Self {
             models: Models::new(d, &lit, &blind, &ground.layouts),
+            birds: birds::Birds::new(d, &lit),
             ground,
             finish: finish::Finish::new(d, &lit, format),
             light: Light {
@@ -357,6 +360,7 @@ impl Board {
                 self.models.raze(d, &built_town(tile));
             }
             self.burnt.clear();
+            self.birds.clear();
             self.landmarks.clear();
             self.bare.clear();
             // Without known land no ground is laid, and nothing would set the bridges out again.
@@ -1257,6 +1261,7 @@ impl Board {
         let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
         self.lamp[0] = glide(self.lamp, passed);
         self.crowd(&view, density, &sees, &sun.sees());
+        self.fly(d, q, &view, [seconds, passed], density, &sees);
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
@@ -1333,6 +1338,9 @@ impl Board {
                 .draw(&mut pass, &self.crowds[usize::from(sun)], sun, groups);
             self.ground
                 .draw(&mut pass, &self.shown[usize::from(sun)], sun);
+            if !sun {
+                self.birds.draw(&mut pass);
+            }
             drop(pass);
             if sun {
                 self.light.casters.find(&mut encoder, &self.light.blind);
@@ -1439,6 +1447,32 @@ impl Board {
             }
             shown.cuts.set(d, q, &cuts);
         }
+    }
+
+    /// Set out the birds, clear of every town's sign and every unit's.
+    fn fly(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        view: &View,
+        time: [f32; 2],
+        density: f32,
+        sees: &impl Fn([f32; 3], f32) -> bool,
+    ) {
+        let width = self.size()[0].max(1);
+        let town = |c: &City| geom::center(c.tile as i32 % width, c.tile as i32 / width);
+        let towns = self.cities.iter().map(town);
+        let signs: Vec<_> = towns.chain(self.poses.iter().map(|p| p.at)).collect();
+        let Some(sight) = &self.land.sight else {
+            return;
+        };
+        let air = birds::Air {
+            sight,
+            ground: &|[x, y]| self.land.at(x, y),
+            signs: &signs,
+        };
+        let asks = (self.birds).fly(d, q, time, &air, sees, scale(view, density));
+        self.ambient = self.ambient.max(asks);
     }
 
     /// Everything solid in sight, and everything whose shadow is.

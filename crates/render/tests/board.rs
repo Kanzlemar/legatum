@@ -268,7 +268,7 @@ fn pictures() {
 }
 
 /// Draws a film's frames from the folder's first view, a quarter of the screen each. `film.bin` holds every unit's row for
-/// each frame in turn, `LEGATUM_RATE` of them a second, or 60.
+/// each frame in turn, `LEGATUM_RATE` of them a second, or 60, from the second `LEGATUM_FROM` on.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() {
@@ -284,9 +284,10 @@ fn film() {
     };
     let rate = std::env::var("LEGATUM_RATE").map_or(60., |r| r.parse().unwrap());
     let still = read("poses.bin").len();
+    let from = std::env::var("LEGATUM_FROM").map_or(0., |s| s.parse().unwrap());
     for (n, rows) in read("film.bin").chunks(still).enumerate() {
         board.pose_units(rows);
-        gpu.picture_at(&mut board, [1440, 900], n as f32 / rate)
+        gpu.picture_at(&mut board, [1440, 900], from + n as f32 / rate)
             .save(folder.join(format!("frame-{n:04}.png")))
             .unwrap();
     }
