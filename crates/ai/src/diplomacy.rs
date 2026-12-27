@@ -61,6 +61,9 @@ fn betrayed(view: &PlayerView, by: TeamId, against: TeamId) -> bool {
 /// it per turn. AI empires plan independently from the same public state, so each alive
 /// AI-controlled team gets its own turn slot (turn mod count, in team order).
 pub fn offer_slot_open(view: &PlayerView, to: TeamId) -> bool {
+    if would_counter(view, to) {
+        return false;
+    }
     if !slot_limited(view, to) {
         return true;
     }
@@ -76,6 +79,15 @@ pub fn offer_slot_open(view: &PlayerView, to: TeamId) -> bool {
         .iter()
         .position(|t| *t == view.team)
         .is_none_or(|rank| view.turn as usize % senders.len() == rank)
+}
+
+/// Whether an offer to `to` would counter one it has open to us. The AI answers offers yes or
+/// no and never counters, so a counter-offer can't start a haggling loop.
+pub(crate) fn would_counter(view: &PlayerView, to: TeamId) -> bool {
+    view.diplomacy
+        .proposals
+        .iter()
+        .any(|p| p.from == to && p.to == view.team)
 }
 
 fn slot_limited(view: &PlayerView, to: TeamId) -> bool {
@@ -703,6 +715,9 @@ impl Planner<'_> {
     }
 
     pub(crate) fn diplomatic_action_legal(&self, order: &Order) -> bool {
+        if matches!(order, Order::ProposeTreaty { to, .. } if would_counter(self.view(), *to)) {
+            return false;
+        }
         self.view()
             .diplomacy
             .actions

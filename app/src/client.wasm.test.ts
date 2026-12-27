@@ -147,7 +147,7 @@ function compareDiplomacy(view: PlayerView, verdicts: boolean, seen: { coalition
       expect(r.first, label).toEqual(firstDealKind(deal, team));
       expect(r.kinds, label).toEqual(DEAL_KINDS.map((kind) => {
         const a = proposeAction(deal, team, kind);
-        return { kind, why: !a || a.blocked_reason ? unavailableReason(deal, team, kind, relationWith(deal, team), a, true) : null };
+        return { kind, why: !a || a.blocked_reason ? unavailableReason(deal, team, kind, relationWith(deal, team), a) : null };
       }));
     }
     if (!verdicts || n > 0) return;

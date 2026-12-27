@@ -6,7 +6,7 @@
 // in war mode, or `warPrompt` from the coalition button or an attack at Peace) is the full-screen war plate.
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { cancelWarPrompt, declareWarAndAttack } from '../../../commands';
-import { incomingCalls, incomingOffers, queueDiplomacy } from '../../../diplomacy';
+import { incomingCalls, incomingOffers, proposalCounterparty, queueDiplomacy } from '../../../diplomacy';
 import { hiddenEmpire } from '../../../offerStatus';
 import { useGame } from '../../../store';
 import { useMissionsUi } from '../../../missions/state';
@@ -54,6 +54,7 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
   // and Diplomacy does not immediately auto-open PeaceTalksPlate, while deliberate reopening still works.
   useEffect(() => { if (answering !== null) markPeaceOfferSeen(answering); }, [answering, view]);
   const deal = takeover?.mode === 'deal' && !view.finished && !hiddenEmpire(view, takeover.team, orders, errors) ? takeover : null;
+  const theirs = deal ? incomingOffers(view).find((p) => proposalCounterparty(view, p, view.team) === deal.team) : undefined;
   const warTeam = takeover?.mode === 'war' && !view.finished ? takeover.team : null;
   if (!race && !empire && !deal && !prompt && warTeam === null) return null;
   const { set, editOrders } = useGame.getState();
@@ -64,8 +65,16 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
     {empire && team !== null && <EmpirePage key={team} view={view} team={team} onAnswer={setAnswering}
       onBack={() => set({ diplomacyOpen: false, diplomacyTeam: null })} />}
     {deal && <DealPage key={`${deal.team}:${deal.kind ?? ''}:${deal.gold ?? 0}:${deal.gpt ?? 0}`} view={view} team={deal.team} kind={deal.kind} gold={deal.gold} gpt={deal.gpt}
-      resources={deal.resources} onClose={() => set({ diplomacyTakeover: null })} />}
-    {answering !== null && <OfferSheet key={answering} view={view} id={answering} onClose={() => setAnswering(null)} />}
+      resources={deal.resources} offer={theirs}
+      onClose={(sent) => {
+        // Back leads to their offer however the counter was opened: the Peace plate it came from, else its sheet.
+        if (sent) setAnswering(null);
+        else if (theirs && deal.from === undefined) setAnswering(theirs.id);
+        set({ diplomacyTakeover: !sent && deal.from !== undefined ? { mode: 'offer', id: deal.from } : null });
+      }} />}
+    {/* A counter-offer covers the sheet it came from; going back shows it again. */}
+    {answering !== null && !deal && <OfferSheet key={answering} view={view} id={answering} onClose={() => setAnswering(null)}
+      onCounter={(from) => set({ diplomacyTakeover: { mode: 'deal', team: from } })} />}
     {prompt && promptTerms ? <WarPeacePlate view={prompt.view} team={prompt.team} attackText={promptTerms.attackText} confirmLabel={promptTerms.confirmLabel} allies={promptTerms.allies}
       orders={orders} onClose={cancelWarPrompt} onConfirm={() => declareWarAndAttack(prompt.unit, prompt.target, prompt.team, !!prompt.ranged, !!prompt.air, promptTerms.allies)} />
       : warTeam !== null && <WarPeacePlate view={view} team={warTeam} orders={orders} onClose={() => set({ diplomacyTakeover: null })} onConfirm={() => {
@@ -80,6 +89,7 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
 /** Peace talks: each incoming Peace offer opens once as the full-screen plate, after the turn's story (`usePeaceOffer`). */
 export function PeaceTalksLayer({ view, storyHolds }: { view: PlayerView; storyHolds: boolean }) {
   const { offer, close } = usePeaceOffer(storyHolds);
-  if (!offer || view.finished) return null;
-  return <PeaceTalksPlate key={offer.id} view={view} proposal={offer} onClose={close} />;
+  if (!offer || view.finished || (offer.kind ?? 'Peace') !== 'Peace') return null;
+  return <PeaceTalksPlate key={offer.id} view={view} proposal={offer} onClose={close}
+    onCounter={() => useGame.getState().set({ diplomacyTakeover: { mode: 'deal', team: proposalCounterparty(view, offer, view.team), from: offer.id } })} />;
 }

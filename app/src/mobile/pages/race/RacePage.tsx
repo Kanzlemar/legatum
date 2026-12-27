@@ -16,7 +16,7 @@ import { TRADE_TREATIES, type TradeRow } from '../../../quickTrade';
 import { holdHeadline, holdWhen, holdWords, rowIsPlural, rowRelation } from '../../../raceView';
 import { coalitionLine, coalitionTarget } from '../../../rivalWin';
 import { isReadOnlyObserver, useGame } from '../../../store';
-import type { PlayerView, TeamId, TreatyKind } from '../../../types';
+import type { Order, PlayerView, TeamId, TreatyKind } from '../../../types';
 import { HOLD_TURNS } from '../../../victoryHold';
 import { buildVpModel, type VpEmpire, type VpModel, type VpRow } from '../../../vpModel';
 import { coalitionMove, openDeclareWar, openJoinCoalition, useCoalitionAllies } from '../../../warPrompt';
@@ -223,6 +223,7 @@ function LedgerPage({ model, row, e, gold }: { model: VpModel; row: VpRow; e: Vp
 /** Quick deals: one section per agreement, a row per empire that would agree now with its price from your side. */
 function QuickDeals({ view, onAnswer }: { view: PlayerView; onAnswer: (id: number) => void }) {
   const orders = useGame((s) => s.orders[s.seat]) ?? [];
+  const editOrders = useGame((s) => s.editOrders);
   const rows = useTradeRows(view, orders);
   const kinds = TRADE_TREATIES.filter((k) => k !== 'OpenBorders' || dealsOn(view));
   const sections = quickDealSections(rows, kinds);
@@ -231,8 +232,11 @@ function QuickDeals({ view, onAnswer }: { view: PlayerView; onAnswer: (id: numbe
     ...incomingOffers(view).map((p) => ({ id: p.id, team: p.from, text: `${upperFirst(withThe(empireTitle(view, p.from)))} ${verbFor(empireTitle(view, p.from), 'offer')} ${treatyLabel(p.kind)}`, answer: (yes: boolean) => `${yes ? 'Accept' : 'Decline'} ${possessiveName(withThe(empireTitle(view, p.from)))} ${treatyLabel(p.kind)} offer`, kind: p.kind ?? ('Peace' as const), ended: endedLine.offer(p) }))];
   // Your queued answer to one: its line with Cancel in the place of the Answer row.
   const answered = (id: number) => view.diplomacy.actions.find((a) => a.order.type === 'RespondToProposal' && a.order.proposal === id && orders.some((o) => sameDiplomaticAction(o, a.order)));
+  const counters = orders.filter((o): o is Extract<Order, { type: 'ProposeTreaty' }> => o.type === 'ProposeTreaty');
   return <div className="m-vr-deals" data-testid="race-deals">
-    {offers.map((o) => { const a = answered(o.id);
+    {offers.map((o) => { const a = answered(o.id), counter = o.kind !== 'War' && !a && !o.ended && counters.find((c) => c.to === o.team);
+      if (counter) return <QueuedLine key={o.id} name={`${treatyLabel(counter.kind)} counter-offer to ${withThe(empireTitle(view, o.team))}`} testId="deals-countered"
+        onCancel={() => editOrders((os) => os.filter((x) => x !== counter))}>sent when you end the turn</QueuedLine>;
       return a ? <AnsweredLine key={o.id} view={view} action={a} name={o.answer} testId="deals-answered" />
         : o.ended ? <EndedNote key={o.id} kind={o.kind} headline={o.text} line={o.ended} testId={o.kind === 'War' ? 'deals-call-ended' : 'deals-offer-ended'} />
         : <button key={o.id} type="button" className="m-vr-offer" data-testid="deals-offer" onClick={() => { onAnswer(o.id); feel.select(); }}>
