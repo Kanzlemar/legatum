@@ -370,28 +370,6 @@ test.describe('optional Rust map surface', () => {
     expect(await match('2d', played)).toEqual(played);
   });
 
-  test('the side panels say the same and keep their size in 2D and 3D', async ({ page, baseURL }) => {
-    const { errors } = await watch(page, baseURL!);
-    const panels = () => page.evaluate(() => ['.sidebar-scroll', '.turn-details', '.turn-action-dock'].map(s => {
-      const el = document.querySelector<HTMLElement>('.right-sidebar ' + s)!, { x, y, width, height } = el.getBoundingClientRect();
-      return { s, x, y, width, height, text: el.innerText };
-    }));
-    await openLateRace(page);
-    await clearOverlays(page);
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    for (const size of [{ width: 1440, height: 900 }, { width: 1000, height: 600 }]) {
-      await page.setViewportSize(size);
-      await requestMode(page, '2d');
-      await mode(page, '2d');
-      const painted = await panels();
-      expect(painted.every(p => p.text)).toBe(true);
-      await requestMode(page, '3d');
-      await mode(page, '3d');
-      expect(await panels()).toEqual(painted);
-    }
-    expect(errors).toEqual([]);
-  });
-
   test("the title screen's Settings chooses 3D for the next game", async ({ page, baseURL }) => {
     const { requests, errors } = await watch(page, baseURL!);
     await page.goto('/');
@@ -1249,6 +1227,28 @@ test.describe('optional Rust map surface', () => {
     expect(requests).toContain(binaryPath);
     await expect(surface(page)).toHaveCount(0);
     await zoom(page);
+    expect(errors).toEqual([]);
+  });
+
+  test('the side panels say the same and keep their size in 2D and 3D', async ({ page, baseURL }) => {
+    const { errors } = await watch(page, baseURL!);
+    const panels = () => page.evaluate(() => ['.sidebar-scroll', '.turn-details', '.turn-action-dock'].map(s => {
+      const el = document.querySelector<HTMLElement>('.right-sidebar ' + s)!, { x, y, width, height } = el.getBoundingClientRect();
+      return { s, x, y, width, height, text: el.innerText };
+    }));
+    await openLateRace(page);
+    await clearOverlays(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    for (const size of [{ width: 1440, height: 900 }, { width: 1000, height: 600 }]) {
+      await page.setViewportSize(size);
+      await requestMode(page, '2d');
+      await mode(page, '2d');
+      const painted = await panels();
+      expect(painted.every(p => p.text)).toBe(true);
+      await requestMode(page, '3d');
+      await mode(page, '3d');
+      expect(await panels()).toEqual(painted);
+    }
     expect(errors).toEqual([]);
   });
 

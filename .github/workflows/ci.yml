@@ -5,11 +5,12 @@ name: CI
 #   the 9-crate `platform` group, 5m+ `wasm-opt`, serial `map-3d` (10.5m + macOS queue), uncached
 #   WebP builds, slow scrub, and full-history `changes` checkouts still left PR CI at 27-43m.
 # - Now: blobless `changes` checkout, `ubuntu-24.04-arm` + `lld` + `ci-test` (`opt-level = 1`, 128 CGU)
-#   across 8 balanced Rust groups, parallel `wasm-engine` + `wasm-map` jobs (`wasm-ci`, `lto = "off"`,
+#   across 7 balanced Rust groups, parallel `wasm-engine` + `wasm-map` jobs (`wasm-ci`, `lto = "off"`,
 #   no `wasm-opt`, master-saved pruned exact-input WASM cache; production `deploy-web.yml` still ships
-#   full `wasm-release` + `wasm-opt`), 4 snake-balanced arm64 Vitest shards, master-saved pruned WebP
+#   full `wasm-release` + `wasm-opt`), 3 snake-balanced arm64 Vitest shards, master-saved pruned WebP
 #   cache, and parallel Playwright workers (`--workers=4` + `mode: 'parallel'` for `e2e-smoke`;
-#   dedicated 1-worker `match` shard + 4 x 2-worker shards for `map-3d`).
+#   dedicated 1-worker `match` shard + 3 x 2-worker shards for `map-3d`) to stay under GitHub's
+#   20-job / 5-macOS concurrency caps without self-queueing.
 on:
   push:
     branches: [master]
@@ -72,7 +73,7 @@ jobs:
         id: groups
         run: |
           python3 tools/ci/rust_test_groups.py check
-          node tools/ci/app_test_shard.mjs check 4
+          node tools/ci/app_test_shard.mjs check 3
           echo "names=$(python3 tools/ci/rust_test_groups.py names)" >> "$GITHUB_OUTPUT"
 
   gates:
@@ -267,8 +268,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    name: app-test (${{ matrix.shard }} of 4)
+        shard: [1, 2, 3]
+    name: app-test (${{ matrix.shard }} of 3)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -285,9 +286,9 @@ jobs:
       - name: Install app dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
         working-directory: app
-      - name: App tests (shard ${{ matrix.shard }} of 4)
+      - name: App tests (shard ${{ matrix.shard }} of 3)
         run: |
-          mapfile -t files < <(node ../tools/ci/app_test_shard.mjs ${{ matrix.shard }} 4)
+          mapfile -t files < <(node ../tools/ci/app_test_shard.mjs ${{ matrix.shard }} 3)
           npm test -- "${files[@]}"
         working-directory: app
 
@@ -428,21 +429,17 @@ jobs:
             workers: 1
             args: --grep @long-match
           - id: shard-1
-            label: 1 of 4
+            label: 1 of 3
             workers: 2
-            args: --grep-invert @long-match --shard=1/4
+            args: --grep-invert @long-match --shard=1/3
           - id: shard-2
-            label: 2 of 4
+            label: 2 of 3
             workers: 2
-            args: --grep-invert @long-match --shard=2/4
+            args: --grep-invert @long-match --shard=2/3
           - id: shard-3
-            label: 3 of 4
+            label: 3 of 3
             workers: 2
-            args: --grep-invert @long-match --shard=3/4
-          - id: shard-4
-            label: 4 of 4
-            workers: 2
-            args: --grep-invert @long-match --shard=4/4
+            args: --grep-invert @long-match --shard=3/3
     name: map-3d (${{ matrix.label }})
     env:
       LEGATUM_WEB_MAP: 1

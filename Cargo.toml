@@ -89,17 +89,16 @@ opt-level = 2
 # Fast CI WASM build (LEGATUM_CI_PROFILE=1, see scripts/build-wasm.sh and scripts/build-map-web.sh):
 # disables LTO completely (`lto = "off"`), strips symbols (which also drops `target_features`, so
 # wasm-ci must be built with `LEGATUM_WASM_NO_OPT=1` / `--no-opt`) to stay well under Cloudflare
-# Pages' 25 MiB limit (~16-18 MB), and uses 128 codegen units with legatum-core and legatum-ai at
-# opt-level = 1 so CI builds stay under ~1 min while Vitest and Playwright turn resolution stay fast.
-# Shipped stays wasm-release.
+# Pages' 25 MiB limit (~15 MB), and uses 64 codegen units while keeping legatum-core and legatum-ai
+# at opt-level = 2 so Vitest and Playwright turn resolution stay fast. Shipped stays wasm-release.
 [profile.wasm-ci]
 inherits = "wasm-playtest"
 lto = "off"
 strip = "symbols"
-codegen-units = 128
+codegen-units = 64
 
 [profile.wasm-ci.package.legatum-core]
-opt-level = 1
+opt-level = 2
 
 [profile.wasm-ci.package.legatum-ai]
-opt-level = 1
+opt-level = 2
