@@ -183,7 +183,11 @@ pub fn supply_summary(state: &GameState, player: PlayerId) -> IndustrySupply {
     )
 }
 
-fn supply_summary_for(state: &GameState, player: PlayerId, oil_supply: i32) -> IndustrySupply {
+pub(crate) fn supply_summary_for(
+    state: &GameState,
+    player: PlayerId,
+    oil_supply: i32,
+) -> IndustrySupply {
     supply_except(state, player, None, oil_supply)
 }
 

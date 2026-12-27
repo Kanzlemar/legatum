@@ -536,6 +536,22 @@ impl DiplomacyState {
             .is_some_and(|r| r.state == RelationState::War)
     }
 
+    /// A blocked road suspends an obligation. War between the parties or
+    /// elimination cancels it immediately, even before boundary cleanup can
+    /// remove the record without disturbing the order of earlier sales.
+    pub(crate) fn contract_live(
+        &self,
+        state: &GameState,
+        from: PlayerId,
+        to: PlayerId,
+        turns_left: u32,
+    ) -> bool {
+        turns_left > 0
+            && state.player(from).alive
+            && state.player(to).alive
+            && !self.at_war(state.team_of(from), state.team_of(to))
+    }
+
     /// Both teams must agree to either kind of proposal.
     pub fn required_teams(&self, p: &PeaceProposal) -> BTreeSet<TeamId> {
         self.peace_parties(p.from, p.to)
@@ -3399,7 +3415,7 @@ fn gpt_capacity(state: &GameState, player: PlayerId, visible: bool) -> i32 {
             .iter()
             .filter(|g| {
                 g.from == player
-                    && g.turns_left > 0
+                    && d.contract_live(state, g.from, g.to, g.turns_left)
                     && !(if visible {
                         crate::roads::commercial_connected_visible(state, g.from, g.to, player)
                     } else {
@@ -3905,20 +3921,10 @@ fn deal_resources_short(
 /// Cancel active GPT deals when either empire is eliminated or their teams are at War.
 pub(crate) fn cancel_lapsed_gpt_deals_in(d: &mut DiplomacyState, state: &GameState) {
     let mut deals = std::mem::take(&mut d.gpt_deals);
-    deals.retain(|deal| {
-        deal.turns_left > 0
-            && state.player(deal.from).alive
-            && state.player(deal.to).alive
-            && !d.at_war(state.team_of(deal.from), state.team_of(deal.to))
-    });
+    deals.retain(|deal| d.contract_live(state, deal.from, deal.to, deal.turns_left));
     d.gpt_deals = deals;
     let mut food = std::mem::take(&mut d.food_deals);
-    food.retain(|deal| {
-        deal.turns_left > 0
-            && state.player(deal.from).alive
-            && state.player(deal.to).alive
-            && !d.at_war(state.team_of(deal.from), state.team_of(deal.to))
-    });
+    food.retain(|deal| d.contract_live(state, deal.from, deal.to, deal.turns_left));
     d.food_deals = food;
 }
 
@@ -3927,10 +3933,7 @@ pub(crate) fn cancel_lapsed_gpt_deals_in(d: &mut DiplomacyState, state: &GameSta
 pub(crate) fn cancel_lapsed_resource_deals_in(d: &mut DiplomacyState, state: &GameState) {
     let mut deals = std::mem::take(&mut d.resource_deals);
     deals.retain(|deal| {
-        deal.turns_left > 0
-            && state.player(deal.from).alive
-            && state.player(deal.to).alive
-            && !d.at_war(state.team_of(deal.from), state.team_of(deal.to))
+        d.contract_live(state, deal.from, deal.to, deal.turns_left)
             && !crate::resources::levied(state, deal.from, deal.resource)
     });
     d.resource_deals = deals;

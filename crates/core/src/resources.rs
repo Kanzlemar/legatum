@@ -525,17 +525,24 @@ fn net_transfer(
         })
 }
 
+fn committed_leases(
+    state: &GameState,
+) -> impl Iterator<Item = &crate::diplomacy::ActiveResourceDeal> {
+    state.diplomacy.iter().flat_map(move |d| {
+        d.resource_deals
+            .iter()
+            .filter(move |deal| d.contract_live(state, deal.from, deal.to, deal.turns_left))
+    })
+}
+
 /// Own deposit supply of `resource` not yet committed to active outgoing leases (0 when levied).
 pub fn remaining_deposit_supply(state: &GameState, p: PlayerId, resource: Resource) -> i32 {
     if levied(state, p, resource) {
         return 0;
     }
     // Suspended contracts still claim their deposits on reconnection.
-    let exported: i32 = state
-        .diplomacy
-        .iter()
-        .flat_map(|d| &d.resource_deals)
-        .filter(|deal| deal.from == p && deal.resource == resource && deal.turns_left > 0)
+    let exported: i32 = committed_leases(state)
+        .filter(|deal| deal.from == p && deal.resource == resource)
         .map(|deal| deal.amount)
         .sum();
     (deposits_only(state, p, resource) - exported).max(0)
@@ -626,10 +633,8 @@ pub(crate) fn exportable_spare_all(
     }
     let mut imported = vec![[0i32; Resource::ALL.len()]; n_players];
     let mut exported = vec![[0i32; Resource::ALL.len()]; n_players];
-    for deal in state.diplomacy.iter().flat_map(|d| &d.resource_deals) {
-        if deal.turns_left > 0 {
-            exported[deal.from.0 as usize][deal.resource as usize] += deal.amount;
-        }
+    for deal in committed_leases(state) {
+        exported[deal.from.0 as usize][deal.resource as usize] += deal.amount;
     }
     for &(_, to, resource, amount, _) in transfers {
         let ti = to.0 as usize;

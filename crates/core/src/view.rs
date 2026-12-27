@@ -4864,7 +4864,11 @@ fn city_detail(
                 .then_some(farms.len() as i32 * economy::FOOD_PER_FERTILIZED_FARM),
             fertilizer_farms: if full { farms } else { Vec::new() },
             plant_machines_after: (item == crate::industry::PLANT).then(|| {
-                let summary = crate::industry::supply_summary(state, c.owner);
+                let summary = crate::industry::supply_summary_for(
+                    state,
+                    c.owner,
+                    supply.supplied(c.owner, crate::resources::Resource::Oil),
+                );
                 let diverted = if crate::industry::steel_diverted(c)
                     || !crate::industry::city_has_working_factory(state, c)
                 {

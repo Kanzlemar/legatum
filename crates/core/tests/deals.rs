@@ -1950,3 +1950,87 @@ fn a_later_alliance_cannot_leave_an_unfunded_peace_trade_or_its_truce() {
             .any(|e| matches!(e, Event::PeaceEstablished { .. }))
     );
 }
+
+#[test]
+fn cancelling_a_contract_releases_all_three_commitments_before_signing() {
+    use diplomacy::{ActiveFoodDeal, ActiveGptDeal, ActiveResourceDeal};
+    let seller = PlayerId(0);
+    let buyer = PlayerId(1);
+    let previous = PlayerId(2);
+    for kind in [TreatyKind::Alliance, TreatyKind::Trade] {
+        let mut s = game(3, true);
+        for p in &mut s.players {
+            p.gold = 1000;
+            p.techs.insert(TechId::IronWorking);
+        }
+        grant_iron_deposit(&mut s, seller, h(2, 2));
+        let offer = Order::ProposeTreaty {
+            to: TeamId(1),
+            kind,
+            gold: 0,
+            gold_per_turn: 1,
+            food_per_turn: 1,
+            resources: vec![diplomacy::ResourceTerm {
+                resource: Resource::Iron,
+                amount: 1,
+            }],
+        };
+        let (mut before, _) = step(&s, &[(0, vec![offer])]);
+        // While this proposal was open a previous buyer took the remaining supply.
+        let food = food::exportable(&before, seller, previous);
+        let gold = diplomacy::available_gpt(&before, seller);
+        assert!(food > 0 && gold > 0);
+        let d = before.diplomacy.as_mut().unwrap();
+        d.food_deals.push(ActiveFoodDeal {
+            from: seller,
+            to: previous,
+            food_per_turn: food,
+            turns_left: 20,
+        });
+        d.gpt_deals.push(ActiveGptDeal {
+            from: seller,
+            to: previous,
+            gold_per_turn: gold,
+            turns_left: 20,
+        });
+        d.resource_deals.push(ActiveResourceDeal {
+            from: seller,
+            to: previous,
+            resource: Resource::Iron,
+            amount: 2,
+            turns_left: 20,
+        });
+        let id = proposal_id(&before);
+        let answers = [accept(id)];
+        for cancelled in [false, true] {
+            let mut after = before.clone();
+            let declaration = [war(0)];
+            let mut orders = std::collections::BTreeMap::from([(buyer, answers.as_slice())]);
+            if cancelled {
+                orders.insert(previous, declaration.as_slice());
+            }
+            let mut events = Vec::new();
+            diplomacy::resolve_boundary(&before, &mut after, &orders, None, &mut events);
+            let d = after.diplomacy.as_ref().unwrap();
+            let recipient = if cancelled { buyer } else { previous };
+            assert_eq!(
+                d.food_deals.iter().map(|x| x.to).collect::<Vec<_>>(),
+                [recipient]
+            );
+            assert_eq!(
+                d.resource_deals.iter().map(|x| x.to).collect::<Vec<_>>(),
+                [recipient]
+            );
+            assert_eq!(
+                d.gpt_deals.iter().map(|x| x.to).collect::<Vec<_>>(),
+                [recipient]
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| matches!(e,Event::ProposalAccepted{proposal,..} if proposal.id==id)),
+                cancelled
+            );
+        }
+    }
+}

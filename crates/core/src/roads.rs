@@ -299,10 +299,13 @@ impl CommercialSight {
 
     pub(crate) fn endpoint(&self, state: &GameState, c: &crate::state::City, i: usize) -> bool {
         if let Some((p, visible)) = &self.0
-            && !visible.get(i)
             && *p != c.owner
         {
-            // Resistance is private and razing is remembered until next sight.
+            // Even in sight, foreign resistance and disposition are private.
+            if visible.get(i) {
+                return !c.razing;
+            }
+            // Razing is remembered until next sight.
             return !state
                 .player(*p)
                 .tile_memory
@@ -801,6 +804,28 @@ mod tests {
     }
 
     #[test]
+    fn visible_foreign_endpoints_only_disclose_razing() {
+        let mut s = trade_world();
+        s.setup.rule_experiments.provinces = true;
+        connect(&mut s.map, at(3, 6), &[at(15, 6)]);
+        for i in 0..s.map.len() {
+            s.player_mut(P1).explored.set(i);
+        }
+        crate::game::spawn_unit(&mut s, P1, UnitKind::Scout, at(4, 6));
+        let id = s.city_at(at(3, 6)).unwrap().id;
+        assert!(commercial_connected(&s, P0, P1));
+        s.cities.get_mut(&id).unwrap().resistance = 1;
+        assert!(commercial_connected_visible(&s, P0, P1, P1));
+        assert!(!commercial_connected(&s, P0, P1));
+        s.cities.get_mut(&id).unwrap().resistance = 0;
+        s.cities.get_mut(&id).unwrap().disposition = crate::provinces::CityDisposition::Pending;
+        assert!(commercial_connected_visible(&s, P0, P1, P1));
+        assert!(!commercial_connected(&s, P0, P1));
+        s.cities.get_mut(&id).unwrap().razing = true;
+        assert!(!commercial_connected_visible(&s, P0, P1, P1));
+    }
+
+    #[test]
     fn planning_machines_and_aircraft_uses_visible_oil() {
         use crate::{BuildingKind, Order, ProductionItem};
         let mut s = trade_world();
@@ -823,6 +848,43 @@ mod tests {
         let city = s.city_at(at(15, 6)).unwrap().id;
         crate::economy::install_building(s.cities.get_mut(&city).unwrap(), BuildingKind::Factory);
         crate::resources::update_supply(&mut s, &mut Vec::new());
+        // Diverting one of two factories leaves one Steel dependent on the Oil road.
+        let mut plants = s.clone();
+        found(&mut plants, P1, at(15, 12));
+        let second = plants.city_at(at(15, 12)).unwrap().id;
+        crate::economy::install_building(
+            plants.cities.get_mut(&second).unwrap(),
+            BuildingKind::Factory,
+        );
+        for i in 0..plants.map.len() {
+            plants.player_mut(P1).explored.set(i);
+        }
+        // Move an existing unit so the public army score stays constant.
+        let guard = crate::game::spawn_unit(&mut plants, P2, UnitKind::Spearman, at(9, 7));
+        let before = crate::player_view(&plants, P1);
+        let detail = before
+            .cities
+            .iter()
+            .find(|c| c.id == city)
+            .unwrap()
+            .detail
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            detail
+                .options
+                .iter()
+                .find(|o| o.item == crate::industry::PLANT)
+                .unwrap()
+                .plant_machines_after,
+            Some(1)
+        );
+        plants.units.get_mut(&guard).unwrap().pos = at(9, 6);
+        assert_eq!(
+            crate::industry::supply_summary(&plants, P1).machines_supply,
+            0
+        );
+        assert_eq!(before, crate::player_view(&plants, P1));
         let item = ProductionItem::Unit {
             unit: UnitKind::Tank,
         };

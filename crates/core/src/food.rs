@@ -169,7 +169,9 @@ impl Plan {
         }
         if let Some(d) = &state.diplomacy {
             for deal in &d.food_deals {
-                if deal.turns_left == 0 || viewer.is_some_and(|v| v != deal.from && v != deal.to) {
+                if !d.contract_live(state, deal.from, deal.to, deal.turns_left)
+                    || viewer.is_some_and(|v| v != deal.from && v != deal.to)
+                {
                     continue;
                 }
                 let delivered = plan.ship(state, deal.from, deal.to, deal.food_per_turn);
