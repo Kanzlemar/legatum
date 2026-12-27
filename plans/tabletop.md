@@ -92,10 +92,14 @@ clock, and only where the seat sees the hex now. Far off neither can be seen to 
 Visible water keeps the shared 8 Hz cadence. On a dry board, a breathing figure requests only 4 Hz on that
 same clock. A page without a visible effect can rest.
 
+One wind blows over the board, the way the sea's swell runs. Trees, hedges and tufts of grass bend with it, and their shadows
+with them (`wind.rs` says how far, `wind.wgsl` when). A plant asks for 8 Hz while it is in view, in sight and large enough for
+its top to move about half a device pixel. Anything else the wind carries should drift the same way.
+
 Birds (`board/birds.rs`) soar now and then over a wood or a coast. Each part of the map, 9 by 8 hexes, may have one flock of two to
 five in a round of 55 seconds. The clock alone decides where and when, so the same moment always gives the same birds. A flock
 needs its hex and all six neighbours in the seat's current sight, and no town or unit near enough for its sign to be crossed.
-When one comes near, the flock fades out. They sail at about the true speed for their size, so 8 Hz carries them smoothly.
+When one comes near, the flock flies off downwind, as it does at the end of its stay. They sail at about the true speed for their size, so 8 Hz carries them smoothly.
 
 ## Walking on the 3D map
 

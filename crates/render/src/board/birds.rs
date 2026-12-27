@@ -17,8 +17,13 @@ const CHANCE: f32 = 0.45;
 /// Seconds from one chance to the next, and how long a flock stays.
 const ROUND: f32 = 55.;
 const STAY: f32 = 36.;
-/// Seconds in which it comes, and goes.
-const COMES: f32 = 3.;
+/// It comes in from upwind and climbs away downwind, in so many seconds and over so many map units. It grows from nothing
+/// and shrinks to it in the outer `FADE` of them.
+const COMES: f32 = 8.;
+const AWAY: f32 = 24.;
+const FADE: f32 = 3.;
+/// Seconds in which one makes off that has to.
+const FLEES: f32 = 5.;
 /// Map units a second.
 const SPEED: f32 = 3.4;
 /// How high over its land it sails.
@@ -26,7 +31,7 @@ const HIGH: f32 = 20.;
 /// From wing tip to wing tip.
 const WIDE: f32 = 1.4;
 /// No flock comes this near to a town or a unit, whose signs stand over them.
-const CLEAR: f32 = 105.;
+const CLEAR: f32 = 125.;
 /// A frame rate that moves no bird by more than two device pixels, close up.
 const RATE: u8 = 8;
 
@@ -48,7 +53,7 @@ pub struct Birds {
     sky: Sky,
 }
 
-/// How much of each part's flock shows: a flock that has to go fades, and doesn't vanish.
+/// How much of each part's flock is still there, from 1 down to 0 as it makes off.
 #[derive(Default)]
 struct Sky(BTreeMap<[i32; 2], f32>);
 
@@ -101,7 +106,15 @@ impl Flock {
             && (air.signs.iter()).all(|s| (s[0] - at[0]).hypot(s[1] - at[1]) > CLEAR)
     }
 
-    fn birds(&self, air: &Air, shown: f32, out: &mut Vec<Bird>) {
+    /// How far on its way in, less than 0, or out it is: 1 at the end. `there` is what `Sky` has of it.
+    fn away(since: f32, there: f32) -> f32 {
+        let early = (1. - since / COMES).max(0.);
+        let late = (1. - (STAY - since) / COMES).max(0.);
+        late * late - early * early + (1. - there) * (1. - there)
+    }
+
+    /// `there` as `Sky` has it, and how much of that goes in a second.
+    fn birds(&self, air: &Air, [there, goes]: [f32; 2], size: f32, out: &mut Vec<Bird>) {
         let [col, row] = self.home;
         let luck = |k: i32, salt| hash3(col * 4096 + row + k * 7919, self.round, salt) as f32;
         let coast = matches!(
@@ -113,28 +126,36 @@ impl Flock {
         let way = if luck(0, 20) < 0.5 { -1. } else { 1. };
         let reach = 15. + 8. * luck(0, 21);
         let first = TAU * luck(0, 22);
-        // They drift with the wind (`WIND` in wind.wgsl).
-        let gone = 0.35 * (self.since - STAY / 2.);
         for k in 0..2 + (luck(0, 23) * 3.99) as i32 {
             let far = reach + 9. * (luck(k, 24) - 0.5);
             let pace = SPEED * (0.92 + 0.16 * luck(k, 25));
-            let angle = first + way * (pace * self.since / far + 1.1 * (luck(k, 26) - 0.5));
-            let (sin, cos) = angle.sin_cos();
+            let place = |since: f32, there: f32| {
+                let angle = first + way * (pace * since / far + 1.1 * (luck(k, 26) - 0.5));
+                // They drift with the wind (`WIND` in wind.wgsl).
+                let gone = 0.35 * (since - STAY / 2.) + AWAY * Self::away(since, there);
+                [
+                    x + far * angle.cos() + 0.966 * gone,
+                    y + far * angle.sin() - 0.259 * gone,
+                ]
+            };
+            let at = place(self.since, there);
+            let next = place(self.since + 0.1, there - 0.1 * goes);
             // A few wingbeats now and then, and long glides between them.
             let turn = (self.since / (6. + 4. * luck(k, 27)) + luck(k, 28)).fract();
             let gate = smooth(0., 0.06, turn) * (1. - smooth(0.2, 0.28, turn));
             let beat = gate * (TAU * 1.3 * self.since + 6. * luck(k, 29)).sin();
             let rise = (0.25 * self.since + 5. * luck(k, 30)).sin();
+            let climb = Self::away(self.since, there).abs();
             out.push(Bird {
                 at: [
-                    x + far * cos + 0.966 * gone,
-                    y + far * sin - 0.259 * gone,
-                    floor + HIGH + 5. * luck(k, 31) + 1.2 * rise,
+                    at[0],
+                    at[1],
+                    floor + HIGH + 5. * luck(k, 31) + 1.2 * rise + 10. * climb,
                 ],
-                turn: angle + way * TAU / 4.,
-                wide: WIDE * (0.88 + 0.24 * luck(k, 32)) * shown,
+                turn: (next[1] - at[1]).atan2(next[0] - at[0]),
+                wide: WIDE * (0.88 + 0.24 * luck(k, 32)) * size,
                 beat: 0.42 * beat,
-                bank: 0.3 * way,
+                bank: 0.3 * way * (1. - climb).max(0.),
                 pale: f32::from(coast),
             });
         }
@@ -167,19 +188,23 @@ impl Sky {
             if !sees(middle, 50.) {
                 continue;
             }
-            let step = passed.clamp(0., 0.5) / COMES;
+            let step = passed.clamp(0., 0.5) / FLEES;
             // One that comes into view is already on the wing.
-            let shown = match (flock.free(air), before.get(&part)) {
+            let there = match (flock.free(air), before.get(&part)) {
                 (true, None) => 1.,
                 (true, Some(v)) => (v + step).min(1.),
                 (false, v) => (v.unwrap_or(&0.) - step).max(0.),
             };
-            self.0.insert(part, shown);
+            self.0.insert(part, there);
+            let goes = match before.get(&part) {
+                Some(v) if *v != there => (v - there).signum() / FLEES,
+                _ => 0.,
+            };
             let age = flock.since;
-            let life = smooth(0., COMES, age) * (1. - smooth(STAY - COMES, STAY, age));
-            let size = shown * life * smooth(1.2, 2.2, WIDE * near(middle));
+            let life = smooth(0., FADE, age) * (1. - smooth(STAY - FADE, STAY, age));
+            let size = smooth(0., 0.6, there) * life * smooth(1.2, 2.2, WIDE * near(middle));
             if size > 0.02 {
-                flock.birds(air, size, &mut out);
+                flock.birds(air, [there, goes], size, &mut out);
             }
         }
         out
@@ -281,7 +306,7 @@ mod tests {
                     .map(|i| (a.at[i] - b.at[i]).powi(2))
                     .sum::<f32>()
                     .sqrt();
-                assert!(far < 0.75, "{far}");
+                assert!(far < 1.3, "{far}");
                 assert!((a.wide - b.wide).abs() < 0.2);
             }
         }
@@ -316,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flock_fades_when_a_unit_comes_near_and_none_fly_on_a_stopped_clock() {
+    fn a_flock_makes_off_when_a_unit_comes_near_and_none_fly_on_a_stopped_clock() {
         let tiles = vec![("Forest", true, 0); 27 * 24];
         let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": [27, 24], "tiles": tiles, "wonders": []});
         let sight = Sight::read(&land.to_string()).unwrap();
@@ -337,9 +362,9 @@ mod tests {
             + 4.;
         let whole = wide(start, &[]);
         let all: Vec<_> = (0..27 * 24).map(|i| geom::center(i % 27, i / 27)).collect();
-        let after: Vec<_> = (1..40).map(|n| wide(start + n as f32 / 8., &all)).collect();
+        let after: Vec<_> = (1..48).map(|n| wide(start + n as f32 / 8., &all)).collect();
         assert!(
-            after[0] > 0.8 * whole && after[38] == 0.,
+            after[0] > 0.8 * whole && after[46] == 0.,
             "{whole} {after:?}"
         );
         assert_eq!(wide(0., &[]), 0.);

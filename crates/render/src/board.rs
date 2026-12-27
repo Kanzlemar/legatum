@@ -26,6 +26,7 @@ mod relief;
 pub mod scatter;
 mod spray;
 pub mod towns;
+mod wind;
 mod wonders;
 pub mod works;
 
@@ -1744,6 +1745,16 @@ impl Board {
                 }
             }
         }
+        // What grows gives way to the wind where the seat sees it, and near enough to be seen moving.
+        let blows = self.drawn > 0.;
+        let mut grow = |pack, model: &pack::Model, mut plant: Stand, fine, share| {
+            if blows && plant.tint[3] > 0 {
+                plant.blend = wind::give(share, model.high * plant.scale, near(plant.at));
+            }
+            if stand(pack, model, plant, fine, 1.) && plant.blend[0] > 0 {
+                self.ambient = self.ambient.max(wind::RATE);
+            }
+        };
         // What grows on a hex that neither the eye nor the sun sees is left out, and the rest looks only at the pieces near it.
         let growth: Vec<_> = (self.growth.iter())
             .filter(|g| shows(g.feet.0, g.feet.1 + GROWN))
@@ -1775,7 +1786,7 @@ impl Board {
                         rows: [scatter::TREE, 0],
                         ..seen
                     };
-                    stand(pack, model, body, [20., 0.], 1.);
+                    grow(pack, model, body, [20., 0.], wind::TREE);
                 }
             }
             // A bush is the crown of an oak, its trunk under the ground.
@@ -1808,7 +1819,7 @@ impl Board {
                         rows: [scatter::PROP, 0],
                         ..seen
                     };
-                    stand(pack, model, body, [f32::MAX, 0.], 1.);
+                    grow(pack, model, body, [f32::MAX, 0.], wind::HEDGE);
                 }
             }
         }
@@ -1841,7 +1852,7 @@ impl Board {
                     rows: [scatter::PROP, 0],
                     ..seen
                 };
-                stand(pack, model, body, [0.; 2], 1.);
+                grow(pack, model, body, [0.; 2], wind::GRASS);
             }
         }
     }
