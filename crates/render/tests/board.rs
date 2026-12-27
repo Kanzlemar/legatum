@@ -263,7 +263,7 @@ fn pictures() {
 }
 
 /// Draws a film's frames from the folder's first view, a quarter of the screen each. `film.bin` holds every unit's row for
-/// each frame in turn.
+/// each frame in turn, `LEGATUM_RATE` of them a second, or 60.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn film() {
@@ -277,10 +277,11 @@ fn film() {
     let read = |name: &str| -> Vec<f32> {
         bytemuck::pod_collect_to_vec(&std::fs::read(folder.join(name)).unwrap())
     };
+    let rate = std::env::var("LEGATUM_RATE").map_or(60., |r| r.parse().unwrap());
     let still = read("poses.bin").len();
     for (n, rows) in read("film.bin").chunks(still).enumerate() {
         board.pose_units(rows);
-        gpu.picture_at(&mut board, [1440, 900], n as f32 / 60.)
+        gpu.picture_at(&mut board, [1440, 900], n as f32 / rate)
             .save(folder.join(format!("frame-{n:04}.png")))
             .unwrap();
     }
@@ -823,6 +824,65 @@ fn a_ruin_gleams_only_in_sight() {
 }
 
 /// What the page marks on a hex shows all over it, also where a wood stands, and on no other hex.
+/// One unit in the middle of a small board, `clip` and `share` as in a pose's row.
+fn figure(gpu: &Gpu, kind: &str) -> impl FnMut(f32, f32, f32) -> image::RgbaImage {
+    let tiles = vec![("Plains", true, 0); (SIZE[0] * SIZE[1]) as usize];
+    let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+    let shore = ([400, 280], [248, 0, 0, 0].repeat(400 * 280));
+    let mut board = small_board(gpu, &land.to_string(), shore);
+    let units = serde_json::json!([0, [{"id": 1, "kind": kind, "color": [20, 80, 100, 255]}]]);
+    board.update_units(&units.to_string()).unwrap();
+    gpu.packs(&mut board);
+    let home = SIZE[0] * 4 + 5;
+    let [x, y] = middle(home);
+    board
+        .set_view([x, y - 14.], 2.4, 50., 0., [160., 120.])
+        .unwrap();
+    move |seconds, clip, share| {
+        let row = [0., home as f32, x, y, 0., 0., clip, share, 1., 0., 0., x, y];
+        assert_eq!(board.pose_units(&row).len(), 1);
+        gpu.picture_at(&mut board, [320, 240], seconds)
+    }
+}
+
+#[test]
+fn people_stand_still_on_a_stopped_clock_and_never_jump() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let apart = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let off = a
+            .iter()
+            .zip(b.iter())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)));
+        off.sum::<u64>()
+    };
+    // The Musketman has no clip of his own, and breathes.
+    for kind in ["Spearman", "Archer", "Rifleman", "Musketman"] {
+        let mut draw = figure(&gpu, kind);
+        let still = draw(0., 0., 0.);
+        // A movement that starts or ends on a stopped clock does so from the same pose.
+        for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (4., 0.)] {
+            let other = apart(&still, &draw(0., clip, share));
+            assert!(other < 2000, "{kind} {clip} {share}: {other}");
+        }
+        // At three moments of the clip, against how far it goes between them.
+        let standing = [1., 2.2, 3.4].map(|t| (t, draw(t, 0., 0.)));
+        let moved =
+            apart(&standing[0].1, &standing[1].1).max(apart(&standing[1].1, &standing[2].1));
+        assert!(moved > 20_000, "{kind} moved {moved}");
+        for (t, alone) in &standing {
+            for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (4., 0.)] {
+                let jump = apart(alone, &draw(*t, clip, share));
+                assert!(
+                    jump * 8 < moved,
+                    "{kind} {clip} {share} at {t}: {jump} of {moved}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_wood_shows_the_marks_on_its_ground() {
     let Some(gpu) = gpu() else {

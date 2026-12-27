@@ -1,5 +1,6 @@
 //! The packs of solid models, and everything that stands on the board in one frame (models.wgsl).
 use super::gpu::{self, Draw, Halver, Into, Picture, Rows};
+use super::idle::{self, Idle};
 use super::pack::{Corner, Hold, Level, Pack, Pictures};
 use std::collections::BTreeMap;
 use wgpu::{
@@ -23,8 +24,9 @@ pub struct Stand {
     pub owner: [u8; 4],
     /// Multiplies its paint, 128 for no change. Then 255 in sight, 0 for what is only remembered.
     pub tint: [u8; 4],
-    /// Standing weight and breath. On the field gun the last three bytes instead
-    /// carry the wheel interpolation and its two rows, independent of the crew.
+    /// The weight of its standing under a clip, how far through that it is, 0, and which rows hold it: 0 pose zero, 1 the
+    /// breath in the last two, more an `idle` clip of so many (`idle::Idle::under`). On the field gun the last three bytes
+    /// instead carry the wheel interpolation and its two rows, independent of the crew.
     pub blend: [u8; 4],
 }
 
@@ -52,6 +54,8 @@ pub struct Clip {
     pub stride: f32,
     #[serde(default, rename = "loop")]
     pub round: bool,
+    #[serde(default)]
+    pub seconds: f32,
 }
 
 impl Clip {
@@ -88,7 +92,7 @@ pub struct Base {
 pub struct Loaded {
     pub pack: Pack,
     pub clips: BTreeMap<String, Clip>,
-    pub idle: Option<[u16; 2]>,
+    pub idle: Option<Idle>,
     pub base: Option<Base>,
     corners: Buffer,
     order: Buffer,
@@ -264,11 +268,16 @@ impl Models {
             }
             super::march::prepare(name, bend, clip);
         }
-        let idle = pack
-            .bend
-            .as_mut()
-            .and_then(|bend| super::idle::prepare(name, bend));
-        let rows = rows + if idle.is_some() { 2 } else { 0 };
+        let idle = match (clips.get("idle"), &mut pack.bend) {
+            // The gun's crew has no room for it in `Stand::blend`.
+            (Some(&clip), Some(_)) if name != "unit-gun" => {
+                Some(Idle::own(clip, rows).ok_or_else(|| format!("{name}: invalid idle"))?)
+            }
+            (Some(_), _) => return Err(format!("{name}: invalid idle")),
+            (None, Some(bend)) => idle::prepare(name, bend).map(Idle::Breath),
+            (None, None) => None,
+        };
+        let rows = rows + 2 * u32::from(matches!(idle, Some(Idle::Breath(_))));
         let [w, h] = pack.size;
         let paint = Picture {
             label: name,
@@ -393,6 +402,7 @@ mod tests {
             count: 48,
             stride: 24.,
             round: true,
+            seconds: 0.8,
         };
         assert_eq!(march.at(0.), ([1, 2], 0));
         assert_eq!(march.at(47.5 / 48.), ([48, 1], 127));
@@ -402,6 +412,7 @@ mod tests {
             count: 61,
             stride: 0.,
             round: false,
+            seconds: 1.,
         };
         assert_eq!(strike.at(0.), ([49, 50], 0));
         assert_eq!(strike.at(1.), ([109, 109], 0));
