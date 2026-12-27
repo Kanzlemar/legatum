@@ -756,7 +756,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
             || cli.export_replays.is_some_and(|n| n > 0),
         determinism: cli.determinism,
     };
-    runner::validate_search_schedule(&opts)?;
+    runner::validate_search_schedule(&opts, games)?;
     if let Some(dir) = &cli.tape_out {
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }

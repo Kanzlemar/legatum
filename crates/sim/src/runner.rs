@@ -300,12 +300,37 @@ fn seat_uses_rival_search(plan: &GamePlan, seat: usize) -> bool {
         && plan.setup.players.get(seat).is_some_and(|p| !p.search)
 }
 
+/// Greatest common divisor, used to compute the exact finite period of seat-schedule rotations.
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn lcm(a: usize, b: usize) -> usize {
+    a / gcd(a, b) * b
+}
+
+/// Exact period over game indices after which `(mirror, proxy, focal search seat)` repeats.
+fn rival_schedule_period(opts: &RunOpts) -> usize {
+    let base = search_schedule_orientations(opts);
+    if opts.tuning.search_rotation && !opts.tuning.duel_matrix {
+        let players = opts.lobby.players.clamp(1, 8);
+        let rot = (1..=players).fold(1usize, lcm);
+        let mirrored_rot = if opts.lobby.mirror { rot * 2 } else { rot };
+        lcm(base, mirrored_rot)
+    } else {
+        base
+    }
+}
+
 /// Reject `--search-rotation` schedules that lack an eligible scripted Hard search seat in any
 /// scheduled orientation (or where `--duel-matrix` side A is not an eligible scripted Hard seat),
 /// and reject `--rival-search` schedules that would never apply to any eligible non-focal,
-/// non-legacy scripted Hard seat, rather than silently dropping search or printing a misleading
-/// rival profile header.
-pub fn validate_search_schedule(opts: &RunOpts) -> Result<(), String> {
+/// non-legacy scripted Hard seat across the requested `games`, rather than silently dropping
+/// search or printing a misleading rival profile header.
+pub fn validate_search_schedule(opts: &RunOpts, games: usize) -> Result<(), String> {
     if opts.tuning.rival_search.is_some() {
         if opts.tuning.search.is_some() && !opts.tuning.search_rotation {
             return Err(
@@ -313,7 +338,13 @@ pub fn validate_search_schedule(opts: &RunOpts) -> Result<(), String> {
                     .into(),
             );
         }
-        let has_rival_seat = (0..search_schedule_orientations(opts)).any(|index| {
+        let period = rival_schedule_period(opts);
+        let check_games = if games == 0 {
+            period
+        } else {
+            games.min(period)
+        };
+        let has_rival_seat = (0..check_games).any(|index| {
             let plan = resolve_game_plan(index, 0, opts);
             (0..plan.setup.players.len()).any(|seat| seat_uses_rival_search(&plan, seat))
         });
@@ -1912,7 +1943,7 @@ mod tests {
             };
             opts.record = true;
             opts.safety_cap = Some(1);
-            assert!(super::validate_search_schedule(&opts).is_ok());
+            assert!(super::validate_search_schedule(&opts, 4).is_ok());
 
             // Exercise two full pairs (indices 0, 1 -> seed 552001; indices 2, 3 -> seed 552002).
             for pair in 0..2 {
@@ -1980,7 +2011,7 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&opts).is_err());
+        assert!(super::validate_search_schedule(&opts, 2).is_err());
 
         // Default Normal difficulty (no Hard seats) -> rejected.
         let mut normal = standard_opts();
@@ -1989,7 +2020,7 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&normal).is_err());
+        assert!(super::validate_search_schedule(&normal, 2).is_err());
 
         // Random brain -> no scripted seats -> rejected.
         let mut random = standard_opts();
@@ -2000,7 +2031,7 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&random).is_err());
+        assert!(super::validate_search_schedule(&random, 2).is_err());
 
         // Strategy biases on every seat -> no un-biased scripted Hard seats -> rejected.
         let mut biased = standard_opts();
@@ -2011,11 +2042,11 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&biased).is_err());
+        assert!(super::validate_search_schedule(&biased, 2).is_err());
 
         // 3+ players at difficulty-rotation 0 includes seat 2 (Hard) -> accepted.
         opts.lobby.players = 3;
-        assert!(super::validate_search_schedule(&opts).is_ok());
+        assert!(super::validate_search_schedule(&opts, 2).is_ok());
 
         // Duel-matrix + difficulty-rotation 2: seat 0 is Hard, seat 1 is Easy.
         // Game 1 moves side A to seat 1 -> rejected both with and without a proxy opponent.
@@ -2030,7 +2061,7 @@ mod tests {
                 duel_opponent,
                 ..Default::default()
             };
-            let err = super::validate_search_schedule(&duel_rot).unwrap_err();
+            let err = super::validate_search_schedule(&duel_rot, 2).unwrap_err();
             assert!(
                 err.contains("side A") && err.contains("seat 1"),
                 "duel_opponent={duel_opponent:?}: {err}"
@@ -2054,7 +2085,7 @@ mod tests {
                 duel_opponent,
                 ..Default::default()
             };
-            let err = super::validate_search_schedule(&duel_mixed).unwrap_err();
+            let err = super::validate_search_schedule(&duel_mixed, 2).unwrap_err();
             assert!(
                 err.contains("side A") && err.contains("seat 1"),
                 "mixed duel_opponent={duel_opponent:?}: {err}"
@@ -2075,7 +2106,7 @@ mod tests {
                 duel_opponent,
                 ..Default::default()
             };
-            assert!(super::validate_search_schedule(&duel_ok).is_ok());
+            assert!(super::validate_search_schedule(&duel_ok, 2).is_ok());
             let (g0, _) = super::run_game(0, 552001, &duel_ok);
             let (g1, _) = super::run_game(1, 552001, &duel_ok);
             assert_eq!(g0.panic, None);
@@ -2782,7 +2813,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            super::validate_search_schedule(&bad)
+            super::validate_search_schedule(&bad, 2)
                 .unwrap_err()
                 .contains("--search-rotation")
         );
@@ -2791,25 +2822,92 @@ mod tests {
         // non-legacy scripted Hard seat).
         let mut normal_rival = standard_opts();
         normal_rival.tuning.rival_search = Some(rival_cfg);
-        assert!(super::validate_search_schedule(&normal_rival).is_err());
+        assert!(super::validate_search_schedule(&normal_rival, 2).is_err());
 
         let mut random_rival = standard_opts();
         random_rival.brain = super::BrainMode::Random;
         random_rival.tuning.difficulty = Some(AiDifficulty::Hard);
         random_rival.tuning.rival_search = Some(rival_cfg);
-        assert!(super::validate_search_schedule(&random_rival).is_err());
+        assert!(super::validate_search_schedule(&random_rival, 2).is_err());
 
         let mut legacy_all_rival = standard_opts();
         legacy_all_rival.tuning.difficulty = Some(AiDifficulty::Hard);
         legacy_all_rival.tuning.legacy_hard = [true; 8];
         legacy_all_rival.tuning.rival_search = Some(rival_cfg);
-        assert!(super::validate_search_schedule(&legacy_all_rival).is_err());
+        assert!(super::validate_search_schedule(&legacy_all_rival, 2).is_err());
 
         let mut biased_all_rival = standard_opts();
         biased_all_rival.strategies = [Some(legatum_ai::Strategy::Rush); 8];
         biased_all_rival.tuning.difficulty = Some(AiDifficulty::Hard);
         biased_all_rival.tuning.rival_search = Some(rival_cfg);
-        assert!(super::validate_search_schedule(&biased_all_rival).is_err());
+        assert!(super::validate_search_schedule(&biased_all_rival, 2).is_err());
+
+        // Regression: 2p Hard + --search fast --search-rotation --legacy-hard 1 --rival-search live.
+        // Game 0 seats focal=0, legacy=1 (0 rival seats), while Game 1 rotates focal=1 (taking
+        // precedence over legacy_hard[1]) and gives non-legacy seat 0 `--rival-search live`.
+        // Thus games=1 is rejected, whereas games=2 is accepted and runs [Some(live), Some(fast)]
+        // on game 1. Same schedule-count precision holds for --duel-matrix and --mirror.
+        let mut legacy_rot = standard_opts();
+        legacy_rot.lobby.players = 2;
+        legacy_rot.lobby.map_size = crate::lobby::MapSize::Small;
+        legacy_rot.safety_cap = Some(2);
+        legacy_rot.tuning = super::Tuning {
+            difficulty: Some(AiDifficulty::Hard),
+            search: Some(fast_cfg),
+            rival_search: Some(rival_cfg),
+            search_rotation: true,
+            ..Default::default()
+        };
+        legacy_rot.tuning.legacy_hard[1] = true;
+        assert!(
+            super::validate_search_schedule(&legacy_rot, 1).is_err(),
+            "games=1 has only focal=0 and legacy=1, so --rival-search never applies"
+        );
+        assert!(
+            super::validate_search_schedule(&legacy_rot, 2).is_ok(),
+            "games=2 rotates focal to seat 1 in game 1, giving seat 0 --rival-search live"
+        );
+        let plan_g0 = super::resolve_game_plan(0, 91232, &legacy_rot);
+        let played_g0 = super::play_with_brains(
+            &plan_g0.setup,
+            plan_g0.opts.brain,
+            plan_g0.proxy,
+            false,
+            plan_g0.opts.safety_cap(),
+            plan_g0.opts.strategies,
+            plan_g0.policies,
+            None,
+        );
+        assert_eq!(played_g0.panic, None);
+        assert_eq!(played_g0.seat_search_configs, vec![Some(fast_cfg), None]);
+        let plan_g1 = super::resolve_game_plan(1, 91232, &legacy_rot);
+        let played_g1 = super::play_with_brains(
+            &plan_g1.setup,
+            plan_g1.opts.brain,
+            plan_g1.proxy,
+            false,
+            plan_g1.opts.safety_cap(),
+            plan_g1.opts.strategies,
+            plan_g1.policies,
+            None,
+        );
+        assert_eq!(played_g1.panic, None);
+        assert_eq!(
+            played_g1.seat_search_configs,
+            vec![Some(rival_cfg), Some(fast_cfg)]
+        );
+
+        let mut legacy_duel = legacy_rot;
+        legacy_duel.tuning.duel_matrix = true;
+        assert!(super::validate_search_schedule(&legacy_duel, 1).is_err());
+        assert!(super::validate_search_schedule(&legacy_duel, 2).is_ok());
+
+        let mut legacy_mirror = legacy_rot;
+        legacy_mirror.lobby.mirror = true;
+        // 1 seed mirrored = 2 games (both policy_index 0: focal+legacy) -> rejected.
+        // 2 seeds mirrored = 4 games (policy_index 1 on games 2 & 3 has rival seat) -> accepted.
+        assert!(super::validate_search_schedule(&legacy_mirror, 2).is_err());
+        assert!(super::validate_search_schedule(&legacy_mirror, 4).is_ok());
 
         // 2p proxy + --search-rotation leaves zero non-focal Hard rival seats -> rejected.
         let mut proxy_2p = standard_opts();
@@ -2827,7 +2925,7 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&proxy_2p).is_err());
+        assert!(super::validate_search_schedule(&proxy_2p, 2).is_err());
 
         // 2p duel-matrix + proxy opponent + --search-rotation also leaves zero rival Hard seats.
         let mut duel_proxy_2p = standard_opts();
@@ -2841,7 +2939,7 @@ mod tests {
             duel_opponent: Some(super::DuelOpponent::Proxy(7)),
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&duel_proxy_2p).is_err());
+        assert!(super::validate_search_schedule(&duel_proxy_2p, 2).is_err());
 
         // 4p proxy + --search-rotation + --rival-search leaves 2 rival Hard seats -> accepted,
         // and verifies proxy=None, focal=Some(focal_cfg), rival seats=Some(rival_cfg).
@@ -2849,7 +2947,7 @@ mod tests {
         proxy_4p.lobby.players = 4;
         proxy_4p.lobby.map_size = crate::lobby::MapSize::Small;
         proxy_4p.safety_cap = Some(2);
-        assert!(super::validate_search_schedule(&proxy_4p).is_ok());
+        assert!(super::validate_search_schedule(&proxy_4p, 2).is_ok());
         let proxy_4p_plan = super::resolve_game_plan(0, 91233, &proxy_4p);
         let proxy_4p_played = super::play_with_brains(
             &proxy_4p_plan.setup,
@@ -2880,7 +2978,7 @@ mod tests {
             version: 7,
         });
         proxy_8p.tuning.rival_search = Some(rival_cfg);
-        assert!(super::validate_search_schedule(&proxy_8p).is_ok());
+        assert!(super::validate_search_schedule(&proxy_8p, 2).is_ok());
         let proxy_8p_plan = super::resolve_game_plan(0, 91233, &proxy_8p);
         let proxy_8p_played = super::play_with_brains(
             &proxy_8p_plan.setup,
@@ -2915,7 +3013,7 @@ mod tests {
             search_rotation: true,
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&opts).is_ok());
+        assert!(super::validate_search_schedule(&opts, 4).is_ok());
 
         for (index, expected_focal) in [(0usize, 0usize), (1, 3), (2, 1), (3, 2)] {
             let plan = super::resolve_game_plan(index, 91234, &opts);
@@ -2966,7 +3064,7 @@ mod tests {
             rival_search: Some(rival_cfg),
             ..Default::default()
         };
-        assert!(super::validate_search_schedule(&all_rival).is_ok());
+        assert!(super::validate_search_schedule(&all_rival, 2).is_ok());
         let plan = super::resolve_game_plan(0, 91235, &all_rival);
         let played = super::play_with_brains(
             &plan.setup,
