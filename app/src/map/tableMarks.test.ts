@@ -302,6 +302,15 @@ describe('the plates of towns', () => {
     expect(sides.get(0)).toEqual(moved);
   });
 
+  it('are as long at rest whichever view the player came from', () => {
+    const { rooms } = place([{ q: 5, r: 5 }], [], cam()), room = [{ ...rooms[0], must: false, forms: [{ w: 120, h: 30 }, { w: 80, h: 30 }] }], fresh = placePlates(room, [], new Map()).get(0)!;
+    // A badge right beside the whole plate, but not on it.
+    const badge = { x: fresh.x + fresh.w + 2, y: fresh.y, w: 20, h: 20 }, units = [{ pos: { q: 9, r: 9 }, rect: badge, badge }];
+    const short = new Map<number, PlateSide | null>([[0, { side: 'above', push: 0, lift: 0, form: 1 }]]);
+    expect(placePlates(room, units, new Map()).get(0)).toEqual(fresh);
+    expect(placePlates(room, units, short).get(0)).toEqual(fresh);
+  });
+
   it('one cut short stays short while the view lies still, and is whole again after the next move', () => {
     const { rooms } = place([{ q: 5, r: 5 }], [], cam()), calm = [{ ...rooms[0], must: true, forms: [{ w: 120, h: 30 }, { w: 40, h: 20 }] }];
     const short: PlateSide = { side: 'above', push: 0, lift: 0, form: 1 }, sides = new Map<number, PlateSide | null>([[0, short]]);

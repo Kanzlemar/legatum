@@ -213,14 +213,14 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     if (motion === 'moves' && (kept || kept === null && (!must || calm))) continue;
     let side: PlateSide | undefined;
     if (kept && motion === 'still' && cost(kept, -GRAZE) < 0.3 && hidden(kept) < 0.2) side = kept;
-    // Back to a closer or a fuller plate only once there is room to spare.
+    // Back to a closer or a fuller plate as soon as one fits, so that a view shows the same plates whichever way it was reached.
     if (!side) for (const [i, group] of groups.entries()) {
       const holds = kept && i === rank && cost(kept) < 0.12;
       if (holds && hidden(kept) < 0.2) { side = kept; break; }
-      side = wonders.length ? group.find((s) => hidden(s) < 0.1 && cost(s, i < rank && kept ? 4 : 0, 0.04) < 0.04) : undefined;
-      side ??= holds ? kept : group.find((s) => cost(s, i < rank && kept ? 4 : 0, 0.04) < 0.04);
+      side = wonders.length ? group.find((s) => hidden(s) < 0.1 && cost(s, 0, 0.04) < 0.04) : undefined;
+      side ??= holds ? kept : group.find((s) => cost(s, 0, 0.04) < 0.04);
       // A little of a neighbour's piece or town under a plate is better than a plate cut short or sent away.
-      side ??= group.find((s) => cost(s, i < rank && kept ? 4 : 0, 0.25) < 0.25);
+      side ??= group.find((s) => cost(s, 0, 0.25) < 0.25);
       if (side) break;
     }
     // One that went without comes back, while the view lies still, only to a clear place.
