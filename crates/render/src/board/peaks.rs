@@ -51,7 +51,12 @@ const REACH: [f32; 2] = [60., 38.];
 /// Slopes that meet run into each other over this height.
 const SOFT: f32 = 2.6;
 /// A gully's width and depth, then those of the runnels in it.
-const GULLIES: [[f32; 2]; 2] = [[12., 2.2], [5.5, 0.85]];
+const GULLIES: [[f32; 2]; 2] = [[15., 2.8], [5.5, 0.7]];
+/// How far apart the ledges on a face stand in height, and at the most how much of a ledge is level.
+const LEDGE: [f32; 2] = [14., 0.95];
+/// Under a gully's mouth its stone heaps up in a fan, this high against the gully's depth, up to these heights.
+const FAN: f32 = 0.7;
+const FANS: [f32; 2] = [9., 18.];
 
 fn smooth([a, b]: [f32; 2], v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0., 1.);
@@ -373,20 +378,39 @@ impl Mountain {
         // mountains.
         let floor = [0.32 * inside, 0.32 * way[0], 0.32 * way[1], 0.];
         let mut lie = joined(joined(rock, floor, 5.), foot, -4.);
+        // Hard beds of rock stand out as ledges with a cliff under each, here strong and there worn away. They dip and
+        // wander, and one bed runs on from slope to slope.
+        let bed = (lie[0] + 9. * swell(at, 55., 760) + 1.8 * swell(at, 12., 761)) / LEDGE[0];
+        let level = bed - bed.floor();
+        let strong = smooth([-0.3, 0.2], swell(at, 27., 762))
+            * smooth([9., 16.], lie[0])
+            * smooth([3., 9.], lie[3]);
+        let strong = LEDGE[1] * strong * smooth([0.6, 1.1], lie[1].hypot(lie[2]));
+        let t = ((level - 0.42) / 0.42).clamp(0., 1.);
+        lie[0] += strong * LEDGE[0] * (t * t * (3. - 2. * t) - level);
+        let stand = 1. + strong * (6. * t * (1. - t) / 0.42 - 1.);
+        // Gullies follow the slope as it is without them.
+        let slope = lie[1].hypot(lie[2]);
         let mut carved = 0.;
+        let fan = smooth(FANS, lie[0]);
         let full = smooth([0.5, 9.], lie[0]) * smooth([0.5, 6.], lie[3]);
         for (k, [size, deep]) in GULLIES.into_iter().enumerate() {
             let [_, x, y, _] = lie;
             let steep = x.hypot(y).max(0.001);
             let way = [x / steep, y / steep];
             let [rib, change] = stripes(at, way, size, 750 + k as i32);
-            let deep = deep * full * (steep / 1.1).min(1.2);
+            // Some faces are smooth and some are cut deep.
+            let cut = 1. + 0.9 * swell(at, 26., 770 + k as i64);
+            let deep = deep * cut * (1. - 0.45 * strong) * full * (slope / 1.1).min(1.2);
+            let deep = deep * if k == 0 { fan - FAN * (1. - fan) } else { fan };
             carved += deep * rib;
             // The runnels turn down into the gully.
             let across = deep * change * TAU / size;
             lie[1] -= across * way[1];
             lie[2] += across * way[0];
         }
+        lie[1] *= stand;
+        lie[2] *= stand;
         let high = (lie[0] + carved).clamp(0., bank * (0.9 + 0.01 * bank * bank));
         let steep = lie[1].hypot(lie[2]);
         let ragged = 0.6 * swell(at, 5., 746) + 0.4 * swell(at, 1.8, 747);
