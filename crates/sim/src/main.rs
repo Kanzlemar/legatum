@@ -647,11 +647,6 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
     if cli.proxy.is_some() && cli.brain != BrainMode::Scripted {
         return Err("--proxy requires --brain scripted".into());
     }
-    if cli.deals && cli.proxy_start == Some(proxy_benchmark::ProxyStart::War) {
-        return Err(
-            "--deals conflicts with --proxy-start war (legacy all-war disables diplomacy)".into(),
-        );
-    }
     if cli.difficulty_rotation.is_some() && cli.difficulty != legatum_core::AiDifficulty::Normal {
         return Err("--difficulty conflicts with --difficulty-rotation".into());
     }
@@ -706,6 +701,14 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
     }
     if cli.provinces {
         rule_experiments.provinces = true;
+    }
+    if (cli.deals || rule_experiments.missions)
+        && cli.proxy_start == Some(proxy_benchmark::ProxyStart::War)
+    {
+        return Err(
+            "diplomatic deals (--deals or --rules-experiment missions) conflict with --proxy-start war (legacy all-war disables diplomacy)"
+                .into(),
+        );
     }
     let label = sanitize(&cli.label);
     let started_secs = clock::unix_secs();
@@ -1872,6 +1875,29 @@ mod tests {
         .unwrap();
         assert!(
             run(&proxy_war, 1)
+                .unwrap_err()
+                .contains("--proxy-start war")
+        );
+
+        let missions_proxy_war = Cli::try_parse_from([
+            "legatum-sim",
+            "--players",
+            "8",
+            "--proxy",
+            "0",
+            "--proxy-start",
+            "war",
+            "--rules-experiment",
+            "missions",
+            "--games",
+            "1",
+            "--safety-cap",
+            "2",
+        ])
+        .unwrap();
+        assert!(!missions_proxy_war.deals);
+        assert!(
+            run(&missions_proxy_war, 1)
                 .unwrap_err()
                 .contains("--proxy-start war")
         );
