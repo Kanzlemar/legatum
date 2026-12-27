@@ -19,7 +19,7 @@ export function useSettingRows(openSettings: () => void): Destination[] {
   const display = useDisplay();
   // The bar stays open on a switch, so its row shows the new state.
   const toggle = (name: string, aliases: string, on: boolean, set: (on: boolean) => void): Destination => ({
-    label: (on ? 'Turn off ' : 'Turn on ') + name, detail: 'Settings · ' + (on ? 'On' : 'Off'), aliases: aliases + ' on off toggle',
+    name, label: (on ? 'Turn off ' : 'Turn on ') + name, detail: 'Settings · ' + (on ? 'On' : 'Off'), aliases: aliases + ' turn on turn off toggle',
     stays: true, go: () => set(!on),
   });
   // A switch that can't work here opens Settings, which says why.

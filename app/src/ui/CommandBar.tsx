@@ -60,7 +60,7 @@ export function CommandBar({ close, menu, sidebar }: { close(): void; menu(page:
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
       </svg>
-      <input ref={input} role="combobox" aria-label="Find a screen or place" aria-controls="destinations" aria-expanded="true"
+      <input ref={input} role="combobox" aria-label="Find a screen, place or setting" aria-controls="destinations" aria-expanded="true"
         aria-autocomplete="list" aria-activedescendant={active >= 0 ? 'destination-' + active : undefined}
         placeholder="Find a screen, city, empire, unit or setting" value={query} autoComplete="off" spellCheck={false}
         onChange={(e) => { setQuery(e.target.value); setIndex(0); }}
@@ -74,9 +74,9 @@ export function CommandBar({ close, menu, sidebar }: { close(): void; menu(page:
         }} />
       <button onClick={close} aria-label="Close command bar">Esc</button>
     </div>
-    <div role="listbox" id="destinations" aria-label="Destinations">
+    <div role="listbox" id="destinations" aria-label="Results">
       {matches.map((entry, i) => <div key={i} id={'destination-' + i} role="option" aria-selected={i === active}
-        onMouseDown={(e) => e.preventDefault()} onClick={() => choose(entry)}>
+        onMouseDown={(e) => e.preventDefault()} onClick={() => { setIndex(i); choose(entry); }}>
         <strong>{entry.label}</strong><span>{entry.detail}</span>
       </div>)}
     </div>

@@ -59,3 +59,21 @@ it('lists Settings first, then its switches', async () => {
   await userEvent.keyboard('{Enter}');
   expect(menu).toHaveBeenCalledWith('settings');
 });
+
+it('keeps a changed setting under the highlight, so Enter again changes it back', async () => {
+  const selected = () => screen.getByRole('option', { selected: true }).textContent;
+  for (const query of ['turn off', 'turn on']) {
+    await search(query);
+    const before = selected();
+    await userEvent.keyboard('{Enter}');
+    expect(selected()).not.toBe(before);
+    await userEvent.keyboard('{Enter}');
+    expect(selected()).toBe(before);
+  }
+});
+
+it('selects a clicked setting', async () => {
+  await search('settings');
+  await userEvent.click(screen.getByText('Turn off sound'));
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain('Turn on sound');
+});
