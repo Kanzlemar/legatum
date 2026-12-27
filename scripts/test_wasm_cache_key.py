@@ -165,39 +165,47 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
 
 
     def test_key_ignores_worktree_orchestration_env_vars(self):
-        base_cmd = [
-            sys.executable,
-            str(SCRIPT),
-            "--crate",
-            "legatum-wasm",
-            "--profile-args=--profile wasm-ci",
-            "--no-opt=1",
-            "--script",
-            "scripts/build-wasm.sh",
-        ]
-        env1 = os.environ.copy()
-        env1["CARGO_TARGET_DIR"] = "/tmp/target-alpha"
-        env1["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-alpha"
-        env1["CARGO_BUILD_JOBS"] = "4"
-        env1["RUST_TEST_THREADS"] = "2"
-        env1["RUSTC_WRAPPER"] = ""
-        env1.pop("RUSTFLAGS", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_bin = pathlib.Path(tmp) / "bin"
+            stub_bin.mkdir()
+            stub = stub_bin / "wasm-pack"
+            stub.write_text("#!/usr/bin/env bash\necho 'wasm-pack 0.15.0'\n", encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-        env2 = env1.copy()
-        env2["CARGO_TARGET_DIR"] = "/tmp/target-beta"
-        env2["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-beta"
-        env2["CARGO_BUILD_JOBS"] = "8"
-        env2["RUST_TEST_THREADS"] = "6"
-        env2["RUSTC_WRAPPER"] = shutil.which("env") or ""
+            base_cmd = [
+                sys.executable,
+                str(SCRIPT),
+                "--crate",
+                "legatum-wasm",
+                "--profile-args=--profile wasm-ci",
+                "--no-opt=1",
+                "--script",
+                "scripts/build-wasm.sh",
+            ]
+            env1 = os.environ.copy()
+            env1["PATH"] = f"{stub_bin}:{env1.get('PATH', '')}"
+            env1["CARGO_TARGET_DIR"] = "/tmp/target-alpha"
+            env1["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-alpha"
+            env1["CARGO_BUILD_JOBS"] = "4"
+            env1["RUST_TEST_THREADS"] = "2"
+            env1["RUSTC_WRAPPER"] = ""
+            env1.pop("RUSTFLAGS", None)
 
-        env3 = env1.copy()
-        env3["RUSTFLAGS"] = "-C target-feature=+simd128"
+            env2 = env1.copy()
+            env2["CARGO_TARGET_DIR"] = "/tmp/target-beta"
+            env2["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-beta"
+            env2["CARGO_BUILD_JOBS"] = "8"
+            env2["RUST_TEST_THREADS"] = "6"
+            env2["RUSTC_WRAPPER"] = shutil.which("env") or ""
 
-        k1 = subprocess.check_output(base_cmd, cwd=ROOT, env=env1, text=True).strip()
-        k2 = subprocess.check_output(base_cmd, cwd=ROOT, env=env2, text=True).strip()
-        k3 = subprocess.check_output(base_cmd, cwd=ROOT, env=env3, text=True).strip()
-        self.assertEqual(k1, k2)
-        self.assertNotEqual(k1, k3)
+            env3 = env1.copy()
+            env3["RUSTFLAGS"] = "-C target-feature=+simd128"
+
+            k1 = subprocess.check_output(base_cmd, cwd=ROOT, env=env1, text=True).strip()
+            k2 = subprocess.check_output(base_cmd, cwd=ROOT, env=env2, text=True).strip()
+            k3 = subprocess.check_output(base_cmd, cwd=ROOT, env=env3, text=True).strip()
+            self.assertEqual(k1, k2)
+            self.assertNotEqual(k1, k3)
 
 
 if __name__ == "__main__":
