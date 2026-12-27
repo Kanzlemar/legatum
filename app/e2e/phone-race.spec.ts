@@ -478,7 +478,7 @@ for (const size of SIZES) test.describe(`Victory race at ${size.width}×${size.h
     const line = page.getByTestId('empire-answered');
     await expect(line).toContainText('Accept Open Borders: when you end the turn');
     await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0);
-    await shot(page, `offer-answered-${size.width}`);
+    await shot(page, `offer-accepted-${size.width}`);
     await tapTop(page, line.getByRole('button', { name: 'Cancel' }));
     await expect(page.getByTestId('empire-offer')).toBeVisible();
   });
