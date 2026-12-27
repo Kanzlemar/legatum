@@ -180,6 +180,6 @@ it('when their offer can’t be accepted, nothing points back to accepting it', 
   expect(primaries()).toEqual(['answer-counter']);
   click('answer-counter');
   more('deal-you-give', '10 Gold less');
-  expect($('deal-verdict')!.textContent).toContain('You can’t accept theirs now either.');
+  expect($('deal-verdict')!.textContent).toContain('You can’t accept it now either.');
   expect(primaries()).toEqual([]);
 });

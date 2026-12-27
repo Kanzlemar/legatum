@@ -233,7 +233,7 @@ export function useDealDraft(view: PlayerView, team: TeamId, init: { kind?: Trea
   // Beside their own open offer, a refusal is of the change, not of the agreement they just offered.
   const verdict: DealVerdict | null = bestIsTheirs ? { tone: 'no', strong: `${dealSubject(view, team)} want more.`, text: 'Their own offer is their best price.' }
     : theirs0 && kind === theirs0.kind && answer === 'no' && !noGoldPrice && quote.status === 'done'
-      ? { tone: 'no', strong: `${dealSubject(view, team)} won’t change this offer right now.`, text: quote.quote.reason ?? (canAcceptTheirs ? 'You can still accept it as it is.' : 'You can’t accept theirs now either.') } : verdict0;
+      ? { tone: 'no', strong: `${dealSubject(view, team)} won’t change this offer right now.`, text: quote.quote.reason ?? (canAcceptTheirs ? 'You can still accept it as it is.' : 'You can’t accept it now either.') } : verdict0;
   const order = action && !blocked ? withDealTerms(action.order, gold, gpt, resources, food) : null;
   const countering = !!theirs0 && (kind !== theirs0.kind || termsKey(gold, gpt, food, resources) !== termsKey(theirs0.gold, theirs0.gpt, theirs0.food, theirs0.resources));
   const draft: Omit<DealDraft, 'sides'> = {

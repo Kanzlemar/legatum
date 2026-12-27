@@ -1220,7 +1220,7 @@
     },
     {
      "k": "p",
-     "t": "When a rival leads the next team by 3 VP or more, or is close to winning, the Victory race shows a Coalition section. Its button joins the coalition against it: **Join the coalition**, or **Declare War and join** if others already fight it, which declares War on it and offers each of them an Alliance. Each Alliance has its usual cost. If nobody fights it yet, you join next turn without declaring War."
+     "t": "When a rival leads the next team by 3 VP or more, or is close to winning, the Victory race shows a Coalition section. Its button joins the coalition against it: **Join the coalition**, or **Declare War and join** if others already fight it, which declares War on it and offers each of them an Alliance. It makes no offer to an empire whose own offer to you is waiting. Each Alliance has its usual cost. If nobody fights it yet, you join next turn without declaring War."
     },
     {
      "k": "h",
