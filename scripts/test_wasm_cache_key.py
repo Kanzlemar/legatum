@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/wasm-cache-key.py and cached wrapper scripts."""
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -7,10 +8,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "wasm-cache-key.py"
+
+_SPEC = importlib.util.spec_from_file_location("wasm_cache_key", SCRIPT)
+wasm_cache_key = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(wasm_cache_key)
 
 
 class WasmCacheKeyTests(unittest.TestCase):
@@ -164,14 +170,28 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
                     shutil.move(str(backup), str(pkg_dir))
 
 
+    def _make_stub_wasm_pack(self, tmp_path):
+        stub_bin = tmp_path / "bin"
+        stub_bin.mkdir(exist_ok=True)
+        stub = stub_bin / "wasm-pack"
+        stub.write_text("#!/usr/bin/env bash\necho 'wasm-pack 0.15.0'\n", encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return stub_bin
+
+    def _make_valid_stage(self, parent, name, content):
+        stage = parent / name
+        pkg = stage / "pkg"
+        pkg.mkdir(parents=True)
+        f = pkg / "legatum_bg.wasm"
+        f.write_bytes(content)
+        digest = wasm_cache_key.hashlib.sha256(content).hexdigest()
+        (stage / "manifest").write_text(f"{digest}  ./legatum_bg.wasm\n", encoding="utf-8")
+        (stage / "key").write_text("deadbeef\n", encoding="utf-8")
+        return stage
+
     def test_key_ignores_worktree_orchestration_env_vars(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stub_bin = pathlib.Path(tmp) / "bin"
-            stub_bin.mkdir()
-            stub = stub_bin / "wasm-pack"
-            stub.write_text("#!/usr/bin/env bash\necho 'wasm-pack 0.15.0'\n", encoding="utf-8")
-            stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
+            stub_bin = self._make_stub_wasm_pack(pathlib.Path(tmp))
             base_cmd = [
                 sys.executable,
                 str(SCRIPT),
@@ -188,7 +208,9 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             env1["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-alpha"
             env1["CARGO_BUILD_JOBS"] = "4"
             env1["RUST_TEST_THREADS"] = "2"
-            env1["RUSTC_WRAPPER"] = ""
+            env1["CARGO_TERM_COLOR"] = "always"
+            env1.pop("RUSTC_WRAPPER", None)
+            env1.pop("RUSTC_WORKSPACE_WRAPPER", None)
             env1.pop("RUSTFLAGS", None)
 
             env2 = env1.copy()
@@ -196,7 +218,7 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             env2["CARGO_BUILD_TARGET_DIR"] = "/tmp/target-beta"
             env2["CARGO_BUILD_JOBS"] = "8"
             env2["RUST_TEST_THREADS"] = "6"
-            env2["RUSTC_WRAPPER"] = shutil.which("env") or ""
+            env2["CARGO_TERM_COLOR"] = "never"
 
             env3 = env1.copy()
             env3["RUSTFLAGS"] = "-C target-feature=+simd128"
@@ -206,6 +228,221 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             k3 = subprocess.check_output(base_cmd, cwd=ROOT, env=env3, text=True).strip()
             self.assertEqual(k1, k2)
             self.assertNotEqual(k1, k3)
+
+    def test_key_distinguishes_custom_rustc_wrapper_and_flag_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            stub_bin = self._make_stub_wasm_pack(tmp_path)
+            wrapper = tmp_path / "sccache"
+            wrapper.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [ "${1:-}" = "--version" ]; then echo "sccache 0.19.0"; exit 0; fi\n'
+                'exec "$@" -C target-feature=+simd128\n',
+                encoding="utf-8",
+            )
+            wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            base_cmd = [
+                sys.executable,
+                str(SCRIPT),
+                "--crate",
+                "legatum-wasm",
+                "--profile-args=--profile wasm-ci",
+                "--no-opt=1",
+                "--script",
+                "scripts/build-wasm.sh",
+            ]
+            env_unwrapped = os.environ.copy()
+            env_unwrapped["PATH"] = f"{stub_bin}:{env_unwrapped.get('PATH', '')}"
+            env_unwrapped.pop("RUSTC_WRAPPER", None)
+            env_unwrapped.pop("RUSTC_WORKSPACE_WRAPPER", None)
+
+            env_empty = env_unwrapped.copy()
+            env_empty["RUSTC_WRAPPER"] = ""
+            env_empty["RUSTC_WORKSPACE_WRAPPER"] = ""
+
+            env_custom = env_unwrapped.copy()
+            env_custom["RUSTC_WRAPPER"] = str(wrapper)
+
+            env_workspace = env_unwrapped.copy()
+            env_workspace["RUSTC_WORKSPACE_WRAPPER"] = str(wrapper)
+
+            k_unwrapped = subprocess.check_output(base_cmd, cwd=ROOT, env=env_unwrapped, text=True).strip()
+            k_empty = subprocess.check_output(base_cmd, cwd=ROOT, env=env_empty, text=True).strip()
+            k_custom = subprocess.check_output(base_cmd, cwd=ROOT, env=env_custom, text=True).strip()
+            k_workspace = subprocess.check_output(base_cmd, cwd=ROOT, env=env_workspace, text=True).strip()
+
+            # Empty wrapper equals unwrapped, but a custom script (even named `sccache`) must NOT collide.
+            self.assertEqual(k_unwrapped, k_empty)
+            self.assertFalse(wasm_cache_key.is_verified_transparent_wrapper(str(wrapper)))
+            self.assertNotEqual(k_unwrapped, k_custom)
+            self.assertNotEqual(k_unwrapped, k_workspace)
+
+            # Editing the wrapper's injected flags changes its hashed contents and therefore the key.
+            wrapper.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [ "${1:-}" = "--version" ]; then echo "sccache 0.19.0"; exit 0; fi\n'
+                'exec "$@" -C opt-level=s\n',
+                encoding="utf-8",
+            )
+            k_custom_v2 = subprocess.check_output(base_cmd, cwd=ROOT, env=env_custom, text=True).strip()
+            self.assertNotEqual(k_custom, k_custom_v2)
+
+            # A verified native sccache binary (if installed on this host) normalizes to unwrapped.
+            real_sccache = shutil.which("sccache")
+            if real_sccache and wasm_cache_key.is_verified_transparent_wrapper(real_sccache):
+                env_sccache = env_unwrapped.copy()
+                env_sccache["RUSTC_WRAPPER"] = real_sccache
+                k_sccache = subprocess.check_output(base_cmd, cwd=ROOT, env=env_sccache, text=True).strip()
+                self.assertEqual(k_unwrapped, k_sccache)
+
+    def test_publish_concurrent_race_has_no_nested_temp_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = pathlib.Path(tmp)
+            dest = cache_dir / "engine-racekey"
+            stage_a = self._make_valid_stage(cache_dir, ".tmp-engine-a", b"payload-a")
+            stage_b = self._make_valid_stage(cache_dir, ".tmp-engine-b", b"payload-b")
+            barrier = threading.Barrier(2)
+            results = []
+            errors = []
+
+            def worker(stage):
+                try:
+                    res = wasm_cache_key.publish_entry(stage, dest, pre_rename_hook=barrier.wait)
+                    results.append(res)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=worker, args=(stage_a,))
+            t2 = threading.Thread(target=worker, args=(stage_b,))
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(sorted(results), ["kept_existing", "published"])
+            self.assertTrue(wasm_cache_key.is_valid_cache_entry(dest))
+            # Neither publisher may nest its temp directory inside dest or leave stray temps behind.
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["key", "manifest", "pkg"])
+            self.assertEqual(sorted(p.name for p in cache_dir.iterdir()), ["engine-racekey"])
+
+    def test_publish_recovers_from_incomplete_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = pathlib.Path(tmp)
+            for case in ("empty_dir", "missing_manifest", "corrupt_manifest"):
+                dest = cache_dir / f"engine-{case}"
+                dest.mkdir()
+                if case == "missing_manifest":
+                    (dest / "pkg").mkdir()
+                    (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"partial")
+                elif case == "corrupt_manifest":
+                    (dest / "pkg").mkdir()
+                    (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"actual")
+                    (dest / "manifest").write_text("0" * 64 + "  ./legatum_bg.wasm\n", encoding="utf-8")
+
+                stage = self._make_valid_stage(cache_dir, f".tmp-{case}", b"good-payload")
+                res = wasm_cache_key.publish_entry(stage, dest)
+                self.assertEqual(res, "published")
+                self.assertTrue(wasm_cache_key.is_valid_cache_entry(dest))
+                self.assertEqual((dest / "pkg" / "legatum_bg.wasm").read_bytes(), b"good-payload")
+                self.assertEqual(sorted(p.name for p in dest.iterdir()), ["key", "manifest", "pkg"])
+
+    def test_build_map_web_wrapper_caches_and_recovers_incomplete_entry(self):
+        pkg_dir = ROOT / "app" / "src" / "wasm-pkg"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            backup = None
+            if pkg_dir.exists():
+                backup = tmp_path / "pkg-backup"
+                shutil.move(str(pkg_dir), str(backup))
+
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            calls_log = tmp_path / "map-calls.log"
+            stub = stub_bin / "wasm-pack"
+            stub.write_text(
+                f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "--version" ]; then
+  echo "wasm-pack 0.15.0"
+  exit 0
+fi
+printf '%s\\n' "$*" >> {str(calls_log)!r}
+out_dir=""
+out_name=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--out-dir" ]; then out_dir="$arg"; fi
+  if [ "$prev" = "--out-name" ]; then out_name="$arg"; fi
+  prev="$arg"
+done
+crate_dir="$2"
+target_dir="$crate_dir/$out_dir"
+mkdir -p "$target_dir"
+printf 'map-js-%s\\n' "$*" > "$target_dir/$out_name.js"
+printf 'map-wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
+""",
+                encoding="utf-8",
+            )
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            cache_dir = tmp_path / "wasm-cache"
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+            env["LEGATUM_WASM_CACHE_DIR"] = str(cache_dir)
+            env.pop("LEGATUM_PLAYTEST_PROFILE", None)
+            env.pop("LEGATUM_CI_PROFILE", None)
+            env.pop("LEGATUM_WASM_NO_OPT", None)
+
+            try:
+                # 1. Pre-populate an incomplete cache entry (missing manifest) and verify publish recovers it.
+                map_key = subprocess.check_output(
+                    [
+                        sys.executable,
+                        str(SCRIPT),
+                        "--crate",
+                        "legatum-map-web",
+                        "--profile-args=--profile wasm-release",
+                        "--no-opt=0",
+                        "--script",
+                        "scripts/build-map-web.sh",
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    text=True,
+                ).strip()
+                broken = cache_dir / f"map-{map_key}"
+                (broken / "pkg").mkdir(parents=True)
+                (broken / "pkg" / "stale.wasm").write_bytes(b"stale")
+
+                subprocess.run(
+                    ["bash", "scripts/build-map-web.sh", "--map-only"],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(len(calls_log.read_text().splitlines()), 1)
+                self.assertTrue(wasm_cache_key.is_valid_cache_entry(broken))
+
+                # 2. Second invocation restores from the recovered cache without running wasm-pack.
+                r2 = subprocess.run(
+                    ["bash", "scripts/build-map-web.sh", "--map-only"],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("restored 3D map WASM package from exact-input cache", r2.stdout)
+                self.assertEqual(len(calls_log.read_text().splitlines()), 1)
+            finally:
+                if pkg_dir.exists():
+                    shutil.rmtree(pkg_dir)
+                if backup is not None and backup.exists():
+                    shutil.move(str(backup), str(pkg_dir))
 
 
 if __name__ == "__main__":

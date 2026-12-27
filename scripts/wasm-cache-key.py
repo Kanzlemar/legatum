@@ -13,13 +13,16 @@ Note: intentionally omits `git rev-parse HEAD` (`LEGATUM_ENGINE_COMMIT` in `crat
 commits can reuse cached CI WASM builds; production deploys (`deploy-web.yml`) never set `LEGATUM_WASM_CACHE_DIR`.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import uuid
 
 INCLUDE_SIMPLE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*,?\s*\)')
 INCLUDE_MANIFEST = re.compile(
@@ -28,8 +31,134 @@ INCLUDE_MANIFEST = re.compile(
 ENV_KEEP = re.compile(r'^(CARGO|RUST|LEGATUM_WASM|CC=|CXX=|AR=|CFLAGS=|CXXFLAGS=|LDFLAGS=|PKG_CONFIG)')
 ENV_SKIP = re.compile(
     r'^(?:LEGATUM_WASM_CACHE_(?:DIR|PRUNE)|CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|'
-    r'CARGO_BUILD_JOBS|RUST_TEST_THREADS|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_TERM_[A-Z0-9_]+)='
+    r'CARGO_BUILD_JOBS|RUST_TEST_THREADS|CARGO_TERM_[A-Z0-9_]+)='
 )
+WRAPPER_VARS = ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
+SCCACHE_VERSION_RE = re.compile(r'^sccache\s+\d+\.\d+')
+
+
+def is_verified_transparent_wrapper(value):
+    """Return True only for a verified native `sccache` executable (never arbitrary scripts)."""
+    if not value:
+        return False
+    resolved = shutil.which(value)
+    if not resolved:
+        return False
+    path = pathlib.Path(resolved).resolve()
+    if path.name.lower() not in ("sccache", "sccache.exe") or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4)
+        # Never treat a script wrapper (#!) as transparent; scripts can mutate rustc flags.
+        if head.startswith(b"#!"):
+            return False
+        res = subprocess.run([str(path), "--version"], check=True, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(SCCACHE_VERSION_RE.match(res.stdout.strip()))
+
+
+def hash_manifest_map(pkg_dir):
+    """Return `{rel_posix_path: sha256_hex}` for every file under `pkg_dir`, or None if invalid."""
+    pkg_dir = pathlib.Path(pkg_dir)
+    if not pkg_dir.is_dir():
+        return None
+    out = {}
+    for p in pkg_dir.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(pkg_dir).as_posix()
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def parse_manifest_map(text):
+    """Parse `sha256sum` / `shasum -a 256` output into `{rel_posix_path: sha256_hex}`."""
+    out = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            return None
+        digest, rel = parts[0].lower(), parts[1].lstrip("*").strip()
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            return None
+        if rel.startswith("./"):
+            rel = rel[2:]
+        out[rel] = digest
+    return out
+
+
+def is_valid_cache_entry(entry_dir):
+    """Return True iff `entry_dir` contains a non-empty `pkg/` matching its `manifest`."""
+    entry_dir = pathlib.Path(entry_dir)
+    pkg_dir = entry_dir / "pkg"
+    manifest_file = entry_dir / "manifest"
+    if not pkg_dir.is_dir() or not manifest_file.is_file():
+        return False
+    try:
+        expected = parse_manifest_map(manifest_file.read_text("utf-8"))
+    except OSError:
+        return False
+    if not expected:
+        return False
+    actual = hash_manifest_map(pkg_dir)
+    return actual is not None and actual == expected
+
+
+def remove_path(path):
+    path = pathlib.Path(path)
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def publish_entry(stage_dir, dest_dir, *, pre_rename_hook=None):
+    """Atomically publish `stage_dir` to exact destination `dest_dir`.
+
+    Uses `os.rename(stage, dest)` so a concurrent publisher can never nest `stage_dir`
+    inside an already-published `dest_dir`. Distinguishes a valid winning entry from an
+    incomplete/corrupt pre-existing directory (quarantining and replacing the latter),
+    and re-raises unexpected filesystem errors after cleaning up `stage_dir`.
+    """
+    stage = pathlib.Path(stage_dir)
+    dest = pathlib.Path(dest_dir)
+    if not is_valid_cache_entry(stage):
+        remove_path(stage)
+        raise RuntimeError(f"refusing to publish incomplete cache stage: {stage}")
+
+    try:
+        for attempt in range(2):
+            if pre_rename_hook is not None and attempt == 0:
+                pre_rename_hook()
+            try:
+                os.rename(stage, dest)
+                return "published"
+            except OSError as err:
+                if err.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR):
+                    raise
+                if is_valid_cache_entry(dest):
+                    remove_path(stage)
+                    return "kept_existing"
+                if attempt == 1:
+                    raise
+                # Incomplete or corrupt existing entry: quarantine it atomically and retry once.
+                stale = dest.parent / f".stale-{dest.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                try:
+                    os.rename(dest, stale)
+                except FileNotFoundError:
+                    pass
+                else:
+                    remove_path(stale)
+        raise RuntimeError(f"failed to publish cache entry to {dest}")
+    except BaseException:
+        remove_path(stage)
+        raise
 
 
 def run_text(cmd, *, optional=False):
@@ -148,7 +277,21 @@ def compute_key(root, crate_name, profile_args, no_opt, script_paths):
     if no_opt == "1":
         digest.update(b"wasm-opt=disabled\n")
     for k in sorted(os.environ):
-        entry = f"{k}={os.environ[k]}"
+        val = os.environ[k]
+        if k in WRAPPER_VARS:
+            stripped = val.strip()
+            if not stripped or is_verified_transparent_wrapper(stripped):
+                continue
+            digest.update(f"{k}={val}\n".encode())
+            resolved = shutil.which(stripped)
+            if resolved:
+                try:
+                    wbytes = pathlib.Path(resolved).read_bytes()
+                    digest.update(f"{k}_sha256={hashlib.sha256(wbytes).hexdigest()}\n".encode())
+                except OSError:
+                    pass
+            continue
+        entry = f"{k}={val}"
         if ENV_KEEP.match(entry) and not ENV_SKIP.match(entry):
             digest.update(entry.encode())
             digest.update(b"\n")
@@ -157,12 +300,18 @@ def compute_key(root, crate_name, profile_args, no_opt, script_paths):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--crate", required=True)
-    ap.add_argument("--profile-args", required=True)
+    ap.add_argument("--publish", nargs=2, metavar=("STAGE", "DEST"))
+    ap.add_argument("--crate")
+    ap.add_argument("--profile-args")
     ap.add_argument("--no-opt", default="0")
     ap.add_argument("--script", action="append", default=[])
     ap.add_argument("--list-files", action="store_true")
     args = ap.parse_args()
+    if args.publish:
+        publish_entry(args.publish[0], args.publish[1])
+        return
+    if not args.crate or args.profile_args is None:
+        ap.error("--crate and --profile-args are required unless --publish is set")
     root = pathlib.Path.cwd()
     if args.list_files:
         for f in input_files(root, args.crate, args.script):
