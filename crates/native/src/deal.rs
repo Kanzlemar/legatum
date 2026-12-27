@@ -487,7 +487,7 @@ pub fn deal_page(view: &PlayerView, orders: &[Order], d: &Draft, quote: &mut Ask
         offer_filled: offer_enabled && !ask && !doomed,
         offer_enabled,
         when: if when.is_some() && theirs_open {
-            Some("Sending this ends their offer to you.".into())
+            Some("Sending a counter-offer ends their offer.".into())
         } else {
             when.filter(|_| !doomed)
                 .map(|a| format!("If accepted, can start on turn {}.", a.effective_turn))

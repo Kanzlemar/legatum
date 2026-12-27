@@ -12,6 +12,8 @@
 .at-face { --pw: 100px; --ph: 125px; }
 .at-party .dt-side { min-height: 125px; box-sizing: border-box; padding: 0; background: none; }
 .at-card .dt-side h2 { font: 700 13px/1.25 var(--sans); letter-spacing: 0; text-transform: none; }
+.at-card .dt-add { margin-top: 0; }
+.at-kinds { margin-bottom: 10px; }
 .at-sign, .at-term { margin: 0; font: 600 16px/1.35 var(--sans); color: var(--ink); }
 .at-sign { display: flex; align-items: flex-start; gap: 7px; }
 .at-sign .te { flex: none; margin-top: 2px; }
@@ -29,3 +31,5 @@
 .at-card .pt-actions > :last-child { margin-left: auto; }
 .at-card .pt-actions .kbd { margin-left: 8px; }
 @media (min-height: 800px) { .pt-deal-card.dt-card.at-card { height: 580px; } .at-face { --pw: 140px; --ph: 175px; } .at-party .dt-side { min-height: 175px; } }
+/* A laptop window: smaller faces while countering leave room for what the treaty does. */
+@media (max-height: 799px) { .at-card[data-editing] .at-face { --pw: 80px; --ph: 100px; } .at-card[data-editing] .at-party .dt-side { min-height: 100px; } }

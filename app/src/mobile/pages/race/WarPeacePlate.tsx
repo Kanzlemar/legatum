@@ -143,6 +143,6 @@ export function PeaceTalksPlate({ view, proposal, onClose, onCounter }: { view: 
       {offerForecast(proposal, view, accept).map((l) => <Row key={l.text} icon={l.icon ?? TONE_ICON[l.tone]} bad={l.tone === 'cost'}>{l.text}{/[.!?]$/.test(l.text) ? '' : '.'}</Row>)}
     </ul>
     {accept?.blocked_reason && <p className="m-vr-why" data-testid="peace-blocked">Can’t accept now: {accept.blocked_reason}</p>}
-    <p className="m-mut m-offer-when">Answer by turn {proposal.respond_by}. Peace starts next turn. Sending a counter-offer ends their offer.</p>
+    <p className="m-mut m-offer-when">Answer by turn {proposal.respond_by}; Peace starts next turn. Sending a counter-offer ends their offer.</p>
   </Plate>;
 }

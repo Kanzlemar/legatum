@@ -6,7 +6,7 @@
  */
 import { replyReason, replyScore } from './diplomaticReplies';
 import type { Event, Order, PeaceProposal, PlayerView, TeamId } from './types';
-import { diplomacySlot, sameDiplomaticAction, treatyLabel } from './diplomacy';
+import { diplomacySlot, incomingOffers, sameDiplomaticAction, treatyLabel } from './diplomacy';
 import { declaredWarTeams, empireTitle } from './empires';
 import { possessiveName } from './plural';
 import { withThe } from './resources';
@@ -101,4 +101,10 @@ export function replacesText(view: PlayerView, orders: readonly Order[], order: 
   if (slot === null) return null;
   const queued = orders.find((o) => diplomacySlot(view, o) === slot && !sameDiplomaticAction(o, order));
   return queued ? `Replaces ${queuedNoun(view, queued)}` : null;
+}
+
+/** What a one-click offer to `team` would end: "Ends their Alliance offer to you". Null when none of theirs waits. */
+export function endsTheirOffer(view: PlayerView, team: TeamId): string | null {
+  const theirs = incomingOffers(view).find((p) => p.from === team);
+  return theirs ? `Ends their ${treatyLabel(theirs.kind)} offer to you` : null;
 }

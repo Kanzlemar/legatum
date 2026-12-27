@@ -128,6 +128,8 @@ export interface DealDraft {
   countering: boolean;
   /** They want more than these terms, and their own offer is already the best they would take. */
   bestIsTheirs: boolean;
+  /** Their offer can be accepted now, so going back to it is worth pointing to. */
+  canAcceptTheirs: boolean;
   /** Put their own terms back on the table. */
   reset(): void;
   /** What would it take?: set the Gold to their price. */
@@ -227,14 +229,15 @@ export function useDealDraft(view: PlayerView, team: TeamId, init: { kind?: Trea
     ? (unpayable ? { tone: 'muted' as const, text: ROAD_REQUIRED } : noGoldPrice ? noGoldVerdict : dealVerdict(view, team, kind, gold, gpt, food !== 0 || resources.length > 0, quote)) : null;
   const sameButGold = !!theirs0 && kind === theirs0.kind && termsKey(0, gpt, food, resources) === termsKey(0, theirs0.gpt, theirs0.food, theirs0.resources);
   const bestIsTheirs = answer === 'more' && sameButGold && price === theirs0!.gold;
+  const canAcceptTheirs = !!init.offer && view.diplomacy.actions.some((a) => a.order.type === 'RespondToProposal' && a.order.proposal === init.offer!.id && a.order.accept && !a.blocked_reason);
   // Beside their own open offer, a refusal is of the change, not of the agreement they just offered.
-  const verdict: DealVerdict | null = bestIsTheirs ? { tone: 'no', strong: `${dealSubject(view, team)} want more.`, text: 'Their own offer is the best they would take.' }
+  const verdict: DealVerdict | null = bestIsTheirs ? { tone: 'no', strong: `${dealSubject(view, team)} want more.`, text: 'Their own offer is their best price.' }
     : theirs0 && kind === theirs0.kind && answer === 'no' && !noGoldPrice && quote.status === 'done'
-      ? { tone: 'no', strong: `${dealSubject(view, team)} won’t change this offer right now.`, text: quote.quote.reason ?? 'You can still accept it as it is.' } : verdict0;
+      ? { tone: 'no', strong: `${dealSubject(view, team)} won’t change this offer right now.`, text: quote.quote.reason ?? (canAcceptTheirs ? 'You can still accept it as it is.' : 'You can’t accept theirs now either.') } : verdict0;
   const order = action && !blocked ? withDealTerms(action.order, gold, gpt, resources, food) : null;
   const countering = !!theirs0 && (kind !== theirs0.kind || termsKey(gold, gpt, food, resources) !== termsKey(theirs0.gold, theirs0.gpt, theirs0.food, theirs0.resources));
   const draft: Omit<DealDraft, 'sides'> = {
-    countering, bestIsTheirs, order,
+    countering, bestIsTheirs, canAcceptTheirs, order,
     reset: () => { if (theirs0) { setKind(theirs0.kind); setGold(theirs0.gold); setGpt(theirs0.gpt); setFood(theirs0.food); setResources(theirs0.resources); } },
     connected,
     ourFood: food > 0 || (connected && food === 0 && spareFood > 0) ? {

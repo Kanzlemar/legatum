@@ -79,7 +79,7 @@ it('says when their own offer is already the best they would take, and leads bac
   act(() => useGame.getState().set({ diplomacyTakeover: { mode: 'offer', id: 7 } }));
   click('answer-counter');
   more('deal-you-give', '10 Gold less');
-  expect($('deal-verdict')!.textContent).toContain('Their own offer is the best they would take.');
+  expect($('deal-verdict')!.textContent).toContain('Their own offer is their best price.');
   expect(primaries()).toEqual(['answer-back']);
   click('answer-back');
   // Their terms are back, unchanged, with Accept as the one filled button.
@@ -146,4 +146,40 @@ it('phone: Counter-offer on the Peace plate opens the deal page, and back return
   click('deal-propose');
   expect(orders()).toEqual([expect.objectContaining({ type: 'ProposeTreaty', to: 1, kind: 'Peace', gold: 30 })]);
   expect([$('peace-plate'), $('deal-page')]).toEqual([null, null]);
+});
+
+it('the second click of a double click never answers the next offer unread', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1_000_000);
+  const view = await start({ kind: 'OpenBorders' });
+  const next = { ...view.diplomacy.proposals[0]!, id: 8, kind: 'Alliance' as const };
+  const reply = view.diplomacy.actions.filter((a) => a.order.type === 'RespondToProposal' && a.order.proposal === 7);
+  const twice = { ...view, diplomacy: { ...view.diplomacy, proposals: [view.diplomacy.proposals[0]!, next],
+    actions: [...view.diplomacy.actions, ...reply.map((a) => ({ ...a, order: { ...a.order, proposal: 8 } as typeof a.order }))] } };
+  useGame.setState({ views: [twice], diplomacyOpen: false, diplomacyTakeover: { mode: 'offer', id: 7 } });
+  act(() => root.render(<PeaceTalks />));
+  click('answer-decline');
+  act(() => useGame.setState({ diplomacyTakeover: { mode: 'offer', id: 8 } }));
+  const before = orders();
+  click('answer-decline'); click('answer-later');
+  expect(orders()).toEqual(before);
+  expect($('answer-table')).not.toBeNull();
+  now.mockReturnValue(1_000_500);
+  click('answer-later');
+  expect($('answer-table')).toBeNull();
+  now.mockRestore();
+});
+
+it('when their offer can’t be accepted, nothing points back to accepting it', async () => {
+  const view = await start({ kind: 'OpenBorders', gold: -40 });
+  const accept = view.diplomacy.actions.find((a) => a.order.type === 'RespondToProposal' && a.order.accept)!;
+  accept.blocked_reason = 'Accepting this offer costs 40 Gold; you have 30';
+  quote = { acceptable: false, gold: 0, affordable: true };
+  act(() => root.render(<><DiplomacyPanel /><PeaceTalks /></>));
+  click('answer-open');
+  expect($('answer-blocked')!.textContent).toBe('Can’t accept now: Accepting this offer costs 40 Gold; you have 30.');
+  expect(primaries()).toEqual(['answer-counter']);
+  click('answer-counter');
+  more('deal-you-give', '10 Gold less');
+  expect($('deal-verdict')!.textContent).toContain('You can’t accept theirs now either.');
+  expect(primaries()).toEqual([]);
 });

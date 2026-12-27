@@ -6,7 +6,7 @@ import { isNoGoldPlayer } from './data';
 import { ROAD_REQUIRED, roadTo, bordersOpen, clampDealGold, dealsOn, eligibleTeamRecipients, freeExportableResource, freeGold, freeGpt, MAX_DEAL_GPT, pendingOutgoingResources, spareSupplyOf, theirExportableResource } from './deals';
 import { relationWith, sameDiplomaticAction, withoutOrdersTo } from './diplomacy';
 import { empireMembers, headNamesIfMet, isTeamAlive, upkeepPrice, upkeepWaiver } from './empires';
-import { hiddenEmpire, OUTSTANDING, pendingOffer, pendingOfferReason, replacesText } from './offerStatus';
+import { hiddenEmpire, endsTheirOffer, OUTSTANDING, pendingOffer, pendingOfferReason, replacesText } from './offerStatus';
 import { STRATEGIC_RESOURCES } from './resources';
 import { thousands } from './score';
 import type { DealSuggestion, DiplomaticAction, Order, PlayerView, Relation, Resource, ResourceTerm, TeamId, TreatyKind } from './types';
@@ -630,7 +630,7 @@ export function buildResourceTradeRows(
     );
     const replaces = view.finished
       ? null
-      : (replacesText(view, orders, action.order) ?? (otherQueuedTrade ? describeReplacedTrade(otherQueuedTrade) : null));
+      : (replacesText(view, orders, action.order) ?? (otherQueuedTrade ? describeReplacedTrade(otherQueuedTrade) : endsTheirOffer(view, team)));
 
     const baseRow = {
       team,

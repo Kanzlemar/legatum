@@ -296,8 +296,15 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
     // Answering the first opens the second, and keeps the first answer.
     const card = page.getByTestId('answer-call'), headline = card.locator('h1');
     const first = await headline.textContent();
-    await card.getByTestId('answer-decline').click();
+    // A double click answers only the call it was meant for: the second opens under the pointer and is left alone.
+    await card.getByTestId('answer-decline').dblclick();
     await expect(headline).not.toHaveText(first!);
+    const replies = () => page.evaluate(() => {
+      const s = (window as unknown as { legatum: { getState(): { orders: { type: string }[][]; seat: number } } }).legatum.getState();
+      return s.orders[s.seat].filter((o) => o.type === 'RespondToProposal').length;
+    });
+    await page.waitForTimeout(450);
+    expect(await replies()).toBe(1);
     const join = card.getByTestId('answer-accept');
     await expect(join).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath('second-call.png') });

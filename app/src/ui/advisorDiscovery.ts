@@ -14,7 +14,7 @@ import { siegeBlocker, upgradeCheck } from './UnitImprovements';
 import { isUnannexedOutpost } from './forecastWarnings';
 import { effectiveProvinceSeat, isProvinceManagedMember } from '../provinces';
 import { pendingSpend } from './productionPurchases';
-import { isThreat, unqueuedTeams } from '../diplomacy';
+import { incomingOffers, isThreat, unqueuedTeams } from '../diplomacy';
 import { distance, hexEq, neighbors, tileIndex } from '../hex';
 import { altKeyName } from '../platform/altKey';
 import { reachTiles } from '../map/reach';
@@ -322,13 +322,15 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
       .map((a) => (a.order.type === 'ProposeTreaty' ? a.order.kind : null))
       .filter((k): k is 'OpenBorders' | 'Peace' | 'Alliance' => k !== null);
     // The engine omits empty Trade actions. Ask the deal table about the same offer it would open.
+    // An empire whose own offer waits is answered first: a new offer would end theirs.
+    const offering = new Set(incomingOffers(v).map((p) => p.from));
     const foodRival = available('foodTrade') && v.diplomacy.exportable_food?.length ? v.diplomacy.met?.find((team) => {
       const trade = proposeAction(v, team, 'Trade');
-      return trade && !trade.blocked_reason && eligibleTeamRecipients(v, team).some((p) =>
+      return !offering.has(team) && trade && !trade.blocked_reason && eligibleTeamRecipients(v, team).some((p) =>
         v.diplomacy.exportable_food?.some(([id, amount]) => id === p.id && amount > 0));
     }) : undefined;
     const dealRival = foodRival ?? (available('deals') ? v.diplomacy.met?.find((team) =>
-      team !== v.team && v.players.some((p) => p.team === team && p.alive) && dealKindsFor(team).length > 0) : undefined);
+      team !== v.team && !offering.has(team) && v.players.some((p) => p.team === team && p.alive) && dealKindsFor(team).length > 0) : undefined);
     if (dealRival != null) {
       const rivalName = withThe(empireTitle(v, dealRival));
       const peaceOnly = dealKindsFor(dealRival).every((k) => k === 'Peace');

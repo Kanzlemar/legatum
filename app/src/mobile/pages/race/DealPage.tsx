@@ -93,11 +93,11 @@ export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs
       {!peaceOnly && whyLines.length > 0 && <p className="m-vr-why" data-testid="deal-kinds-why">{whyLines.join(' ')}</p>}
       {d.engineBlocked && !(atWar && whyLines.length && d.kind !== 'Peace') && <p className="m-vr-why" data-testid="deal-blocked">{d.engineBlocked}</p>}
       {d.deals ? <>
-        <Side title="You give" faction={face(view.team)} testId="deal-you-give" food={d.ourFood} gold={Math.max(0, d.gold)} gpt={Math.max(0, d.gpt)} resources={d.ours} addable={d.ourAddable} goldForecast={d.goldForecast} gptForecast={d.gptForecast}
+        <Side title="You give" treaty={!!d.kind && d.kind !== 'Trade'} faction={face(view.team)} testId="deal-you-give" food={d.ourFood} gold={Math.max(0, d.gold)} gpt={Math.max(0, d.gpt)} resources={d.ours} addable={d.ourAddable} goldForecast={d.goldForecast} gptForecast={d.gptForecast}
           onGold={d.gold < 0 || (!d.gold && (!d.goldBoth || (!d.connected && d.kind !== 'Peace'))) ? null : (n) => d.setGold(n)} onGpt={d.gpt < 0 || (!d.gpt && (!d.goldBoth || (!d.connected))) ? null : (n) => d.setGpt(n)} onResource={(r, n) => d.setResource(r, n)}
           startGold={Math.max(1, Math.min(50, d.freeGold))} startGpt={Math.max(1, Math.min(5, d.freeGpt))}
           note={d.goldBoth ? `You have ${d.freeGold.toLocaleString('en-US')} Gold to spend${d.freeGpt > 0 ? ` · +${d.freeGpt} a turn` : ''}` : undefined} />
-        <Side title={`${they} give`} faction={face(team)} testId="deal-they-give" food={d.theirFood} gold={Math.max(0, -d.gold)} gpt={Math.max(0, -d.gpt)} resources={d.theirs} addable={d.theirAddable} goldForecast={d.goldForecast} gptForecast={d.gptForecast}
+        <Side title={`${they} give`} treaty={!!d.kind && d.kind !== 'Trade'} faction={face(team)} testId="deal-they-give" food={d.theirFood} gold={Math.max(0, -d.gold)} gpt={Math.max(0, -d.gpt)} resources={d.theirs} addable={d.theirAddable} goldForecast={d.goldForecast} gptForecast={d.gptForecast}
           onGold={d.gold > 0 || (!d.gold && (!d.goldBoth || (!d.connected && d.kind !== 'Peace'))) ? null : (n) => d.setGold(-n)} onGpt={d.gpt > 0 || (!d.gpt && (!d.goldBoth || (!d.connected))) ? null : (n) => d.setGpt(-n)} onResource={(r, n) => d.setResource(r, -n)}
           startGold={50} startGpt={5} />
       </> : <p className="m-vr-why">Gold trades are off in this game.</p>}
@@ -109,7 +109,7 @@ export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs
           {consequences.map((t) => <li key={t.text} className={t.tone}><span aria-hidden="true">{t.tone === 'cost' ? '−' : t.tone === 'gain' ? '+' : '·'}</span>{t.text}</li>)}
         </ul>}
       </div>}
-      {d.replaces && <p className="m-vr-why" data-testid="deal-replaces">{d.replaces}</p>}
+      {d.replaces && !theirs && <p className="m-vr-why" data-testid="deal-replaces">{d.replaces}</p>}
     </div>
     <footer className="m-vr-dock m-dl-dock">
       {short && !unchanged ? <p className="m-dl-verdict no" role="status" data-testid="deal-verdict" data-verdict="short">{shortText}</p>
@@ -125,7 +125,7 @@ export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs
         {usePrice && <button type="button" className="m-btn grow" data-testid="deal-use-price" onClick={takeIt}>Use their price</button>}
         <button type="button" className={`m-btn grow${(more && !unchanged) || doomed || d.blocked || unchanged ? '' : ' pri'}`} data-testid="deal-propose" disabled={!!d.blocked || unchanged} aria-describedby="deal-hint" ref={offerButton}
           onKeyDown={(e) => { if (e.repeat) e.preventDefault(); }} onClick={offer}>{theirs ? 'Send counter-offer' : 'Offer deal'}</button>
-        {theirs && !unchanged && doomed && <button type="button" className="m-btn grow pri" data-testid="deal-back-to-offer" onClick={() => onClose(false)}>Back to their offer</button>}
+        {theirs && !unchanged && doomed && <button type="button" className={`m-btn grow${d.canAcceptTheirs ? ' pri' : ''}`} data-testid="deal-back-to-offer" onClick={() => onClose(false)}>Back to their offer</button>}
         {d.deals && more && !unchanged && <button type="button" className="m-btn grow pri" data-testid="deal-suggest" onClick={takeIt}>What would it take?</button>}
       </div>
       <span id="deal-hint" hidden>{hint}</span>
@@ -133,12 +133,13 @@ export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs
   </section>;
 }
 
-function Side({ title, faction, testId, gold, gpt, food, resources, addable, goldForecast, gptForecast, onGold, onGpt, onResource, startGold, startGpt, note }: {
+function Side({ title, faction, testId, gold, gpt, food, resources, addable, goldForecast, gptForecast, onGold, onGpt, onResource, startGold, startGpt, note, treaty }: {
   title: string; faction?: Faction; testId: string; gold: number; gpt: number; food?: SideFood; resources: SideResource[]; addable: AddableResource[];
   goldForecast: DealForecast | null; gptForecast: DealForecast | null;
   /** null: that term sits on the other side, so it can't be added here. */
   onGold: ((n: number) => void) | null; onGpt: ((n: number) => void) | null; onResource: (r: Resource, n: number) => void;
   startGold: number; startGpt: number; note?: string;
+  /** The agreement itself is on the table, so an empty side isn't "Nothing". */ treaty: boolean;
 }) {
   const empty = gold <= 0 && gpt <= 0 && !food?.amount && resources.length === 0;
   return <section className="m-dl-side" data-testid={testId} aria-label={title}>
@@ -149,7 +150,7 @@ function Side({ title, faction, testId, gold, gpt, food, resources, addable, gol
       {food && food.amount > 0 && <Term label={`${title}: Food a turn`} unit={`Food a turn, ${FOOD_DEAL_TURNS} turns`} value={food.amount} max={food.max} step={1} food forecast={food.forecast} onChange={food.setAmount} />}
       {resources.map((r) => <Term key={r.resource} label={`${title}: ${r.resource}`} unit={`${r.resource}, ${RESOURCE_DEAL_TURNS} turns`} value={r.amount} max={r.max} step={1}
         resource={r.resource} forecast={r.forecast} onChange={(n) => onResource(r.resource, n)} />)}
-      {empty && <li className="m-dl-nothing">Nothing yet.</li>}
+      {empty && !treaty && <li className="m-dl-nothing">Nothing yet.</li>}
     </ul>
     {note && <p className="m-mut m-dl-note">{note}</p>}
     <div className="m-chips m-dl-add">

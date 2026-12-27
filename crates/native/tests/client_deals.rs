@@ -234,7 +234,7 @@ fn a_deal_while_their_offer_waits_says_that_sending_it_ends_theirs() {
             .iter()
             .any(|k| k["enabled"] == true)
     );
-    assert_eq!(deal["when"], "Sending this ends their offer to you.");
+    assert_eq!(deal["when"], "Sending a counter-offer ends their offer.");
     let d = call(&mut s, json!({ "m": "offer_deal" }));
     assert!(d["notice"].is_null(), "{}", d["notice"]);
     assert_eq!(orders_of(&d, "ProposeTreaty").len(), 1);

@@ -15,7 +15,6 @@ import { peaceScope } from '../peaceScope';
 import { possessiveName, upperFirst, verbFor } from '../plural';
 import { withThe } from '../resources';
 import { useGame } from '../store';
-import { TREATY_TERMS } from '../treaties';
 import type { DiplomaticAction, PeaceProposal, PlayerView, ResourceTerm, TeamId, TreatyKind, WarCall } from '../types';
 import { Amounts } from '../ui/Amounts';
 import { Kbd } from '../ui/bits';
@@ -25,13 +24,22 @@ import { TreatyEmblem } from '../ui/ringMedallion';
 import { useCoarsePointer } from '../ui/useCoarsePointer';
 import './answerTable.css';
 
-const PEACE_SIGN = `Peace, guaranteed ${TREATY_TERMS.guaranteeTurns} turns`;
 /** What the agreement itself has each side give, as the first line of its column. A Trade is only its terms. */
 const SIGNS: Partial<Record<TreatyKind, [ours: string, theirs: string]>> = {
   OpenBorders: ['Their units may enter your land', 'Your units may enter their land'],
-  Peace: [PEACE_SIGN, PEACE_SIGN],
+  Peace: ['Peace', 'Peace'],
   Alliance: ['You defend them and share your sight', 'They defend you and share their sight'],
 };
+
+/** The next offer opens in the same place with its buttons under the pointer: for a moment after one answer, another offer
+ * takes none, so a double click or a repeated key can't answer an offer nobody has read. */
+const SWAP_GUARD_MS = 400;
+let answered = { id: -1, at: -Infinity };
+const tooSoon = (id: number) => answered.id !== id && performance.now() - answered.at < SWAP_GUARD_MS;
+const markAnswered = (id: number) => { answered = { id, at: performance.now() }; };
+
+/** A sentence, whatever core's reason ends with. */
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** Single-key answers while nothing is being typed: A accepts, D declines, C counters. Return never accepts. */
 function useAnswerKeys(keys: Record<string, (() => void) | undefined>) {
@@ -85,7 +93,8 @@ export function AnswerTable({ view, offer, asked, chain, close }: {
   const name = empireTitle(view, team), them = withThe(name);
   const accept = answers(view, offer.id, true), decline = answers(view, offer.id, false);
   const answer = (a: DiplomaticAction | undefined) => {
-    if (!a || a.blocked_reason) return;
+    if (!a || a.blocked_reason || tooSoon(offer.id)) return;
+    markAnswered(offer.id);
     close();
     respondToOffer(offer, a, forecast(view), chain);
   };
@@ -93,12 +102,17 @@ export function AnswerTable({ view, offer, asked, chain, close }: {
   const send = () => {
     const order = d.order;
     if (blocked || !d.countering || !order) return;
+    markAnswered(offer.id);
     close();
     if (answerDecision(`Counter-offer to ${them}: sent when you end the turn`, (orders) => queueDiplomacy(orders, order, view), offer.id) && chain) goToNextAnswer();
   };
-  const back = () => { d.reset(); terms.clear(); setEditing(false); };
+  // Decide later takes the place of Back to their offer: the second click of a double click must not close the card.
+  const backAt = useRef(-Infinity);
+  const back = () => { backAt.current = performance.now(); d.reset(); terms.clear(); setEditing(false); };
+  const decideLater = () => { if (!tooSoon(offer.id) && performance.now() - backAt.current >= SWAP_GUARD_MS) close(); };
+  const counter = () => { if (!tooSoon(offer.id)) setEditing(true); };
   const takeIt = () => { d.takeIt(); terms.syncGold(); };
-  useAnswerKeys(editing ? {} : { a: () => answer(accept), d: () => answer(decline), c: () => setEditing(true) });
+  useAnswerKeys(editing ? {} : { a: () => answer(accept), d: () => answer(decline), c: counter });
 
   const kind = offer.kind ?? 'Peace', war = kind === 'Peace';
   const lead = empireMembers(view, team)[0];
@@ -107,13 +121,13 @@ export function AnswerTable({ view, offer, asked, chain, close }: {
   const given = goldTerm(offer, view);
   const read = (i: 0 | 1, title: string, tone: ForYou['tone']) => <section className="dt-side" aria-label={title}>
     <h2>{title}</h2>{sign(i)}
-    {given.filter((t) => t.tone === tone).map((t) => <p key={t.text} className={`at-term ${tone}`}><Amounts text={t.text} /></p>)}
+    {given.filter((t) => t.tone === tone).map((t) => <p key={t.text} className={`at-term ${tone}`}><Amounts text={t.text.replace(/\.$/, '')} /></p>)}
     {!signs && !given.some((t) => t.tone === tone) && <p className="dt-nothing">Nothing</p>}
   </section>;
   const theyGive = `${upperFirst(them)} ${verbFor(name, 'give')}`;
   // The columns already say the terms and what the agreement does; the rest of the offer's effects follow them.
-  const effects: ForYou[] = d.kind !== kind ? d.consequences
-    : kind === 'OpenBorders' ? [{ tone: 'note', text: 'Either side can close the borders for free.' }]
+  const effects: ForYou[] = d.kind !== kind && d.kind !== 'OpenBorders' ? d.consequences
+    : d.kind === 'OpenBorders' ? [{ tone: 'note', text: 'Either side can close the borders for free.' }]
       : kind === 'Trade' ? []
         : offerForecast(offer, view, accept).filter((l) => !given.some((g) => g.text === l.text) && l.text !== 'Costs no Gold');
   const scope = war ? peaceScope(view, offer).reason : null;
@@ -149,20 +163,21 @@ export function AnswerTable({ view, offer, asked, chain, close }: {
           {!terms.errors.length && d.forecasts.filter((f) => f.error).map((f) => <p key={f.error} className="order-error dt-forecast" role="alert" data-testid="deal-forecast"><Amounts text={f.error!} /></p>)}
           {terms.errors.map((e) => <p key={e} className="order-error dt-forecast" role="alert" data-testid="deal-term-error">{e}</p>)}
           {d.engineBlocked && d.countering && <p className="pt-blocked">{d.engineBlocked}</p>}
-          {d.countering && <Verdict verdict={terms.errors.length ? null : d.verdict} retry={d.retry} />}
+          {d.countering && <Verdict verdict={terms.errors.length || d.forecasts.some((f) => f.error) ? null : d.verdict} retry={d.retry} />}
           <p className="dt-note" data-testid="answer-note">{d.countering || terms.errors.length ? 'Sending a counter-offer ends their offer.' : 'Change any term to make a counter-offer.'}</p>
           <div className="pt-actions">
             <AnswerButton primary={!priced && !futile} disabled={!!blocked || !d.countering} data-testid="deal-propose" onClick={send}>Send counter-offer</AnswerButton>
             {priced && <AnswerButton primary data-testid="deal-suggest" onClick={takeIt}>What would it take?</AnswerButton>}
-            <AnswerButton primary={futile} data-testid="answer-back" onClick={back}>Back to their offer</AnswerButton>
+            <AnswerButton primary={futile && d.canAcceptTheirs} data-testid="answer-back" onClick={back}>Back to their offer</AnswerButton>
           </div>
         </> : <>
-          <p className={accept?.blocked_reason ? 'pt-blocked' : 'dt-note'} data-testid="answer-note">{accept?.blocked_reason && `Can’t accept now: ${accept.blocked_reason} `}Answer by turn {offer.respond_by}. Sending a counter-offer ends their offer.</p>
+          {accept?.blocked_reason && <p className="pt-blocked" data-testid="answer-blocked">Can’t accept now: {sentence(accept.blocked_reason)}</p>}
+          <p className="dt-note" data-testid="answer-note">Answer by turn {offer.respond_by}. Sending a counter-offer ends their offer.</p>
           <div className="pt-actions">
-            {accept && <AnswerButton primary hotkey="A" disabled={!!accept.blocked_reason} data-testid="answer-accept" onClick={() => answer(accept)}>Accept</AnswerButton>}
-            <AnswerButton hotkey="C" data-testid="answer-counter" onClick={() => setEditing(true)}>Counter-offer</AnswerButton>
+            {accept && <AnswerButton primary={!accept.blocked_reason} hotkey="A" disabled={!!accept.blocked_reason} data-testid="answer-accept" onClick={() => answer(accept)}>Accept</AnswerButton>}
+            <AnswerButton hotkey="C" primary={!!accept?.blocked_reason} data-testid="answer-counter" onClick={counter}>Counter-offer</AnswerButton>
             {decline && <AnswerButton hotkey="D" data-testid="answer-decline" onClick={() => answer(decline)}>Decline</AnswerButton>}
-            <button ref={later} type="button" className="btn quiet at-later" data-testid="answer-later" onClick={close}>Decide later</button>
+            <button ref={later} type="button" className="btn quiet at-later" data-testid="answer-later" onClick={decideLater}>Decide later</button>
           </div>
         </>}
       </footer>
@@ -179,7 +194,8 @@ export function CallTable({ view, call, close }: { view: PlayerView; call: WarCa
   const join = answers(view, call.id, true), decline = answers(view, call.id, false);
   const { ended, line } = callOutlook(call, view, planned, false);
   const answer = (a: DiplomaticAction | undefined) => {
-    if (!a || a.blocked_reason) return;
+    if (!a || a.blocked_reason || tooSoon(call.id)) return;
+    markAnswered(call.id);
     close();
     respondToCall(call, a, planned);
   };
@@ -197,11 +213,12 @@ export function CallTable({ view, call, close }: { view: PlayerView; call: WarCa
         </div>
       </div></div>
       <footer className="pt-deal-foot dt-foot">
-        <p className={join?.blocked_reason ? 'pt-blocked' : 'dt-note'} data-testid="answer-note">{join?.blocked_reason && `Can’t join now: ${join.blocked_reason} `}Answer by turn {call.respond_by}. If you don’t answer, you decline.</p>
+        {join?.blocked_reason && <p className="pt-blocked" data-testid="answer-blocked">Can’t join now: {sentence(join.blocked_reason)}</p>}
+        <p className="dt-note" data-testid="answer-note">Answer by turn {call.respond_by}. If you don’t answer, you decline.</p>
         <div className="pt-actions">
           {canJoin && <AnswerButton primary={!line} hotkey="A" disabled={!!join.blocked_reason} data-testid="answer-accept" onClick={() => answer(join)}>Join {possessiveName(ally)} war</AnswerButton>}
           {decline && <AnswerButton hotkey="D" data-testid="answer-decline" onClick={() => answer(decline)}>Decline</AnswerButton>}
-          <button ref={later} type="button" className="btn quiet at-later" data-testid="answer-later" onClick={close}>Decide later</button>
+          <button ref={later} type="button" className="btn quiet at-later" data-testid="answer-later" onClick={() => { if (!tooSoon(call.id)) close(); }}>Decide later</button>
         </div>
       </footer>
     </section></main>
