@@ -7,6 +7,8 @@ import { test, expect } from './fixtures';
 import { listedGameName } from './listedName';
 import { setMapSeed } from './mapSeed';
 
+test.describe.configure({ mode: 'parallel' });
+
 async function configureLobby(page: Page, seed: string) {
   const small = page.getByRole('radiogroup', { name: 'Map size', exact: true }).getByRole('radio', { name: /^Small/ });
   await small.click();

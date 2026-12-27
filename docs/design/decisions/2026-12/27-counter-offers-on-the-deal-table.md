@@ -4,7 +4,7 @@
 
 **Decision.** An offer from another empire opens on the full-screen deal table: Accept, Counter-offer, Decline or Decide later.
 The old Accept/Decline card in Diplomacy is gone; a waiting offer or call to arms there is one row with Answer. Sending a
-counter-offer ends the original offer. Rules 177.
+counter-offer ends the original offer. Rules 178.
 
 **Why.** A co-op player wanted to counter an offer from the screen that showed it, and the card no longer matched the rest of
 the game. Civ 6 players expect to change the terms of an incoming deal.

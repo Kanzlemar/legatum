@@ -133,6 +133,19 @@ it('phone: Counter-offer on the sheet opens the deal page on their terms; sendin
   expect($('empire-offer')).not.toBeNull();
 });
 
+it.each([['Make a deal', null], ['Quick deals', { kind: 'Alliance' as const, gold: 20 }]])('phone: a counter opened from %s goes back to their offer, unchanged', async (_from, deal) => {
+  const view = await start({ kind: 'OpenBorders', gold: -40 });
+  act(() => root.render(<RaceLayer view={view} />));
+  if (deal) act(() => useGame.setState({ diplomacyTakeover: { mode: 'deal', team: 1, ...deal } }));
+  else click('make-deal');
+  expect($('deal-theirs')).not.toBeNull();
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid=deal-page] [aria-label="Back to their offer"]')!.click());
+  expect($('deal-page')).toBeNull();
+  expect($('offer-sheet')!.textContent).toContain('40 Gold');
+  expect([$('offer-accept'), $('offer-decline')].every(Boolean)).toBe(true);
+  expect(orders()).toEqual([]);
+});
+
 it('phone: Counter-offer on the Peace plate opens the deal page, and back returns to the plate', async () => {
   const view = await start({ kind: 'Peace', gold: -40 });
   act(() => useGame.setState({ diplomacyOpen: false }));

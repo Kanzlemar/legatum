@@ -426,7 +426,7 @@ pub struct DiplomacyState {
 
 /// Why a pending offer ended: one of the two teams declared War on the other.
 pub const WAR_ENDS_OFFERS: &str = "War was declared";
-/// Why an offer ended when the empire it was made to sent its own terms instead (rules 177).
+/// Why an offer ended when the empire it was made to sent its own terms instead (rules 178).
 pub const COUNTERED: &str = "A counter-offer replaced it";
 
 /// Why an Alliance can't be offered or accepted yet. Clients name the empire.
