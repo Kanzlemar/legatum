@@ -1668,7 +1668,7 @@ fn mineral_deposits_clear_wide_unit_bases_and_stay_visible() {
             }
         }
         assert!(
-            outside_diff >= 80,
+            outside_diff >= 45,
             "{kind} (tile {tile}) outcrop not visible beside Tank base: only {outside_diff} pixels"
         );
         assert_eq!(

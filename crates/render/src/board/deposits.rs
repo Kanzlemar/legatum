@@ -4,8 +4,10 @@
 //! geological silhouette and atlas-muted mineral palette built as a self-contained procedural [`Pack`],
 //! so outcrops share the board's lighting, shadows, ground-blend skirts, and fog washing without extra
 //! asset fetches. Outcrops are placed only for mineral deposits already present in the seat's filtered
-//! [`Sight`], tucked into hex corner pockets clear of even the widest unit base and dynamically shrunk
-//! or skipped against active stands in `room`.
+//! [`Sight`]: one bold main outcrop embedded in the camera-facing front hillside (clear of an infantry
+//! base and well inside its own hex), paired with a compact companion rock on the same front sector
+//! that stays clearly inside the hex edge while clearing even the widest unit base (`20 + 1`). At draw
+//! time, [`Outcrop::clear_scale`] shrinks or skips any outcrop entered by an active unit stand in `room`.
 use super::pack::{Corner, Level, Model, Pack, Pictures};
 use super::packets::{Deposit, Sight};
 use super::scatter::{self, from_road};
@@ -19,17 +21,22 @@ use wgpu::{Extent3d, Queue, TexelCopyBufferLayout, TexelCopyTextureInfo};
 pub const PACK_NAME: &str = "deposits";
 /// Clearance from hex center for the widest unit manifest base (radius 20.0 + 1.0 margin).
 pub const WIDE_STAND: f32 = 21.0;
-/// Fallback minimum clearance from hex center when roads/rivers/works block every wide-stand corner;
-/// runtime `Outcrop::clear_scale` still shrinks or skips any outcrop entered by a wider unit's `base + 1`.
+/// Minimum clearance from hex center for the main outcrop so it clears an infantry base
+/// (`10.836 + 1.0`) while remaining embedded in the camera-facing hillside; runtime
+/// [`Outcrop::clear_scale`] shrinks or skips it when a wider unit stands on the tile.
 pub const UNIT_STAND: f32 = 12.2;
-const HEX_LIMIT: f32 = 29.8;
-/// Minimum shrink ratio before `Outcrop::clear_scale` skips an outcrop covered by a unit stand.
-const MIN_SHRINK: f32 = 0.45;
+/// Maximum hex-edge coordinate for the main outcrop (well inside the 31.18 hex border).
+pub const MAIN_HEX_LIMIT: f32 = 26.5;
+/// Maximum hex-edge coordinate for the compact outer companion rock, keeping it clearly on its
+/// own side of the 31.18 hex border (~4 units of margin inside the edge).
+pub const SIDE_HEX_LIMIT: f32 = 27.2;
+/// Minimum shrink ratio before [`Outcrop::clear_scale`] skips an outcrop covered by a unit stand.
+const MIN_SHRINK: f32 = 0.25;
 const TEX_W: u32 = 256;
 const BAND_H: u32 = 64;
 const TEX_H: u32 = BAND_H * 6;
-/// Buried skirt depth so outcrops never float on steep hill slopes even at 20-degree lean.
-const SKIRT_Z: f32 = -4.2;
+/// Buried skirt depth so larger main outcrops stay half-buried in steep hill slopes even at 20° lean.
+const SKIRT_Z: f32 = -5.2;
 
 const ALL_DEPOSITS: [Deposit; 6] = [
     Deposit::Stone,
@@ -149,7 +156,7 @@ fn norm_i8(n: [f32; 3], ao: f32) -> [i8; 4] {
 
 fn ground_blend(z: f32) -> u8 {
     // Smoothly melts the buried foot into the hillside paint; upper faces show pure mineral colour.
-    let t = ((0.60 - z) / 2.2).clamp(0., 1.);
+    let t = ((0.65 - z) / 2.6).clamp(0., 1.);
     (t * t * (3. - 2. * t) * 215.).round() as u8
 }
 
@@ -187,9 +194,10 @@ struct ModelSpec {
     crystals: &'static [CrystalSpire],
 }
 
-/// Rock-lobe and crystal tables for each `(deposit, main)`. Clusters are elongated along local X
-/// and kept compact along local Y so tangential placement in hex corner pockets clears even a
-/// radius-20 unit base (`WIDE_STAND = 21.0`) while staying inside `HEX_LIMIT`.
+/// Rock-lobe and crystal tables for each `(deposit, main)`.
+/// `main` models are bold hillside-embedded clusters readable at zoom 0.9 without medallions;
+/// `side` models are compact companion rocks that clear even a radius-20 unit base (`WIDE_STAND`)
+/// while remaining well inside `SIDE_HEX_LIMIT`.
 fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
     const fn lobe(
         offset: [f32; 2],
@@ -235,45 +243,45 @@ fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
         gloss: 22,
     };
     const STONE_MAIN: &[RockLobe] = &[
-        lobe([-0.6, 0.2], [5.6, 3.6, 4.7], 0.14, 8, [0.0, 1.0], 101),
-        lobe([3.0, -0.8], [4.2, 2.8, 3.3], -0.22, 7, [0.0, 0.95], 102),
-        lobe([-3.4, -0.7], [3.2, 2.3, 2.5], 0.42, 6, [0.0, 0.90], 103),
+        lobe([-0.5, 0.2], [6.4, 4.1, 5.8], 0.14, 8, [0.0, 1.0], 101),
+        lobe([3.5, -0.7], [4.7, 3.1, 4.1], -0.22, 7, [0.0, 0.95], 102),
+        lobe([-3.8, -0.6], [3.7, 2.6, 3.1], 0.42, 6, [0.0, 0.90], 103),
     ];
     const STONE_SIDE: &[RockLobe] = &[
-        lobe([0.0, 0.0], [4.4, 2.9, 3.5], 0.24, 7, [0.0, 1.0], 104),
-        lobe([2.3, 0.8], [2.7, 2.0, 2.2], -0.30, 6, [0.0, 0.92], 105),
+        lobe([0.0, 0.0], [3.4, 2.4, 3.3], 0.22, 7, [0.0, 1.0], 104),
+        lobe([1.7, 0.4], [2.0, 1.5, 2.2], -0.28, 6, [0.0, 0.92], 105),
     ];
 
-    // Weathered bronze-copper crags with muted sage-verdigris patina.
+    // Antique weathered bronze-copper crags with calm dusty sage-verdigris patina.
     const COPPER: RockStyle = RockStyle {
         flat_top: 0.20,
         jagged: 0.88,
         gloss: 72,
     };
     const COPPER_MAIN: &[RockLobe] = &[
-        lobe([0.0, 0.0], [5.2, 3.5, 6.0], 0.18, 8, [0.0, 1.0], 201),
-        lobe([3.2, 0.7], [3.6, 2.5, 4.2], 0.65, 7, [0.0, 1.0], 202),
-        lobe([-3.1, -0.8], [3.3, 2.4, 3.6], -0.45, 7, [0.0, 0.96], 203),
+        lobe([0.0, 0.0], [6.0, 4.0, 7.2], 0.18, 8, [0.0, 1.0], 201),
+        lobe([3.6, 0.7], [4.2, 2.9, 5.1], 0.65, 7, [0.0, 1.0], 202),
+        lobe([-3.5, -0.8], [3.8, 2.7, 4.3], -0.45, 7, [0.0, 0.96], 203),
     ];
     const COPPER_SIDE: &[RockLobe] = &[
-        lobe([0.0, 0.0], [4.2, 2.9, 4.5], -0.22, 7, [0.0, 1.0], 204),
-        lobe([-2.3, 0.8], [2.6, 2.0, 2.9], 0.48, 6, [0.0, 0.95], 205),
+        lobe([0.0, 0.0], [3.2, 2.3, 4.0], -0.20, 7, [0.0, 1.0], 204),
+        lobe([-1.7, 0.4], [1.9, 1.5, 2.6], 0.44, 6, [0.0, 0.95], 205),
     ];
 
-    // Dark metallic iron-slate & muted rust-umber blocky ore ledges.
+    // Medium-dark metallic gunmetal iron-slate & restrained dark ferric rust-umber blocky ore ledges.
     const IRON: RockStyle = RockStyle {
         flat_top: 0.45,
         jagged: 0.76,
         gloss: 62,
     };
     const IRON_MAIN: &[RockLobe] = &[
-        lobe([-0.4, 0.1], [5.3, 3.6, 5.5], -0.14, 7, [0.0, 1.0], 301),
-        lobe([3.3, -0.7], [3.8, 2.7, 4.1], 0.36, 6, [0.0, 1.0], 302),
-        lobe([-3.1, 0.9], [3.1, 2.3, 3.2], -0.52, 6, [0.0, 0.94], 303),
+        lobe([-0.4, 0.1], [6.1, 4.1, 6.6], -0.14, 7, [0.0, 1.0], 301),
+        lobe([3.7, -0.7], [4.3, 3.0, 4.9], 0.36, 6, [0.0, 1.0], 302),
+        lobe([-3.5, 0.8], [3.6, 2.6, 3.9], -0.52, 6, [0.0, 0.94], 303),
     ];
     const IRON_SIDE: &[RockLobe] = &[
-        lobe([0.0, 0.0], [4.2, 3.0, 4.2], 0.20, 7, [0.0, 1.0], 304),
-        lobe([2.2, -0.8], [2.6, 2.0, 2.7], -0.40, 6, [0.0, 0.92], 305),
+        lobe([0.0, 0.0], [3.3, 2.4, 3.8], 0.18, 7, [0.0, 1.0], 304),
+        lobe([1.7, -0.4], [1.9, 1.5, 2.5], -0.36, 6, [0.0, 0.92], 305),
     ];
 
     // Glossy charcoal-black cleaved anthracite coal seams & chunky lumps.
@@ -283,13 +291,13 @@ fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
         gloss: 142,
     };
     const COAL_MAIN: &[RockLobe] = &[
-        lobe([0.0, 0.0], [5.1, 3.6, 5.2], 0.12, 8, [0.0, 1.0], 401),
-        lobe([-3.1, 0.8], [3.5, 2.6, 3.8], 0.55, 7, [0.0, 1.0], 402),
-        lobe([3.2, -0.7], [3.3, 2.4, 3.5], -0.38, 7, [0.0, 0.96], 403),
+        lobe([0.0, 0.0], [5.9, 4.1, 6.3], 0.12, 8, [0.0, 1.0], 401),
+        lobe([-3.5, 0.8], [4.0, 2.9, 4.6], 0.55, 7, [0.0, 1.0], 402),
+        lobe([3.6, -0.7], [3.8, 2.7, 4.2], -0.38, 7, [0.0, 0.96], 403),
     ];
     const COAL_SIDE: &[RockLobe] = &[
-        lobe([0.0, 0.0], [4.1, 2.9, 3.9], -0.26, 7, [0.0, 1.0], 404),
-        lobe([-2.1, -0.8], [2.6, 2.0, 2.6], 0.42, 6, [0.0, 0.94], 405),
+        lobe([0.0, 0.0], [3.2, 2.3, 3.6], -0.24, 7, [0.0, 1.0], 404),
+        lobe([-1.6, -0.4], [1.9, 1.5, 2.4], 0.38, 6, [0.0, 0.94], 405),
     ];
 
     // Rugged dark-umber rock crag streaked with chalky saltpetre crust & jagged efflorescence.
@@ -299,23 +307,23 @@ fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
         gloss: 26,
     };
     const NITER_MAIN: &[RockLobe] = &[
-        lobe([-0.3, 0.1], [5.3, 3.3, 4.9], 0.20, 8, [0.0, 0.88], 501),
-        lobe([3.0, 0.8], [3.6, 2.4, 3.6], -0.35, 7, [0.0, 0.86], 502),
-        lobe([-3.2, -0.7], [3.1, 2.2, 2.9], 0.52, 6, [0.0, 0.82], 503),
+        lobe([-0.3, 0.1], [6.1, 3.8, 5.9], 0.20, 8, [0.0, 0.88], 501),
+        lobe([3.4, 0.8], [4.2, 2.8, 4.3], -0.35, 7, [0.0, 0.86], 502),
+        lobe([-3.6, -0.7], [3.6, 2.5, 3.5], 0.52, 6, [0.0, 0.82], 503),
     ];
     const NITER_MAIN_CRYSTALS: &[CrystalSpire] = &[
-        spire([0.6, -0.2, 1.8], 1.10, 1.9, 0.95, [0.22, -0.14], 0.4, 36),
-        spire([-1.4, 0.5, 1.5], 0.95, 1.6, 0.85, [-0.26, 0.14], 1.6, 36),
+        spire([0.6, -0.2, 2.1], 1.28, 2.3, 1.15, [0.22, -0.14], 0.4, 36),
+        spire([-1.6, 0.5, 1.8], 1.10, 1.9, 1.00, [-0.26, 0.14], 1.6, 36),
     ];
     const NITER_SIDE: &[RockLobe] = &[
-        lobe([0.0, 0.0], [4.2, 2.7, 3.8], -0.18, 7, [0.0, 0.86], 504),
-        lobe([2.2, -0.7], [2.6, 1.9, 2.5], 0.45, 6, [0.0, 0.84], 505),
+        lobe([0.0, 0.0], [3.2, 2.2, 3.4], -0.18, 7, [0.0, 0.86], 504),
+        lobe([1.7, -0.4], [1.9, 1.4, 2.3], 0.42, 6, [0.0, 0.84], 505),
     ];
     const NITER_SIDE_CRYSTALS: &[CrystalSpire] = &[spire(
-        [-0.3, 0.2, 1.4],
-        0.90,
-        1.6,
-        0.80,
+        [-0.2, 0.1, 1.3],
+        0.78,
+        1.4,
+        0.72,
         [-0.18, -0.16],
         0.9,
         36,
@@ -328,26 +336,26 @@ fn model_spec(deposit: Deposit, main: bool) -> ModelSpec {
         gloss: 28,
     };
     const SILICON_MAIN: &[RockLobe] = &[
-        lobe([0.0, 0.0], [5.0, 3.6, 3.4], 0.14, 8, [0.0, 0.33], 601),
-        lobe([2.9, 0.7], [3.2, 2.4, 2.4], -0.35, 6, [0.0, 0.33], 602),
+        lobe([0.0, 0.0], [5.8, 4.1, 4.0], 0.14, 8, [0.0, 0.33], 601),
+        lobe([3.3, 0.7], [3.7, 2.8, 2.9], -0.35, 6, [0.0, 0.33], 602),
     ];
     const SILICON_MAIN_CRYSTALS: &[CrystalSpire] = &[
-        spire([0.1, -0.1, 1.7], 1.65, 4.5, 1.95, [0.08, -0.08], 0.2, 174),
-        spire([-1.9, 0.5, 1.3], 1.30, 3.5, 1.55, [-0.26, 0.12], 1.1, 174),
-        spire([2.0, 0.4, 1.2], 1.20, 3.1, 1.45, [0.24, 0.14], 2.0, 174),
-        spire([-0.5, -1.2, 1.1], 1.00, 2.6, 1.25, [-0.10, -0.22], 0.7, 174),
+        spire([0.1, -0.1, 2.0], 1.88, 5.2, 2.20, [0.08, -0.08], 0.2, 174),
+        spire([-2.1, 0.5, 1.5], 1.48, 4.1, 1.80, [-0.26, 0.12], 1.1, 174),
+        spire([2.2, 0.4, 1.4], 1.38, 3.6, 1.65, [0.24, 0.14], 2.0, 174),
+        spire([-0.6, -1.3, 1.3], 1.15, 3.0, 1.40, [-0.10, -0.22], 0.7, 174),
     ];
     const SILICON_SIDE: &[RockLobe] = &[lobe(
         [0.0, 0.0],
-        [3.9, 2.9, 2.6],
+        [3.1, 2.3, 2.4],
         -0.20,
         7,
         [0.0, 0.33],
         603,
     )];
     const SILICON_SIDE_CRYSTALS: &[CrystalSpire] = &[
-        spire([0.0, 0.0, 1.3], 1.35, 3.6, 1.65, [0.14, -0.12], 0.5, 174),
-        spire([-1.3, 0.6, 1.0], 1.00, 2.6, 1.25, [-0.22, 0.16], 1.7, 174),
+        spire([0.0, 0.0, 1.2], 1.12, 3.1, 1.45, [0.14, -0.12], 0.5, 174),
+        spire([-1.0, 0.4, 0.9], 0.84, 2.2, 1.05, [-0.22, 0.16], 1.7, 174),
     ];
 
     match (deposit, main) {
@@ -1009,10 +1017,22 @@ fn max_hex_edge(deposit: Deposit, main: bool, local: [f32; 2], scale: f32, turn:
         .fold(0f32, f32::max)
 }
 
+fn angular_distance(a: f32, b: f32) -> f32 {
+    let mut d = (a - b).rem_euclid(TAU);
+    if d > PI {
+        d = TAU - d;
+    }
+    d
+}
+
 /// Place mineral outcrops on `tile` if `sight` reveals a mineral deposit there.
-/// Outcrops prefer hex corner pockets whose full rotated footprint clears even the widest unit
-/// manifest base (`WIDE_STAND = 21.0`) within `HEX_LIMIT`, keeping clear of roads, rivers, towns,
-/// wonders, the top-center medallion slot, and any land work (such as a Mine or Quarry).
+///
+/// - **Main outcrop (`main = true`):** sits clearly inside its own hex (`MAIN_HEX_LIMIT`) on the
+///   camera-facing front hillside (`y > 0`), half-buried in the slope and clear of an infantry base
+///   (`UNIT_STAND = 12.2`), roads, rivers, solid works, and the top-center medallion slot.
+/// - **Companion outcrop (`main = false`):** a compact rock of the same mineral tucked beside the
+///   main outcrop on the same front sector, clearing even the widest unit base (`WIDE_STAND = 21.0`)
+///   while staying clearly on its own side of the hex edge (`SIDE_HEX_LIMIT = 27.2`).
 #[allow(clippy::too_many_arguments)]
 pub fn outcrops(
     sight: &Sight,
@@ -1034,172 +1054,195 @@ pub fn outcrops(
     let [mx, my] = geom::center(col, row);
     let r = |salt: i64| rnd(col.into(), row.into(), 830 + salt) as f32;
 
-    // Pointy-top hex corners lie at (k + 0.5) * 60°: 30° SE, 90° S, 150° SW, 210° NW, 270° N, 330° NE.
-    // Front/side corners (S, SE, SW, NE, NW) keep main outcrops visible from the default tabletop view
-    // and clear of the top-center medallion slot (270° N).
-    const VISIBLE_CORNERS: [f32; 5] = [
-        FRAC_PI_2,       // 90° S (front-center)
-        0.5 * FRAC_PI_3, // 30° SE
-        2.5 * FRAC_PI_3, // 150° SW
-        5.5 * FRAC_PI_3, // 330° NE
-        3.5 * FRAC_PI_3, // 210° NW
-    ];
-    const NORTH_CORNER: f32 = 4.5 * FRAC_PI_3; // 270° N (fallback only)
-
-    // Pick a deterministic starting corner among the three frontmost corners (S, SE, SW) for slot 0.
-    let front_pick = (r(1) * 3.).floor() as usize % 3;
-    let mut main_corners = [0f32; 6];
-    for k in 0..5 {
-        main_corners[k] = VISIBLE_CORNERS[(front_pick + k) % 5];
-    }
-    main_corners[5] = NORTH_CORNER;
-
-    // For slot 1, start on an opposite/flanking corner so the pair frames the tile naturally.
-    let side_shift = if r(2) < 0.5 { 2 } else { 3 };
-    let mut side_corners = [0f32; 6];
-    for k in 0..5 {
-        side_corners[k] = VISIBLE_CORNERS[(front_pick + side_shift + k) % 5];
-    }
-    side_corners[5] = NORTH_CORNER;
-
     let mut placed: Vec<Outcrop> = Vec::new();
-    for (slot, (main, base_scale, corners)) in [
-        (true, 1.00f32, main_corners),
-        (false, 0.94f32, side_corners),
-    ]
-    .into_iter()
-    .enumerate()
+    let mut main_bearing = FRAC_PI_2;
+
+    // 1. Main outcrop: bold formation embedded in the camera-facing front hillside (45°..135° south),
+    // well inside its own hex and clear of an infantry base (10.84 + 1).
     {
-        let model_r = footprint(deposit, main).radius;
-        let base_turn = r(40 + slot as i64) * TAU;
+        let model_r = footprint(deposit, true).radius;
+        let base_a = 0.78 + r(1) * 1.58; // ~45° SE through 90° S to ~135° SW
+        let flip = if r(60) < 0.5 { 0. } else { PI };
+        let tilt = (r(40) - 0.5) * 0.28;
         let mut chosen = None;
 
-        // First try hex corner pockets that clear even the widest unit base (20 + 1 = 21).
-        'corner_search: for (pass, &scale_mult) in
-            [1.0f32, 0.92, 0.84, 0.76, 0.68].iter().enumerate()
-        {
-            let scale = base_scale * scale_mult * (0.95 + 0.08 * r(10 + slot as i64));
-            let rad = model_r * scale;
-            let corner_count = if pass < 2 { 5 } else { 6 };
-            for &ring_r in &[26.8f32, 27.6, 26.0, 28.4, 25.2] {
-                for &corner_a in &corners[..corner_count] {
-                    let jitter = (r(20 + (corner_a * 10.) as i64 + slot as i64 * 7) - 0.5) * 0.10;
-                    for da in [jitter, 0., -0.06, 0.06] {
-                        let a = corner_a + da;
+        // First search strictly on the camera-facing front hillside; only fall back to the full ring
+        // if roads/rivers/works block the entire southern slope.
+        'main_search: for front_only in [true, false] {
+            for &scale_mult in &[1.00f32, 0.92, 0.84] {
+                let scale = scale_mult * (0.95 + 0.08 * r(10));
+                let rad = model_r * scale;
+                let rings: &[f32] = if front_only {
+                    &[18.2, 17.4, 19.0, 16.6, 19.8]
+                } else {
+                    &[18.6, 17.6, 19.6, 20.6]
+                };
+                for &ring_r in rings {
+                    let steps = if front_only { 7 } else { 12 };
+                    for k in 0..steps {
+                        let a = if front_only {
+                            // Fan gently around the tile's natural front bearing within ~35°..145°.
+                            let offset = match k {
+                                0 => 0.,
+                                1 => 0.22,
+                                2 => -0.22,
+                                3 => 0.44,
+                                4 => -0.44,
+                                5 => 0.66,
+                                _ => -0.66,
+                            };
+                            (base_a + offset).clamp(0.58, 2.56)
+                        } else {
+                            base_a + k as f32 * (TAU / 12.)
+                        };
                         let ax = ring_r * a.cos();
                         let ay = ring_r * a.sin();
-                        // Keep the top-center resource medallion slot clear on early passes.
-                        if pass < 2 && ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
+                        // Keep the top-center resource medallion slot clear.
+                        if ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
                             continue;
                         }
-                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
+                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.60 {
                             continue;
                         }
                         let world = [mx + ax, my + ay];
-                        if river(world) < 2.2 + rad * 0.60 {
+                        if river(world) < 2.2 + rad * 0.55 {
                             continue;
                         }
-                        if from_work([ax, ay]) < rad * 0.60 + 1.5 {
-                            continue;
-                        }
-                        if placed.iter().any(|o| {
-                            (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
-                        }) {
+                        if from_work([ax, ay]) < rad * 0.55 + 1.5 {
                             continue;
                         }
                         let tangent = a + FRAC_PI_2;
-                        let flip = if r(60 + slot as i64) < 0.5 { 0. } else { PI };
                         for turn in [
+                            tangent + flip + tilt,
                             tangent + flip,
                             tangent + flip + PI,
-                            tangent + flip + 0.14,
-                            tangent + flip - 0.14,
-                            base_turn,
+                            tangent + flip + 0.16,
+                            tangent + flip - 0.16,
                         ] {
-                            if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < WIDE_STAND
+                            if nearest_to_origin(deposit, true, [ax, ay], scale, turn) < UNIT_STAND
                             {
                                 continue;
                             }
-                            if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
+                            if max_hex_edge(deposit, true, [ax, ay], scale, turn) > MAIN_HEX_LIMIT {
                                 continue;
                             }
+                            main_bearing = a;
                             chosen = Some(Outcrop {
                                 tile,
                                 deposit,
-                                main,
+                                main: true,
                                 at: world,
                                 scale,
                                 turn,
                                 radius: rad,
                             });
-                            break 'corner_search;
+                            break 'main_search;
                         }
                     }
                 }
             }
         }
-
-        // Fallback only if roads/rivers/works blocked every wide-stand corner: place clear of infantry
-        // (`UNIT_STAND`); `Outcrop::clear_scale` still shrinks or skips it if a wide unit stands there.
-        if chosen.is_none() {
-            let base_angle = -0.25 + r(1) * (PI + 0.50);
-            'fallback: for scale_mult in [0.92f32, 0.80, 0.70] {
-                let scale = base_scale * scale_mult * (0.94 + 0.10 * r(10 + slot as i64));
-                let rad = model_r * scale;
-                for ring_r in [23.6f32, 22.0, 20.2, 18.6] {
-                    for k in 0..12 {
-                        let step = if slot == 0 {
-                            k as f32 * (TAU / 12.)
-                        } else {
-                            PI * 0.78 + k as f32 * (TAU / 12.)
-                        };
-                        let a = base_angle + step + (r(20 + k as i64) - 0.5) * 0.18;
-                        let ax = ring_r * a.cos();
-                        let ay = ring_r * a.sin();
-                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.65 {
-                            continue;
-                        }
-                        let world = [mx + ax, my + ay];
-                        if river(world) < 2.2 + rad * 0.60 {
-                            continue;
-                        }
-                        if from_work([ax, ay]) < rad * 0.60 + 1.5 {
-                            continue;
-                        }
-                        if placed.iter().any(|o| {
-                            (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 1.5
-                        }) {
-                            continue;
-                        }
-                        let tangent = a + FRAC_PI_2;
-                        for turn in [tangent, tangent + PI, base_turn] {
-                            if nearest_to_origin(deposit, main, [ax, ay], scale, turn) < UNIT_STAND
-                            {
-                                continue;
-                            }
-                            if max_hex_edge(deposit, main, [ax, ay], scale, turn) > HEX_LIMIT {
-                                continue;
-                            }
-                            chosen = Some(Outcrop {
-                                tile,
-                                deposit,
-                                main,
-                                at: world,
-                                scale,
-                                turn,
-                                radius: rad,
-                            });
-                            break 'fallback;
-                        }
-                    }
-                }
-            }
-        }
-
         if let Some(outcrop) = chosen {
             placed.push(outcrop);
         }
     }
+
+    // 2. Compact companion rock: tucked beside the main outcrop on the same front sector so the pair
+    // reads as one tight group on flat land and empty hills, while clearing even the widest unit base
+    // (`WIDE_STAND = 21.0`) and staying clearly on its own side of the hex edge (`SIDE_HEX_LIMIT`).
+    {
+        let model_r = footprint(deposit, false).radius;
+        let flip = if r(61) < 0.5 { 0. } else { PI };
+        // Front/side hex corners sorted by closeness to `main_bearing` so the companion stays tight
+        // beside the main outcrop rather than scattered to an opposite corner.
+        let mut corners = [
+            FRAC_PI_2,       // 90° S
+            0.5 * FRAC_PI_3, // 30° SE
+            2.5 * FRAC_PI_3, // 150° SW
+            5.5 * FRAC_PI_3, // 330° NE
+            3.5 * FRAC_PI_3, // 210° NW
+        ];
+        corners.sort_by(|&a, &b| {
+            angular_distance(a, main_bearing).total_cmp(&angular_distance(b, main_bearing))
+        });
+        let all_corners = [
+            corners[0],
+            corners[1],
+            corners[2],
+            corners[3],
+            corners[4],
+            4.5 * FRAC_PI_3, // 270° N fallback only
+        ];
+        let mut chosen = None;
+        'side_search: for (pass, &scale_mult) in [1.00f32, 0.90, 0.80].iter().enumerate() {
+            let scale = scale_mult * (0.96 + 0.08 * r(11));
+            let rad = model_r * scale;
+            let corner_count = if pass == 0 { 5 } else { 6 };
+            for &corner_a in &all_corners[..corner_count] {
+                for &ring_r in &[24.6f32, 25.2, 24.0, 25.8, 26.4] {
+                    // Gently pull angle slightly toward `main_bearing` first to tighten the pair.
+                    let toward = if (main_bearing - corner_a).sin() >= 0. {
+                        0.08
+                    } else {
+                        -0.08
+                    };
+                    for da in [toward, 0., -toward, 0.14, -0.14] {
+                        let a = corner_a + da;
+                        let ax = ring_r * a.cos();
+                        let ay = ring_r * a.sin();
+                        if pass == 0 && ax.abs() < 6.5 && (-27. ..-13.).contains(&ay) {
+                            continue;
+                        }
+                        if from_road([ax, ay], road) < scatter::ROAD + rad * 0.60 {
+                            continue;
+                        }
+                        let world = [mx + ax, my + ay];
+                        if river(world) < 2.2 + rad * 0.55 {
+                            continue;
+                        }
+                        if from_work([ax, ay]) < rad * 0.55 + 1.5 {
+                            continue;
+                        }
+                        if placed.iter().any(|o| {
+                            (o.at[0] - world[0]).hypot(o.at[1] - world[1]) < o.radius + rad + 0.6
+                        }) {
+                            continue;
+                        }
+                        let tangent = a + FRAC_PI_2;
+                        for turn in [
+                            tangent + flip,
+                            tangent + flip + PI,
+                            tangent + flip + 0.18,
+                            tangent + flip - 0.18,
+                        ] {
+                            if nearest_to_origin(deposit, false, [ax, ay], scale, turn) < WIDE_STAND
+                            {
+                                continue;
+                            }
+                            if max_hex_edge(deposit, false, [ax, ay], scale, turn) > SIDE_HEX_LIMIT
+                            {
+                                continue;
+                            }
+                            chosen = Some(Outcrop {
+                                tile,
+                                deposit,
+                                main: false,
+                                at: world,
+                                scale,
+                                turn,
+                                radius: rad,
+                            });
+                            break 'side_search;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(outcrop) = chosen {
+            placed.push(outcrop);
+        }
+    }
+
     placed
 }
 
@@ -1273,12 +1316,12 @@ mod tests {
                     "{name}: radius {}",
                     m.radius
                 );
-                assert!(m.high > 2. && m.high < 9., "{name}: high {}", m.high);
+                assert!(m.high > 2. && m.high < 11., "{name}: high {}", m.high);
                 let l = &m.levels[0];
                 let slice = &pack.corners[l.corners.start as usize..l.corners.end as usize];
                 // Skirt extends deep enough never to float on a steep hill.
                 let min_z = slice.iter().map(|c| c.position[2]).fold(f32::MAX, f32::min);
-                assert!(min_z <= -3.5, "{name}: min_z {min_z}");
+                assert!(min_z <= -4.5, "{name}: min_z {min_z}");
                 assert!(
                     slice
                         .iter()
@@ -1349,9 +1392,9 @@ mod tests {
                 nearest_to_origin(o.deposit, o.main, local, o.scale, o.turn) >= UNIT_STAND,
                 "outcrop entered unit stand: {o:?}"
             );
-            assert!(from_road(local, road) >= scatter::ROAD + o.radius * 0.65);
-            assert!(work(local) >= o.radius * 0.60 + 1.5);
-            assert!(river(o.at) >= 2.2 + o.radius * 0.60);
+            assert!(from_road(local, road) >= scatter::ROAD + o.radius * 0.60);
+            assert!(work(local) >= o.radius * 0.55 + 1.5);
+            assert!(river(o.at) >= 2.2 + o.radius * 0.55);
         }
     }
 
@@ -1363,6 +1406,7 @@ mod tests {
             radii.len() >= 5,
             "expected all 5 manifest base radii (10.84, 13, 15.62, 18, 20), found {radii:?}"
         );
+        let min_base = radii[0];
         let max_base = *radii.last().unwrap();
         assert!(
             max_base >= 20.0,
@@ -1377,7 +1421,7 @@ mod tests {
                 let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
                 for step in 0..72 {
                     let turn = step as f32 * (TAU / 72.);
-                    let local = [27.0, 0.0];
+                    let local = [25.0, 0.0];
                     let exact = nearest_to_origin(dep, main, local, 1.0, turn);
                     let brute_min_corner = slice
                         .iter()
@@ -1394,7 +1438,7 @@ mod tests {
             }
         }
 
-        // Check actual placement and runtime `clear_scale` across 120 tiles for all 6 minerals
+        // Check placement and runtime `clear_scale` across 120 tiles for all 6 minerals
         // against every base radius read from the unit manifests.
         for dep in ALL_DEPOSITS {
             let resources: Vec<(u32, Resource)> = (0..120).map(|t| (t, resource_of(dep))).collect();
@@ -1402,7 +1446,38 @@ mod tests {
             for tile in 0..120u32 {
                 let [mx, my] = geom::center(tile as i32 % 12, tile as i32 / 12);
                 let list = outcrops(&sight, tile, false, false, 0, |_| f32::MAX, |_| f32::MAX);
-                assert!(!list.is_empty(), "{dep:?} tile {tile} placed no outcrop");
+                assert_eq!(
+                    list.len(),
+                    2,
+                    "{dep:?} tile {tile} expected main + compact side outcrop, got {}",
+                    list.len()
+                );
+                let main = list.iter().find(|o| o.main).expect("main outcrop");
+                let side = list.iter().find(|o| !o.main).expect("side outcrop");
+                let main_local = [main.at[0] - mx, main.at[1] - my];
+                let side_local = [side.at[0] - mx, side.at[1] - my];
+                // Main sits on the camera-facing front slope, clearly inside its own hex.
+                assert!(
+                    main_local[1] > 4.0,
+                    "{dep:?} tile {tile} main outcrop not on camera-facing front slope: {main_local:?}"
+                );
+                assert!(
+                    max_hex_edge(dep, true, main_local, main.scale, main.turn)
+                        <= MAIN_HEX_LIMIT + 1e-2,
+                    "{dep:?} tile {tile} main outcrop too close to hex edge"
+                );
+                // Side sits clearly on its own side of the hex edge and stays grouped with main.
+                assert!(
+                    max_hex_edge(dep, false, side_local, side.scale, side.turn)
+                        <= SIDE_HEX_LIMIT + 1e-2,
+                    "{dep:?} tile {tile} side outcrop too close to hex edge"
+                );
+                let pair_dist = (main.at[0] - side.at[0]).hypot(main.at[1] - side.at[1]);
+                assert!(
+                    pair_dist < 32.0,
+                    "{dep:?} tile {tile} outcrops too scattered across hex: dist {pair_dist:.1}"
+                );
+
                 for &base in &radii {
                     let need = base + 1.0;
                     let stand = scatter::Stand {
@@ -1411,15 +1486,24 @@ mod tests {
                         high: 2.772,
                     };
                     let mut visible = 0usize;
+                    let mut main_full = false;
                     for o in &list {
                         let Some(scale) = o.clear_scale(&[stand]) else {
                             continue;
                         };
                         visible += 1;
+                        if o.main && (scale - o.scale).abs() < 1e-4 {
+                            main_full = true;
+                        }
                         let local = [o.at[0] - mx, o.at[1] - my];
                         let m = &p.models[o.model()];
                         let l = &m.levels[0];
                         let slice = &p.corners[l.corners.start as usize..l.corners.end as usize];
+                        let hex_cap = if o.main {
+                            MAIN_HEX_LIMIT
+                        } else {
+                            SIDE_HEX_LIMIT
+                        };
                         for c in slice {
                             let w = place_xy([c.position[0], c.position[1]], local, scale, o.turn);
                             let r = w[0].hypot(w[1]);
@@ -1429,8 +1513,8 @@ mod tests {
                                 o.main
                             );
                             assert!(
-                                hex_edge(w) <= HEX_LIMIT + 1e-2,
-                                "{dep:?} tile {tile} base={base} main={} vertex outside hex: {}",
+                                hex_edge(w) <= hex_cap + 1e-2,
+                                "{dep:?} tile {tile} base={base} main={} vertex outside limit {hex_cap}: {}",
                                 o.main,
                                 hex_edge(w)
                             );
@@ -1446,12 +1530,17 @@ mod tests {
                         visible > 0,
                         "{dep:?} tile {tile} had no visible outcrop beside unit base={base}"
                     );
+                    if (base - min_base).abs() < 1e-3 {
+                        assert!(
+                            main_full && visible == 2,
+                            "{dep:?} tile {tile} infantry base must leave main + side at full scale"
+                        );
+                    }
                 }
 
-                // Also verify an off-center wide unit stepping right over an outcrop shrinks or skips it cleanly.
-                let first = list[0];
-                let dir_x = first.at[0] - mx;
-                let dir_y = first.at[1] - my;
+                // Also verify an off-center wide unit stepping over an outcrop shrinks or skips it cleanly.
+                let dir_x = side.at[0] - mx;
+                let dir_y = side.at[1] - my;
                 let len = dir_x.hypot(dir_y).max(1.);
                 let off_stand = scatter::Stand {
                     at: [mx + dir_x / len * 10., my + dir_y / len * 10.],
