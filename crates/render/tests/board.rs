@@ -1532,7 +1532,9 @@ fn a_wonder_on_unknown_land_stands_in_the_fog() {
     let spot = 4 * SIZE[0] + 6;
     let [x, y] = middle(spot);
     let mut bare = small_board(&gpu, &packet, shore.clone());
-    for (name, stage) in BUILT {
+    // With these, every stage of an older building site and of a waterworks.
+    let sites = [("GreatLibrary", 1), ("GrandCanal", 2), ("SuezCanal", 3)];
+    for (name, stage) in BUILT.into_iter().chain(sites) {
         let mut board = small_board(&gpu, &packet, shore.clone());
         let row = serde_json::json!([0, [[spot, name, stage]]]);
         board.update_landmarks(&row.to_string()).unwrap();
