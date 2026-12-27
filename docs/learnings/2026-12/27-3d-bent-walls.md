@@ -18,3 +18,6 @@ model had to be made again. What to know before changing it:
   out, so ask again at every step that draws the line in.
 - A town's meshes go by its hex (`city-<tile>`, `walls-<tile>`), so another seat's town can inherit them. Let go of both when the
   seat changes.
+- Fill only ground where a building really stood. The greatest building's reserved second place looked just as struck to a new road,
+  and ten houses sprang up there while the cathedral had not moved. A test that asks "near the road" lets that through; ask whether
+  a building that stood on that very ground is gone.

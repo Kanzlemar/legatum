@@ -488,11 +488,12 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
             town.places.extend(place);
             spots.push(place.into_iter().collect());
         }
-        // Where a road strikes a building out, a block of small houses takes what it leaves of that ground.
+        // Where a road strikes a building out, a block of small houses takes what it leaves of that ground. The greatest
+        // building's other place stays empty, or a road to the first would fill it.
         let small = &houses[houses.len() - houses.len().div_ceil(3)..];
         let room = |k: usize| small.iter().map(|&l| half(l)[k]).fold(0., f32::max);
         let cell = [room(0), room(1)].map(|h| 2. * h + APART);
-        for old in spots.iter().flatten() {
+        for old in spots.iter().filter_map(|own| own.first()) {
             let [across, back] = [0, 1].map(|k| ((2. * old.half[k] + APART) / cell[k]) as usize);
             for k in 0..across * back {
                 let at = |k: usize, of: usize, i: usize| {
@@ -609,6 +610,14 @@ mod tests {
         plan(lots, &towns::chosen(lots, age, people), site)
     }
 
+    fn greatest(lots: &[Lot], (_, age, people): (&str, usize, u32)) -> Option<usize> {
+        let size = |l: usize| lots[l].half[0] * lots[l].half[1];
+        let houses = towns::chosen(lots, age, people).into_iter();
+        houses
+            .filter(|&l| lots[l].house)
+            .max_by(|&a, &b| size(a).total_cmp(&size(b)))
+    }
+
     fn site<'a>(tile: usize, people: u32, roads: u8, dry: &'a dyn Fn([f32; 2]) -> f32) -> Site<'a> {
         Site {
             tile,
@@ -659,14 +668,15 @@ mod tests {
             for look in LOOKS {
                 all.spawn(move || {
                     let lots = town(look.0);
-                    let long = lots
-                        .iter()
-                        .filter(|l| l.house)
-                        .map(|l| l.half[0].hypot(l.half[1]));
-                    let wide = 2. * towns::scale(look.2) * long.fold(0., f32::max);
-                    for (tile, walled) in
-                        [(2, false), (15, false), (6, true), (27, true), (101, true)]
-                    {
+                    let greatest = greatest(&lots, look);
+                    for (tile, walled) in [
+                        (2, false),
+                        (15, false),
+                        (0, true),
+                        (6, true),
+                        (27, true),
+                        (101, true),
+                    ] {
                         let plans: Vec<Plan> = (0..64)
                             .map(|roads| {
                                 let site = Site {
@@ -688,9 +698,11 @@ mod tests {
                             // What is new was in the way itself.
                             for p in b.iter().filter(|p| !a.contains(p)) {
                                 let moved = a.iter().any(|q| q.lot == p.lot && !b.contains(q));
+                                // Inside Walls only the greatest has another place.
+                                let moved = moved && (!walled || Some(p.lot) == greatest);
                                 // Or it stands on the ground of a building that was.
-                                let near = way.iter().map(|w| w.distance(p.at)).fold(99., f32::min);
-                                let block = walled && near < wide;
+                                let gone = |q: &&Place| !b.contains(q) && q.distance(p.at) == 0.;
+                                let block = walled && a.iter().any(|q| gone(&q));
                                 assert!(
                                     moved || block,
                                     "{look:?} {tile} {walled} {roads:06b} {e}: {p:?}"
@@ -760,7 +772,7 @@ mod tests {
                         });
                         assert!(inside, "{look:?} {tile} {roads:b} {p:?}");
                     }
-                    // The houses near, then far. The most in dry hexes 0 to 59 with eight sets of roads: 15,656 and 4154.
+                    // The houses near, then far. The most in dry hexes 0 to 59 with eight sets of roads: 15,483 and 4154.
                     for (level, most) in [(0, 16_500), (1, 4300)] {
                         let count = |names: &mut dyn Iterator<Item = &str>| {
                             let levels = names.map(|n| &pack.models[n].levels);
@@ -780,12 +792,10 @@ mod tests {
                         assert!(own + ring < 60_000, "{look:?} {tile}: {own} and {ring}");
                     }
                 }
-                let size = |l: usize| lots[l].half[0] * lots[l].half[1];
-                let houses = towns::chosen(&lots, look.1, look.2).into_iter();
-                let greatest = houses
-                    .filter(|&l| lots[l].house)
-                    .max_by(|&a, &b| size(a).total_cmp(&size(b)));
-                let stands = quiet.places.iter().any(|p| Some(p.lot) == greatest);
+                let stands = quiet
+                    .places
+                    .iter()
+                    .any(|p| Some(p.lot) == greatest(&lots, look));
                 assert!(stands, "{look:?} {tile}");
             }
         }
