@@ -288,8 +288,8 @@ jobs:
           restore-keys: ${{ steps.profile.outputs.prefix }}
 
       # Keyed on the branch point's own profile when there is one, so publishing it replaces a build
-      # made without it. "fallback" (another commit's profile) and "plain" (none) builds are kept
-      # until then, not rebuilt each time master trains a newer profile.
+      # made without it. Until then a "fallback" build (another commit's profile) is kept, not rebuilt
+      # each time master trains a newer one. "plain" means no usable profile existed.
       - name: Restore cached binary
         id: bin_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
