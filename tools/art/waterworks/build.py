@@ -162,9 +162,9 @@ class Model:
         """Upright, its foot in the ground."""
         self.beam((t, n, self.under(t, n, wide)), (t, n, top), wide, patch, by="low")
 
-    def plank_run(self, foot, toward, wide):
+    def plank_run(self, foot, toward, wide, earth=False):
         """A board from the floor of the cut to the lip of a bank, and a little past it. It lies on the ground at its
-        foot and at the first place that stops it as it comes down."""
+        foot and at the first place that stops it as it comes down. With `earth` it lies on a ramp of earth."""
         foot, toward = np.array(foot, float), np.array(toward, float)
         long = np.linalg.norm(toward - foot)
         way = (toward - foot) / long
@@ -181,29 +181,21 @@ class Model:
         # Its foot rests, and so does its underside at the lip.
         self.parts.pop()
         self.part("plank run", name, [([name + 4 * i for i in range(4)], 0), ("lip", 0)])
-
-    def drum(self, middle, radius, top, high, patch, sides=7):
-        """A basket: wider at the rim, with earth in it."""
-        a = np.arange(sides) * 2 * np.pi / sides
-        ring = lambda r, z: np.stack([middle[0] + r * np.cos(a), middle[1] + r * np.sin(a), 0 * a + z], 1)
-        p = np.concatenate([ring(radius, middle[2]), ring(top, middle[2] + high)])
-        start = self.count
-        n = np.tile(np.stack([np.cos(a), np.sin(a), 0 * a], 1), (2, 1))
-        l, t, r, b = patch
-        uv = np.stack([l + np.tile(wave(np.arange(sides) * 9.0, r - l), 2), np.repeat([min(b, t + 14), t], sides)], 1)
-        i = np.arange(sides)
-        j = (i + 1) % sides
-        self.add(p, n, uv, np.concatenate([np.stack([i, j, j + sides], 1), np.stack([i, j + sides, i + sides], 1)]))
-        self.part("basket", start, [(list(range(start, start + sides)), 1)])
-        self.heap((*middle[:2], middle[2] + high - 0.05), top * 0.92, 0.3, LOAM, sides, 0)
+        if earth:
+            ring = [(d, k) for d, k in ((0.3, -1), (far[lip], -1), (far[lip], 1), (0.3, 1))]
+            top = [np.array(line(d)) + (*(k * 0.96 * side), -0.1) for d, k in ring]
+            self.solid([(p[0], p[1], LOW) for p in top], top, CLAY)
 
     def heap(self, foot, radius, high, patch, sides=8, land=0.8, seed=0):
-        """Loose earth, tipped out."""
+        """Loose earth, tipped out. With no height given, its foot follows the ground."""
         a = np.arange(sides) * 2 * np.pi / sides
         lump = 1 + 0.16 * np.sin(3 * a + seed) + 0.08 * np.sin(5 * a + 2 * seed)
         rings = [(1, 0), (0.55, 0.62)] if land else [(1, 0)]
-        p = [np.stack([foot[0] + radius * r * lump * np.cos(a), foot[1] + radius * r * lump * np.sin(a), 0 * a + foot[2] + high * h], 1) for r, h in rings]
-        p = np.concatenate([*p, [[foot[0], foot[1], foot[2] + high]]])
+        x, y = foot[0] + radius * lump * np.cos(a), foot[1] + radius * lump * np.sin(a)
+        base = foot[2] if foot[2] is not None else np.maximum(self.lies(x, y) - 0.05, LOW)
+        top = foot[2] if foot[2] is not None else self.lies(*foot[:2])[0]
+        p = [np.stack([span(foot[0], x, r), span(foot[1], y, r), span(0 * a + base, top + high, h)], 1) for r, h in rings]
+        p = np.concatenate([*p, [[foot[0], foot[1], top + high]]])
         n = np.concatenate([*(np.stack([np.cos(a), np.sin(a), 0 * a + radius / max(high, 0.1) * 0.8], 1) for _ in rings), [[0, 0, 1]]])
         l, t, r, b = patch
         uv = np.clip(np.array([(l + r) / 2, (t + b) / 2]) + (p[:, :2] - foot[:2]) * DENSITY * 0.7, (l, t), (r, b))
@@ -217,6 +209,25 @@ class Model:
         start = self.count
         self.add(p, n, uv, np.concatenate(faces), 1, shade)
         self.part("heap", start, [(list(range(start, start + sides)), 0 if not land else 1)])
+
+    def wheel(self, middle, radius, wide, patch):
+        """Upright, along the channel, with its foot on the ground."""
+        sides = 12 if self.near and radius > 2 else 8 if self.near else 6
+        # A corner points straight down, so that it touches.
+        a = np.arange(sides) * 2 * np.pi / sides - np.pi / 2
+        start = self.count
+        l, t, r, b = patch
+        reach = min((r - l) / 2, (b - t) / 2, radius * DENSITY)
+        uv = np.stack([(l + r) / 2 + reach * np.cos(a), (t + b) / 2 + reach * np.sin(a)], 1)
+        rim = np.array(middle, float) + np.stack([radius * np.cos(a), 0 * a, radius * np.sin(a)], 1)
+        for out in (-wide / 2, wide / 2):
+            self.add(rim + (0, out, 0), (0, out, 0), uv, [(0, i, i + 1) for i in range(1, sides - 1)])
+        i = np.arange(sides)
+        j = (i + 1) % sides
+        p = np.concatenate([rim - (0, wide / 2, 0), rim + (0, wide / 2, 0)])
+        n = np.tile(np.stack([np.cos(a), 0 * a, np.sin(a)], 1), (2, 1))
+        self.add(p, n, np.tile(uv, (2, 1)), np.concatenate([np.stack([i, j, j + sides], 1), np.stack([i, j + sides, i + sides], 1)]))
+        self.part("wheel", start, [([start, start + sides], 1)])
 
     def level(self):
         corners, faces = np.concatenate(self.corners), np.concatenate(self.faces)
@@ -248,10 +259,12 @@ def yard_paint(corners):
     return np.round(np.vstack([fit[:2], [0, 0]]), 4), np.round(fit[2], 3)
 
 
-def earth(m, rows, columns, west, east, rough=0.35):
+def earth(m, rows, columns, rough=0.35):
     """Banks and floor in one piece. Each row is `(n, z, patch, light)`, near to far: the patch and the light are for
-    the strip from that row to the next. `west` and `east` are how high the ends of the cut are closed."""
+    the strip from that row to the next. The cut is straight and open at both ends."""
     s = np.linspace(-1, 1, columns)
+    if not m.near:
+        s = np.sign(s) * (1 - (1 - np.abs(s)) ** 1.5)  # fewer columns, so more of them where the ends come down
     strips = []
     n0 = np.array([r[0] for r in rows], float)
     z0 = np.array([r[1] for r in rows], float)
@@ -259,10 +272,6 @@ def earth(m, rows, columns, west, east, rough=0.35):
     t = s[None] * long[:, None]
     n = np.repeat(n0[:, None], columns, 1)
     z = np.repeat(z0[:, None], columns, 1)
-    inner = (n0 > n0[z0.argmax()] - 99) & (z0 < 0.8) & (np.arange(len(rows)) > 0) & (np.arange(len(rows)) < len(rows) - 1)
-    for i in np.flatnonzero(inner):
-        for end, high in ((-1, west), (1, east)):
-            z[i] = np.maximum(z[i], z0[i] + (high - z0[i]) * np.clip((s * end - 0.62) / 0.2, 0, 1))
     # Loose earth is uneven, more so where it is high. Its ends run down to the land.
     lump = np.sin(t * 0.61 + n * 0.9) + 0.7 * np.sin(t * 1.27 - n * 0.55 + 1.3)
     z += rough * lump * np.clip((z - 0.8) / 2, 0, 1)
@@ -271,7 +280,8 @@ def earth(m, rows, columns, west, east, rough=0.35):
     # The foot of a bank wanders over the ground.
     n[0] += 0.9 * np.sin(t[0] * 0.47 + 1) + 0.4 * np.sin(t[0] * 1.13)
     n[-1] -= 0.7 * (1 + np.sin(t[-1] * 0.6)) * edge[-1]
-    z = LOW + (z - LOW) * edge
+    # The floor runs on to the edge of the site, where the banks have already come down.
+    z = LOW + (z - LOW) * span(np.clip(edge * 4, 0, 1), edge, np.clip((z - 0.8) / 1.2, 0, 1))
     p = np.stack([t, n, z], 2)
     for i, (_, _, patch, light) in enumerate(rows[:-1]):
         strips.append((p[i : i + 2], patch, light, edge[i : i + 2], (i == 0, i == len(rows) - 2)))
@@ -306,158 +316,146 @@ def courses(m, spans, n, foot, patch, batter=(0, 0), shift=0):
         m.block((a, b), n, (foot, top), patch, batter, shift + i)
 
 
-def cart(m, t, n):
-    z = m.under(t, n, 3, 0.05)
-    m.solid([(t - 1.5, n - 0.9, z + 1), (t + 1.5, n - 0.9, z + 1), (t + 1.5, n + 0.9, z + 1), (t - 1.5, n + 0.9, z + 1)],
-            [(t - 1.9, n - 1.2, z + 2.2), (t + 1.9, n - 1.2, z + 2.2), (t + 1.9, n + 1.2, z + 2.2), (t - 1.9, n + 1.2, z + 2.2)], WARM, by="any")  # fmt: skip
-    m.heap((t, n, z + 2.1), 1.3, 0.8, CLAY, 6, 0)
-    m.beam((t + 1.4, n, z + 1.2), (t + 4.2, n, m.under(t + 4.2, n, 0.4, -0.15)), 0.4, DARK)
-    sides = 8 if m.near else 5
-    a = np.arange(sides) * 2 * np.pi / sides - np.pi / 2
+def cart(m, t, n, size=1.0):
+    z = m.under(t, n, 3 * size, 0.05)
+    ring = lambda a, b, h: [(t - a * size, n - b * size, z + h * size), (t + a * size, n - b * size, z + h * size),
+                            (t + a * size, n + b * size, z + h * size), (t - a * size, n + b * size, z + h * size)]  # fmt: skip
+    m.solid(ring(1.5, 0.9, 1), ring(1.9, 1.2, 2.2), WARM, by="any")
+    m.heap((t, n, z + 2.1 * size), 1.4 * size, 1.1 * size, SAND, 6, 0)
+    m.beam((t + 1.4 * size, n, z + 1.2 * size), (t + 4.2 * size, n, m.under(t + 4.2 * size, n, 0.4, -0.15)), 0.5, DARK)
     for side in (-1.35, 1.35):
-        start = m.count
-        wheel = np.stack([t + 1.15 * np.cos(a), 0 * a + n + side, z + 1.15 + 1.15 * np.sin(a)], 1)
-        for out in (-0.15, 0.15):
-            uv = np.stack([1190 + 6 * np.cos(a), 70 + 6 * np.sin(a)], 1)
-            m.add(wheel + (0, out, 0), (0, out, 0), uv, [(0, i, i + 1) for i in range(1, len(a) - 1)])
-        m.part("wheel", start, [([start, start + sides], 1)])
-    m.beam((t, n - 1.35, z + 1.15), (t, n + 1.35, z + 1.15), 0.4)
+        m.wheel((t, n + side * size, z + 1.15 * size), 1.15 * size, 0.3, DARK)
+    m.beam((t, n - 1.35 * size, z + 1.15 * size), (t, n + 1.35 * size, z + 1.15 * size), 0.4)
+
+
+def crane(m, t, n, top, reach, load, wheel=0):
+    """A timber crane on the bank: two legs along the channel, a jib that leans out to `reach` along it and across it,
+    a stay, and a block of stone on its rope. `wheel` is the radius of the wheel that men walk in to lift the load."""
+    for side in (-3.2, 3.2):
+        m.beam((t + side, n, m.under(t + side, n, 1.6, 0.6)), (t, n, top - 1.6), 1.3, PLANKS, by="tip")
+    out = np.array([t + reach[0], n + reach[1], top])
+    root = np.array([t, n, top - 1.9])
+    m.beam(root - (out - root) * 0.45, out, 1.2, WARM, by="any")
+    m.beam(out - (0, 0, 0.2), (out[0], out[1], load + 1), 0.4, PALE, by="rope")
+    m.block((out[0] - 1.6, out[0] + 1.6), (out[1] - 1.1, out[1] + 1.1), (load - 1.2, load + 1.2), PALE, by="any")
+    if wheel:
+        at = t - 5.2, n - 0.4
+        foot = m.lies(*at)[0]
+        m.wheel((*at, foot + wheel - 0.1), wheel, 1.3, WARM)
+        for turn in (0.4, 0.4 + np.pi / 2):
+            way = np.array([np.cos(turn), 0, np.sin(turn)]) * wheel * 0.92
+            hub = np.array([at[0], at[1] - 0.7, foot + wheel - 0.1])
+            m.beam(hub - way, hub + way, 0.5, DARK, by="any")
 
 
 def cut(near):
-    """An open earth cut between spoil banks: stakes, a plank run, baskets and a cart."""
+    """A wide open cut, dug from the west: stepped sides, a working face at the east end and pale spoil in heaps."""
     m = Model(near)
     yard(m, 24 if near else 12)
     rows = [
-        (0.8, 0.34, SAND, (1, 1)),
-        (2.7, 0.9, CLAY, (1, 1)),
-        (5.0, 3.7, CLAY, (1, 0.9)),
-        (6.9, 2.9, LOAM, (0.9, 0.55)),
-        (8.4, 0.5, LOAM, (0.45, 0.55)),
-        (14.8, 0.5, LOAM, (0.5, 0.8)),
-        (15.4, 2.3, CLAY, (0.7, 0.85)),
-        (17.0, 2.5, LOAM, (0.6, 0.95)),
-        (17.7, 4.6, CLAY, (1, 1)),
-        (19.4, 5.1, CLAY, (1, 1)),
-        (21.4, 3.1, SAND, (1, 1)),
+        (0.6, 0.34, SAND, (1, 1)),
+        (2.5, 0.8, SAND, (1, 1)),
+        (4.6, 1.9, CLAY, (1, 0.8)),
+        (6.0, 0.6, LOAM, (0.4, 0.4)),
+        (14.0, 0.6, CLAY, (0.55, 0.8)),
+        (14.7, 2.4, CLAY, (0.8, 0.8)),
+        (16.7, 2.5, CLAY, (0.7, 0.95)),
+        (17.4, 4.6, SAND, (1, 1)),
+        (20.0, 4.8, SAND, (1, 1)),
         (24.4, 0.34, SAND, (1, 1)),
     ]
-    earth(m, rows, 23 if near else 9, 3.6, 2.2, 0.55)
-    m.plank_run((3.5, 9.3), (-3.2, 19.4), 1.9)
-    m.plank_run((-10, 13.6), (-16, 4.2), 1.5)
-    for t, n in [(-19, 4.6), (-9, 5.2), (12, 5.0), (20, 4.4), (-12, 18.8), (8, 19.0)]:
-        top = m.lies(t, n)[0] + 2.4
-        m.post(t, n, top, 0.5, PLANKS)
-        if near:
-            m.beam((t - 1.1, n - 0.3, top - 0.6), (t + 1.1, n - 0.3, top - 0.6), 0.45, PLANKS, 0.35, by="any")
-    for t, n in [(9.5, 11.2), (11.6, 12.6), (12.2, 10.3)]:
-        m.drum((t, n, m.under(t, n, 1.8, 0.05)), 0.9, 1.25, 1.4, WARM, sides=7 if near else 5)
-    cart(m, -6.5, 11.2)
-    m.heap((-17, -3.5, 0.38), 4.6, 3.0, CLAY, 9 if near else 6, seed=1)
-    m.heap((-11.5, -1.6, 0.38), 3.2, 1.9, SAND, 8 if near else 6, seed=2)
-    m.heap((19.4, -2.8, 0.38), 3.2, 2.2, CLAY, 8 if near else 6, seed=4)
+    earth(m, rows, 21 if near else 9, 0.2)
+    # The part still to be dug, in the steps the diggers leave.
+    for k, (a, high) in enumerate([(9.5, 1.5), (13.0, 2.7), (16.5, 3.9)]):
+        m.block((a, 21.0 - k * 0.6), (4.8, 16.6), (LOW, high), CLAY, (0.5, 0.2), k, 0.6)
+    # Barrow runs up to the heaps, and what has come out of the cut.
+    m.plank_run((1.6, 6.8), (-1.6, 21.5), 2.6)
+    for t, n, wide, high, seed in [(-13.4, 18.4, 4.0, 4.4, 1), (-5.6, 19.8, 3.8, 4.2, 2), (3.2, 19.8, 4.4, 5.0, 3), (11.4, 19.2, 3.6, 3.8, 4)]:
+        m.heap((t, n, None), wide, high, SAND, 9 if near else 6, seed=seed)
+    m.heap((-19.0, -3.2, None), 5.0, 4.4, SAND, 10 if near else 7, seed=1)
+    m.heap((-11.6, -1.4, None), 3.4, 2.6, CLAY, 8 if near else 6, seed=2)
+    m.heap((20.6, -3.0, None), 3.8, 3.2, SAND, 8 if near else 6, seed=4)
+    cart(m, -12.0, 10.0, 1.5)
+    # Stakes mark the line that is still to be dug.
+    for t, n in [(12, 5.6), (18.5, 5.6), (12, 15.4), (18.5, 15.4)]:
+        m.post(t, n, 5.6, 0.7, PLANKS)
     return m
 
 
 def lining(near):
-    """The cut shored with timber, and the first courses of stone on both sides, with a ramp and a hoist."""
+    """The cut lined with stone from the west, still bare earth in the east, with a broad ramp and a crane between."""
     m = Model(near)
     yard(m, 24 if near else 12)
     rows = [
-        (0.8, 0.34, SAND, (1, 1)),
-        (2.7, 0.9, CLAY, (1, 1)),
-        (5.8, 2.6, CLAY, (1, 0.8)),
-        (7.0, 0.55, LOAM, (0.5, 0.7)),
-        (15.2, 0.55, CLAY, (0.5, 0.6)),
-        (17.0, 0.9, CLAY, (0.6, 0.9)),
-        (17.4, 4.9, CLAY, (1, 1)),
-        (19.6, 4.9, CLAY, (1, 1)),
-        (24.4, 0.34, SAND, (1, 1)),
+        (0.6, 0.34, SAND, (1, 1)),
+        (2.5, 0.8, SAND, (1, 1)),
+        (4.8, 1.9, CLAY, (1, 0.8)),
+        (6.0, 0.6, LOAM, (0.4, 0.45)),
+        (15.4, 0.6, CLAY, (0.55, 0.8)),
+        (16.6, 4.6, SAND, (1, 1)),
+        (20.4, 4.8, SAND, (1, 1)),
+        (24.6, 0.34, SAND, (1, 1)),
     ]
-    earth(m, rows, 19 if near else 8, 3.2, 1.6, 0.25)
-    # Boards against the bank, held by posts and by props across the channel.
-    long = 7 if near else 35 / 3
-    for i, t in enumerate(np.arange(-17.5, 17, long)):
-        m.block((t, t + long), (16.6, 17.2), (LOW, 6.0), PLANKS, shift=i, foot=0.55)
-    for t in np.arange(-17.5, 18, 7):
-        m.post(t, 16.3, 7.0, 0.8)
-    m.beam((-17.8, 16.2, 5.2), (17.8, 16.2, 5.2), 0.6, DARK)
-    for t in (-14, -3.5, 7):
-        m.beam((t, 16.3, 4.9), (t, 7.4, 4.4), 0.9, WARM, bottom=near)
-        m.post(t, 7.4, 4.8, 0.9, WARM)
-    high = [1.8, 3.2, 3.2, 4.4, 4.4, 3.2, 3.2, 1.8]
-    courses(m, [(-18 + 4.2 * i, -13.8 + 4.2 * i, h) for i, h in enumerate(high)], (13.9, 15.9), LOW, STONE)
-    high = [1.7, 3.0, 3.0, 3.0, 1.7, 3.0, 1.7]
-    courses(m, [(-19 + 5.2 * i, -13.8 + 5.2 * i, h) for i, h in enumerate(high)], (5.9, 7.6), LOW, PALE, shift=9)
-    # A haul ramp of boards at the lower end.
-    m.solid([(12, 9, LOW), (22, 9, LOW), (22, 12.6, LOW), (12, 12.6, LOW)],
-            [(12, 9, 0.7), (22, 9, 2.7), (22, 12.6, 2.7), (12, 12.6, 0.7)], WARM, turn=True)  # fmt: skip
-    # The hoist: two legs that lean out over the channel, a stay and a block on its rope.
-    for t in (-1.2, 5.0):
-        m.beam((t, 18.4, m.under(t, 18.4, 1.6, 0.6)), (1.9, 12.2, 9.0), 1.0, PLANKS, by="tip")
-    m.beam((1.9, 12.2, 9.0), (1.9, 21.6, 2.6), 0.3, PALE)
-    m.beam((1.9, 12.0, 8.9), (1.9, 12.0, 3.4), 0.3, PALE, by="rope")
-    m.block((0.4, 3.4), (11.1, 12.9), (2.0, 3.6), PALE, by="any")
-    # Stone waiting to be laid, and a heap still to go.
-    for n in (-4.5, -2.1):
-        for t in (-19, -15.6) if near else (-19,):
-            m.block((t, t + (3 if near else 6.4)), (n, n + 2), (0.38, 1.68), PALE, shift=t)
-    m.block((-17.4, -14.4), (-3.4, -1.4), (1.65, 2.95), PALE, by="most")
-    if near:
-        m.block((-9.6, -7), (10.5, 12.2), (0.5, 1.9), PALE)
-        m.block((-8.6, -6.2), (12.4, 13.7), (0.5, 1.7), PALE, shift=3)
-    m.heap((19.4, -2.8, 0.38), 3.2, 2.2, CLAY, 8 if near else 6, seed=4)
+    earth(m, rows, 19 if near else 9, 0.2)
+    # Stone on both sides and on the floor, stepping down where the masons have got to.
+    courses(m, [(-21, -14, 5.8), (-14, -7, 5.8), (-7, -1, 5.8), (-1, 1.6, 4.2), (1.6, 4.2, 2.4)], (14.0, 16.8), LOW, PALE)
+    courses(m, [(-23, -15.5, 2.5), (-15.5, -8, 2.5), (-8, -1, 2.5), (-1, 3, 1.5)], (4.6, 6.8), LOW, PALE, shift=9)
+    courses(m, [(-21, -14, 0.85), (-14, -7, 0.85), (-7, 0, 0.85)], (6.8, 14.0), LOW, STONE, shift=4)
+    # Boards hold the bare bank, and the ramp climbs over it.
+    for t in (6.0, 10.6):
+        m.post(t, 15.0, 6.4, 1.0, WARM)
+    m.block((5.0, 11.6), (15.3, 15.9), (LOW, 4.6), WARM, foot=0.8)
+    m.plank_run((7.4, 7.6), (18.4, 17.6), 4.2, earth=True)
+    crane(m, -4.6, 18.8, 12.6, (9.4, -4.4), 7.2, 3.2)
+    # Stone waiting to be laid, and earth still to go.
+    for t in (-22.4, -18.8):
+        m.block((t, t + 3.2), (-5.0, -2.4), (0.38, 2.2), PALE, shift=t)
+    m.block((-20.6, -17.4), (-4.8, -2.6), (2.15, 3.9), PALE, by="most")
+    m.heap((20.0, -3.0, None), 3.8, 3.2, SAND, 9 if near else 6, seed=4)
+    m.heap((9.8, 19.6, None), 3.4, 3.6, SAND, 8 if near else 6, seed=3)
     return m
 
 
 def walls(near):
-    """A tall buttressed wall at the back with its last gap, a finished wall in front, and a plug across the dry bed."""
+    """A long wall at the back with one gap, east of the middle, under a crane; a finished wall in front; and a plug
+    across the dry bed."""
     m = Model(near)
     yard(m, 24 if near else 12)
     rows = [
-        (1.0, 0.34, SAND, (1, 1)),
-        (2.7, 0.9, CLAY, (1, 1)),
-        (6.2, 1.9, CLAY, (1, 1)),
-        (7.0, 0.5, LOAM, (0.6, 0.7)),
-        (17.4, 0.5, CLAY, (0.5, 0.5)),
-        (18.2, 7.4, CLAY, (1, 1)),
-        (20.6, 6.4, CLAY, (1, 1)),
+        (0.8, 0.34, SAND, (1, 1)),
+        (2.5, 0.8, SAND, (1, 1)),
+        (5.8, 1.6, CLAY, (1, 1)),
+        (6.8, 0.55, LOAM, (0.6, 0.7)),
+        (17.4, 0.55, CLAY, (0.5, 0.5)),
+        (18.4, 4.4, CLAY, (1, 1)),
+        (21.4, 4.4, SAND, (1, 1)),
         (25.2, 0.34, SAND, (1, 1)),
     ]
-    earth(m, rows, 19 if near else 9, 2.2, 1.2, 0.2)
-    # The dry bed, paved as far as the plug.
+    earth(m, rows, 19 if near else 9, 0.2)
     for i, t in enumerate(np.arange(-21, 6, 7)):
-        m.block((t, t + 7), (7.8, 17), (LOW, 0.72), STONE, shift=i)
-    # The last gap steps down and up again between finished lengths.
-    back = [(-19.4, -13.4, 10.6), (-13.4, -7.4, 10.6), (-7.4, -5.6, 8.6), (-5.6, -3.8, 6.6), (-3.8, -1.2, 4.8),
-            (-1.2, 0.6, 7.0), (0.6, 2.2, 9.0), (2.2, 7.9, 10.6), (7.9, 13.6, 10.6), (13.6, 19.4, 10.6)]
-    courses(m, back, (15.8, 18.8), LOW, STONE, (0.7, 0.2))
-    for a, b in ((-19.7, -7.4), (2.2, 19.7)):
-        m.block((a, b), (16.1, 19.0), (10.55, 11.4), PALE, foot=0.9, by="most")
-    for i, t in enumerate((-17.4, -10.2, 4.6, 11.4, 18)):
-        ring = lambda n, z, w: [(t - w, n, z), (t + w, n, z), (t + w, 17, z), (t - w, 17, z)]
-        m.solid(ring(12.2, LOW, 1.5), ring(15.2, 9.2, 1.2), PALE, i, 0.6)
-    courses(m, [(-23 + 7.7 * i, -15.3 + 7.7 * i, 2.5) for i in range(6)], (5.9, 7.8), LOW, STONE, (0.2, 0.1), 5)
-    m.block((-23, 23.2), (5.7, 8.0), (2.45, 3.0), PALE, foot=0.9, by="most")
+        m.block((t, t + 7), (7.4, 15), (LOW, 0.72), STONE, shift=i)
+    # The wall comes down to the gap in steps and starts again lower beyond it.
+    back = [(-20, -14, 9.4), (-14, -8, 9.4), (-8, -2, 9.4), (-2, 1.4, 9.4), (1.4, 3.4, 7.4), (3.4, 5.4, 5.2),
+            (5.4, 11.8, 1.8), (11.8, 13.6, 4.6), (13.6, 20, 7.2)]  # fmt: skip
+    courses(m, back, (15, 18.8), LOW, PALE, (0.6, 0.2))
+    m.block((-20.2, 1.1), (15.3, 19.0), (9.35, 10.2), STONE, foot=0.9, by="most")
+    for i, t in enumerate((-16.4, -8.6, -0.8)):
+        ring = lambda n, z, w: [(t - w, n, z), (t + w, n, z), (t + w, 16.2, z), (t - w, 16.2, z)]
+        m.solid(ring(11.6, LOW, 1.7), ring(15.4, 6.4, 1.7), PALE, i, 0.8)
+    courses(m, [(-23 + 7.7 * i, -15.3 + 7.7 * i, 2.3) for i in range(6)], (5.4, 7.4), LOW, PALE, (0.2, 0.1), 5)
     # Earth and timber hold the channel shut.
-    m.solid([(6.6, 7.8, LOW), (17.5, 7.8, LOW), (17.5, 15.6, LOW), (6.6, 15.6, LOW)],
-            [(6.6, 7.8, 3.3), (11.0, 7.8, 3.3), (11.0, 15.6, 3.3), (6.6, 15.6, 3.3)], CLAY)  # fmt: skip
-    m.block((6.1, 6.7), (7.8, 15.4), (LOW, 3.9), PLANKS, foot=0.6)
-    for n in (8.4, 10.6, 12.8, 15.0):
-        m.post(5.8, n, 4.9, 0.8, WARM)
-        if near:
-            m.beam((5.7, n, 3.2), (2.9, n, 0.6), 0.5, WARM)
-    # Scaffold before the gap, and a crane that lowers a block into it.
-    for t in (-7.0, -2.5, 1.6):
-        m.post(t, 14.2, 9.4, 0.55, WARM)
-    for z in (4.4, 7.6):
-        m.block((-7.6, 2.2), (13.8, 16.6), (z, z + 0.35), WARM, by="any")
-    m.beam((4.6, 17.6, 11.3), (4.6, 17.6, 13.4), 0.9, WARM, by="low")
-    m.beam((8.4, 17.6, 12.2), (-2.6, 17.6, 13.4), 0.8, PLANKS, by="any")
-    m.beam((-2.4, 17.6, 13.2), (-2.4, 17.6, 7.8), 0.3, PALE, by="rope")
-    m.block((-3.7, -1.3), (16.8, 18.4), (6.4, 7.9), PALE, by="any")
-    for t, n, z in [(-18.5, -3.6, 0), (-15.2, -3.6, 0), (-17, -3.4, 1.27)]:
-        m.block((t, t + 3), (n, n + 2), (0.38 + z, 1.68 + z), PALE, shift=t, by="most" if z else "low")
+    m.solid([(12.8, 7.4, LOW), (20.8, 7.4, LOW), (20.8, 15.2, LOW), (12.8, 15.2, LOW)],
+            [(12.8, 7.4, 3.0), (16.6, 7.4, 3.0), (16.6, 15.2, 3.0), (12.8, 15.2, 3.0)], CLAY)  # fmt: skip
+    m.block((12.0, 12.9), (7.4, 15.0), (LOW, 3.7), PLANKS, foot=0.7)
+    # Staging in front of the steps, and the crane behind the gap.
+    for t in (-3.4, 1.8):
+        m.post(t, 13.2, 8.4, 0.9, WARM)
+    for z in (3.4, 6.8) if near else (6.8,):
+        m.block((-4.4, 2.8), (12.6, 15.9), (z, z + 0.7), PLANKS, by="any")
+    crane(m, 1.0, 20.2, 13.4, (8.0, -3.0), 6.6)
+    for t in (-22.4, -18.8):
+        m.block((t, t + 3.2), (-5.0, -2.4), (0.38, 2.2), PALE, shift=t)
+    m.heap((20.0, -3.0, None), 3.8, 2.8, SAND, 9 if near else 6, seed=4)
     return m
 
 

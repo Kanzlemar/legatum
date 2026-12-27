@@ -19,9 +19,9 @@
     }
   },
   "shared_family": {
-    "1": {"high": 5, "parts": ["open earth cut 6.4 wide", "2 rough spoil banks", "6 stakes", "2 plank runs", "3 baskets", "1 cart", "3 heaps"]},
-    "2": {"high": 9, "parts": ["timber shoring along the back", "3 props across the cut", "first courses of stone on both sides", "1 haul ramp", "1 hoist with its block", "stacked stone"]},
-    "3": {"high": 14, "parts": ["tall back wall with 5 buttresses", "1 stepped gap in it", "lower finished front wall", "dry paved bed", "1 plug of earth and timber", "scaffold and crane at the gap"]}
+    "1": {"high": 10, "parts": ["open cut with a dark floor, 8 wide", "low near bank", "stepped far bank", "working face in 3 steps", "8 pale heaps of spoil", "1 plank run", "1 loaded cart", "4 stakes"]},
+    "2": {"high": 13, "parts": ["stone lining on both sides and the floor, west half", "bare cut, east half", "2 posts and boards against the bare bank", "1 broad haul ramp", "1 crane with its wheel and block", "stacked stone", "2 heaps"]},
+    "3": {"high": 14, "parts": ["long back wall with 3 sloped buttresses of its own stone", "1 stepped gap, east of the middle", "lower finished front wall", "dry paved bed", "1 plug of earth and timber", "1 staging", "1 crane over the gap"]}
   },
   "departures": "The third paintings show water. The models stay dry until the wonder is finished, so that a site is never taken for one. No locks, bridge, pagoda, columns or falling water, which belong to one wonder or to the other sites.",
   "limits": {"triangles": [1300, 550], "clear_of_a_unit": 13.8, "flat_round_a_unit": 8, "bytes_added": 600000}
