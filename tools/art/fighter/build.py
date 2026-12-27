@@ -29,8 +29,8 @@ GLASS = (487, 299)
 FRAME = (487, 370)
 SEAM = (487, 410)
 
-OLIVE = np.array([103, 98, 56.0])
-SILVER = np.array([176, 170, 158.0])
+OLIVE = np.array([126, 120, 80.0])
+SILVER = np.array([190, 184, 172.0])
 
 
 def source(name):
@@ -83,10 +83,10 @@ def paint(old):
     across, back = (x - GLASS[0]) / 20, (y - GLASS[1]) / 45
     sky = np.exp(-(((across - 0.3 - 0.1 * back) / 0.24) ** 2))
     sky += 0.45 * np.exp(-(((across + 0.62) / 0.12) ** 2))
-    dark = np.array([38, 50, 54.0]) + 14 * (1 - np.abs(across))[..., None]
+    dark = np.array([44, 62, 70.0]) + 14 * (1 - np.abs(across))[..., None]
     new[glass] = (dark + np.array([92, 112, 114]) * sky[..., None])[glass]
 
-    new[(x >= 464) & (y >= 348) & (y < 390)] = OLIVE * 1.45
+    new[(x >= 464) & (y >= 348) & (y < 390)] = OLIVE * 1.36
     new[(x >= 464) & (y >= 390) & (y < 430)] = OLIVE * 0.45
     sheet[y0:512, x0:512] = new
     out = io.BytesIO()
@@ -235,19 +235,20 @@ def rebuild(v, faces, near):
     olive(flat & (up > -0.3))
     silver(flat & (up <= -0.3))
 
-    # The fuselage changes colour along one row of its corners, just under the canopy.
+    # The fuselage changes colour along one row of its corners, so that the metal shows
+    # beside the canopy from above, as in the painted plan.
     line = np.interp(
         y,
         [-16.87, -13, -5.98, -0.16, 5.17, 10.39, 13.31, 14.15],
-        [23.36, 23.32, 23.45, 23.3, 23.26, 23.24, 23.14, 23.05],
+        [23.55, 23.69, 24.14, 24.23, 24.1, 24.0, 23.65, 23.55],
     )
     for part in (body, cowl):
         shell = within(part)
         curved = tri[shell]
         smooth(curved, 42)
         tri[shell] = curved
-        # So does the plate behind the spinner, which would show as a white collar.
-        top = (z > line).all(1) | (y.min(1) > 14)
+        # The plate behind the spinner and the rim round it would show as a white collar.
+        top = (z > line).all(1) | (y.min(1) > 14) | ((y > 13) & (z > 23)).all(1)
         olive(shell & top)
         silver(shell & ~top)
 

@@ -4,7 +4,7 @@
   "colours_rgb_median": {"olive": [117,108,68], "bare metal": [157,148,138], "glass": "dark and smoky, with one pale streak"},
   "parts": {
     "olive": "spinner, top of the nose, spine, fin, and the tops of wings and tailplane",
-    "bare metal": "fuselage sides from just under the canopy down, belly, undersides",
+    "bare metal": "fuselage sides from beside the canopy down (a band shows from above, as in the plan), belly, undersides",
     "canopy": "one drop of glass in thin olive bars: windscreen, two hoops, sill rails",
     "dark": "guns, exhausts, propeller blades with yellow tips"
   },

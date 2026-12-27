@@ -6,5 +6,7 @@
   sheet's empty black part gives brushwork that runs on across the triangles, and has room for faint panel lines.
 - Colour whole triangles by their lowest corner against a line along the fuselage. The edge then follows one row of corners, with no
   teeth. The plate behind the spinner needs the olive too, or it shows as a white collar.
+- Judge the colour in the game. Olive copied from the painting (about 103, 98, 56) came out nearly black-green on the 3D map, and
+  126, 120, 80 matches the painting there. The first line between the colours also hid all the metal from the player's seat.
 - `python3 tools/art/fighter/build.py` rebuilds both levels from the Git objects at the pinned revision. The picture is a WebP, so its
   hash also depends on the encoder: Pillow 10.2.0 with libwebp 1.3.2 made this one.
