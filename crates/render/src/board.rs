@@ -10,6 +10,7 @@ mod finish;
 mod gpu;
 mod ground;
 mod growth;
+mod idle;
 mod land;
 mod landmarks;
 mod light;
@@ -1393,6 +1394,8 @@ impl Board {
             });
             let at = [x, y, land.under(x, y, base).max(over) + on];
             let march = p.clip == Some("march");
+            // pose_units already rejects tiles that are only remembered.
+            let idle = loaded.idle.filter(|_| self.drawn > 0. && p.clip.is_none());
             let (rows, part) = match p.clip.and_then(|c| loaded.clips.get(c)) {
                 Some(clip) if march && clip.stride > 0. => {
                     let set_off = Gait {
@@ -1405,7 +1408,9 @@ impl Board {
                     clip.eased(gait.rounds, p.inside / SETTLES)
                 }
                 Some(clip) => clip.at(p.share),
-                None => ([0; 2], 0),
+                None => idle.map_or(([0; 2], 0), |rows| {
+                    (rows, idle::breath(unit.id, self.drawn))
+                }),
             };
             let [r, g, b, _] = unit.color;
             // A fallen piece sinks out of sight.
@@ -1423,6 +1428,10 @@ impl Board {
                     ..Stand::new(at, p.turn(loaded.base.map_or(0., |b| b.rest)), true)
                 };
                 if scale > 0. {
+                    if idle.is_some() {
+                        let middle = [x, y, at[2] + model.high / 2.];
+                        self.ambient |= sees(middle, model.radius.hypot(model.high / 2.));
+                    }
                     stand(pack, model, body, PIECES_FINE.map(|k| k * model.high), 2.);
                 }
             }

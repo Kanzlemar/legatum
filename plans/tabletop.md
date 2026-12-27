@@ -68,3 +68,15 @@ Some units have their own figure in 2D but stand as the common one in 3D, with t
 (`crates/render/src/board/cast.rs::piece`): the Mongol Keshig (as the Cataphract, though it is a horse archer), the Russian Cossack
 (as the Cavalry), and the barbarian Scout, Pikeman, Crossbowman, Arquebusier, Musketman, Rifleman, Trench Infantry, Infantry,
 Mechanised Infantry, Field Cannon, Howitzer, Artillery and Rocket Artillery.
+
+## Standing movement on the 3D map
+
+The page gives the tabletop one clock in seconds. Zero means hold still. Map animations Off and reduced motion stop it,
+and the page skips hidden time. A visible effect in `Board::crowd` reads `self.drawn` (in a shader, `board.seconds`) and
+sets `self.ambient` when it needs another frame. The board clears that request before each draw. Check the camera and
+the seat's current sight. Something drawn only for the sun or remembered from a previous turn cannot keep it running.
+The page combines those requests with water on its existing slow idle tick.
+
+Foot soldiers and riders breathe at slightly different rates. The renderer makes two variations of their standing pose
+when the pack loads. Both leave the legs and stone untouched. Guns, vehicles, ships and the rigid mounts stay still.
+A follow-up can give each class its own authored standing clip.

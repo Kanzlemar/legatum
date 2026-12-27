@@ -95,6 +95,7 @@ pub struct Base {
 pub struct Loaded {
     pub pack: Pack,
     pub clips: BTreeMap<String, Clip>,
+    pub idle: Option<[u16; 2]>,
     pub base: Option<Base>,
     corners: Buffer,
     order: Buffer,
@@ -234,7 +235,7 @@ impl Models {
         d: &Device,
         q: &Queue,
         name: &str,
-        pack: Pack,
+        mut pack: Pack,
         pictures: Pictures,
     ) -> Result<(), String> {
         #[derive(serde::Deserialize)]
@@ -256,6 +257,11 @@ impl Models {
         {
             return Err(format!("{name}: a clip without its poses"));
         }
+        let idle = pack
+            .bend
+            .as_mut()
+            .and_then(|bend| super::idle::prepare(name, bend));
+        let rows = rows + if idle.is_some() { 2 } else { 0 };
         let [w, h] = pack.size;
         let paint = Picture {
             label: name,
@@ -306,6 +312,7 @@ impl Models {
         };
         let [paint, poses] = [paint, poses].map(|t| t.create_view(&Default::default()));
         let loaded = Loaded {
+            idle,
             clips,
             base,
             corners: make(bytemuck::cast_slice(&pack.corners), BufferUsages::VERTEX),
