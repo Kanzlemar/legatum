@@ -80,3 +80,10 @@ The page combines those requests with water on its existing slow idle tick.
 Foot soldiers and riders breathe at slightly different rates. The renderer makes two variations of their standing pose
 when the pack loads. Both leave the legs and stone untouched. Guns, vehicles, ships and the rigid mounts stay still.
 A follow-up can give each class its own authored standing clip.
+
+## Walking on the 3D map
+
+A march row carries elapsed steps and total steps, one per hex, plus the distance the wheels have rolled.
+The page keeps its usual move and combat times. Legs follow the steps across bends, while the stone eases
+along the path. At either end the figure blends with its current standing pose over a quarter-step.
+The gun crew steps independently of the wheels. See #3390 and the 27 December note on the tabletop march.

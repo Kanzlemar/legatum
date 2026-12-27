@@ -14,6 +14,7 @@ mod idle;
 mod land;
 mod landmarks;
 mod light;
+mod march;
 mod models;
 pub mod pack;
 pub mod packets;
@@ -99,8 +100,6 @@ pub struct Board {
     borders: Vec<u8>,
     units: Vec<Unit>,
     poses: Vec<Pose>,
-    /// Everyone on a walk, by unit.
-    gaits: BTreeMap<u32, Gait>,
     /// The clock at the last frame.
     drawn: f32,
     /// A visible effect requested another slow frame. Rebuilt during each draw.
@@ -133,27 +132,6 @@ struct Work {
 /// Squares of land that [`Board::get_ready`] works out at a time, and after them hexes that it plants.
 const STEP: [usize; 2] = [400, 32];
 
-/// Map units over which a piece goes from standing to walking, and back: half a hex, so that one hex is one swing.
-const SETTLES: f32 = geom::HEX_W / 2.;
-
-/// Rounds of its walk a piece's legs may make in a second. One that moves faster glides on its base.
-const PACE: f32 = 2.;
-
-/// How far a piece had rolled when last drawn, and how many rounds its legs have made on this walk.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Gait {
-    rolled: f32,
-    rounds: f32,
-}
-
-impl Gait {
-    fn step(&mut self, rolled: f32, stride: f32, seconds: f32) {
-        let ground = (rolled - self.rolled).max(0.) / stride;
-        self.rounds += ground.min(PACE * seconds.max(0.));
-        self.rolled = rolled;
-    }
-}
-
 /// Where one unit stands in a frame, and what it is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
@@ -166,8 +144,8 @@ struct Pose {
     share: f32,
     /// Units it has walked since it set off.
     rolled: f32,
-    /// Units to the nearer end of its walk.
-    inside: f32,
+    /// Number of steps on this road.
+    steps: f32,
     fade: f32,
     /// Where its siege gear stands, if it has any.
     gear: [f32; 2],
@@ -214,7 +192,7 @@ impl Pose {
             clip,
             share: share.clamp(0., 1.),
             rolled,
-            inside: done.min(total - done).max(0.),
+            steps: total,
             fade: fade.clamp(0., 1.),
             gear: [gear_x, gear_y],
         })
@@ -304,7 +282,6 @@ impl Board {
             borders: vec![],
             units: vec![],
             poses: vec![],
-            gaits: BTreeMap::new(),
             drawn: 0.,
             ambient: false,
             growth: vec![],
@@ -354,7 +331,7 @@ impl Board {
             self.landmarks.clear();
             self.bare.clear();
             // Without known land no ground is laid, and nothing would set the bridges out again.
-            (self.bridges, self.bridges_changed, self.gaits) = Default::default();
+            (self.bridges, self.bridges_changed) = Default::default();
         }
         self.hexes_changed |= another || !changed.is_empty();
         for (tile, new) in changed {
@@ -1143,7 +1120,7 @@ impl Board {
         let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
         self.lamp[0] = glide(self.lamp, passed);
         self.ambient = false;
-        self.crowd(&view, density, passed, &sees, &sun.sees());
+        self.crowd(&view, density, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
@@ -1333,7 +1310,6 @@ impl Board {
         &mut self,
         view: &View,
         density: f32,
-        passed: f32,
         sees: &impl Fn([f32; 3], f32) -> bool,
         sunlit: &impl Fn([f32; 3], f32) -> bool,
     ) {
@@ -1376,7 +1352,6 @@ impl Board {
                 }
             };
         let mut room = Vec::new();
-        let before = std::mem::take(&mut self.gaits);
         for (p, ((name, piece), [x, y])) in self.poses.iter().zip(pieces) {
             let unit = &self.units[p.unit];
             let Some((pack, loaded)) = models.find(&name) else {
@@ -1393,24 +1368,37 @@ impl Board {
                 up * (1. - relief::smooth(4., 12., (a + e - x).hypot(b + s - y)))
             });
             let at = [x, y, land.under(x, y, base).max(over) + on];
-            let march = p.clip == Some("march");
             // pose_units already rejects tiles that are only remembered.
             let idle = loaded.idle.filter(|_| self.drawn > 0. && p.clip.is_none());
-            let (rows, part) = match p.clip.and_then(|c| loaded.clips.get(c)) {
-                Some(clip) if march && clip.stride > 0. => {
-                    let set_off = Gait {
-                        rolled: p.rolled,
-                        rounds: 0.,
-                    };
-                    let mut gait = *before.get(&unit.id).unwrap_or(&set_off);
-                    gait.step(p.rolled, clip.stride, passed);
-                    self.gaits.insert(unit.id, gait);
-                    clip.eased(gait.rounds, p.inside / SETTLES)
+            let mut blend = [0; 4];
+            let (rows, part) = match p.clip {
+                Some("march") | None if loaded.clips.contains_key("march") => {
+                    let clip = &loaded.clips["march"];
+                    let gun = name == "unit-gun";
+                    if loaded.idle.is_none() && !gun {
+                        // A wheeled vehicle holds the last angle when it stops.
+                        clip.at(p.rolled / clip.stride)
+                    } else if p.clip.is_none() && !gun {
+                        idle.map_or(([0; 2], 0), |rows| {
+                            (rows, idle::breath(unit.id, self.drawn))
+                        })
+                    } else {
+                        let (phase, rest) = march::step(p.share, p.steps);
+                        blend = if gun {
+                            // The crew steps, but the wheels never cross-fade to pose zero.
+                            let ([a, b], part) = clip.at(p.rolled / clip.stride);
+                            [rest, part, a as u8, b as u8]
+                        } else {
+                            [rest, idle::breath(unit.id, self.drawn), 0, 0]
+                        };
+                        clip.at(phase)
+                    }
                 }
-                Some(clip) => clip.at(p.share),
-                None => idle.map_or(([0; 2], 0), |rows| {
-                    (rows, idle::breath(unit.id, self.drawn))
-                }),
+                Some(key) => loaded
+                    .clips
+                    .get(key)
+                    .map_or(([0; 2], 0), |clip| clip.at(p.share)),
+                None => ([0; 2], 0),
             };
             let [r, g, b, _] = unit.color;
             // A fallen piece sinks out of sight.
@@ -1424,6 +1412,7 @@ impl Board {
                 let body = Stand {
                     scale,
                     rows,
+                    blend,
                     owner: [r, g, b, part],
                     ..Stand::new(at, p.turn(loaded.base.map_or(0., |b| b.rest)), true)
                 };
@@ -1817,7 +1806,7 @@ mod tests {
         let half = Pose { heading: 3.1, ..p };
         assert!((half.turn(-1.) + 2.0916).abs() < 1e-3);
         assert_eq!((p.clip, p.share, p.rolled), (Some("march"), 0.2, 99.));
-        assert_eq!(p.inside, 12.);
+        assert_eq!(p.steps, 60.);
         for (i, bad) in [
             (0, 0.5),
             (0, -1.),
@@ -1830,24 +1819,6 @@ mod tests {
             row[i] = bad;
             assert!(Pose::read(&row).is_none(), "column {i} took {bad}");
         }
-    }
-
-    #[test]
-    fn legs_keep_to_their_pace_while_the_piece_glides() {
-        let mut gait = Gait {
-            rolled: 100.,
-            rounds: 0.,
-        };
-        // Slow enough, the feet hold the ground: half a stride of ground, half a round.
-        gait.step(110., 20., 1.);
-        assert_eq!(gait.rounds, 0.5);
-        // Ten strides of ground in a second are two rounds of the legs.
-        gait.step(310., 20., 1.);
-        assert_eq!(gait.rounds, 2.5);
-        // On a stopped clock it glides, and a new count of the ground is no step back.
-        gait.step(330., 20., 0.);
-        gait.step(5., 20., 1.);
-        assert_eq!((gait.rounds, gait.rolled), (2.5, 5.));
     }
 
     /// Needs no graphics, so a damaged pack fails here on any machine.
@@ -1894,14 +1865,9 @@ mod tests {
             turn: 0.,
             model: "bridge0",
         });
-        let set_off = Gait {
-            rolled: 0.,
-            rounds: 0.,
-        };
-        board.gaits.insert(1, set_off);
         board.update(d, &land(1, None)).unwrap();
         board.prepare(d, q);
-        assert!(board.bridges.is_empty() && board.gaits.is_empty());
+        assert!(board.bridges.is_empty());
     }
 
     #[test]

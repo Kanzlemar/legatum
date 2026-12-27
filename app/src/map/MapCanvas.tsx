@@ -1566,7 +1566,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
           const a = hexToPixel(path[i], HEX_SIZE);
           const b = hexToPixel(path[i + 1], HEX_SIZE);
           unitPos.set(id, { x: a.x + (b.x - a.x) * fr, y: a.y + (b.y - a.y) * fr });
-          walks?.set(id, { path, share: e });
+          walks?.set(id, { path, share: e, elapsed: k });
           if (unitMotion && k > 0 && k < 1) {
             unitMotion.set(id, glideMoveMotion(a, b, animT));
           }
@@ -1594,7 +1594,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         const e = 1 - Math.pow(1 - k, 3);
         const a = hexToPixel(gift.at, HEX_SIZE), b = hexToPixel(gift.scout.to, HEX_SIZE);
         unitPos.set(gift.scout.unit, { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e });
-        if (surface.current) (walks ??= new Map()).set(gift.scout.unit, { path: [gift.at, gift.scout.to], share: e });
+        if (surface.current) (walks ??= new Map()).set(gift.scout.unit, { path: [gift.at, gift.scout.to], share: e, elapsed: k });
       }
       if (pulseOnly) {
         perf.partialFrames++;

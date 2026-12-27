@@ -10,8 +10,8 @@ import { unitPiece, type UnitPiece } from './unitModel';
 // Solid pieces for the painted tokens' own clock and places. Every unit in sight gets one row on every frame, whatever
 // else is going on and however far away the view is.
 
-/** A unit on its way: the hexes it walks, and the eased share of them behind it. */
-export interface Walk { path: readonly Hex[]; share: number }
+/** A unit on its way: the hexes it walks, and the eased share behind the base and the linear share for the feet. */
+export interface Walk { path: readonly Hex[]; share: number; elapsed: number }
 
 /** crates/render/src/board.rs, `Pose::read`. */
 const enum Clip { Rest, Walk, Strike, Hit, Fall }
@@ -238,8 +238,11 @@ export function unitPoser() {
         let clip = Clip.Rest, progress = 0, total = 0, fade = 0;
         if (leg && !fighting) {
           clip = Clip.Walk;
-          progress = leg.done;
-          total = leg.total;
+          // The stone eases in and out. The figure completes one step per hex, even
+          // on a short combat move. Someone waiting at the edge stops there too.
+          total = road!.length - 1;
+          const elapsed = step ? wait ? leg.done / leg.total : clamp((t - step.t0) / (step.t1 - step.t0)) : walk!.elapsed;
+          progress = total * elapsed;
           m.rolled += m.road === road ? Math.max(0, leg.done - m.done) : leg.done;
           m.done = leg.done;
         }
