@@ -379,67 +379,10 @@ impl Planner<'_> {
                 if !ordinary_ok {
                     return None;
                 }
-                // A veteran spent on an isolated border city cannot defend it.
-                // Finish a short move towards support even if the rival leaves sight.
-                if usable(u.pos) {
-                    let support = |h: Hex| {
-                        self.ctx
-                            .own_units
-                            .iter()
-                            .filter(|a| {
-                                a.id != u.id
-                                    && a.military
-                                    && a.kind != UnitKind::Scout
-                                    && a.occupation_lock.is_none()
-                                    && a.hp >= 60
-                            })
-                            .map(|a| h.distance(a.pos))
-                            .min()
-                            .unwrap_or(i32::MAX)
-                    };
-                    let rival = |h: Hex| {
-                        v.units
-                            .iter()
-                            .filter(|a| {
-                                a.military
-                                    && a.kind != UnitKind::Scout
-                                    && !a.owner.is_barbarian()
-                                    && a.owner != v.me
-                                    && !v.same_team(v.me, a.owner)
-                                    && v.tile(a.pos).is_some_and(|t| t.visible)
-                            })
-                            .map(|a| h.distance(a.pos))
-                            .min()
-                            .unwrap_or(i32::MAX)
-                    };
-                    let here = support(u.pos);
-                    let danger = rival(u.pos);
-                    if here > 2 && danger <= 2 {
-                        if let Some(h) = u
-                            .pos
-                            .within_iter(moves.min(2))
-                            .filter(|&h| {
-                                usable(h)
-                                    && v.tile(h).is_some_and(|t| t.visible)
-                                    && self.free_tile_for(u, h)
-                                    && self.safe_campaign_tile(h)
-                                    && support(h) < here
-                                    && rival(h) > danger
-                            })
-                            .min_by_key(|&h| (support(h), std::cmp::Reverse(rival(h)), h))
-                        {
-                            return Some(h);
-                        }
-                    } else if let Some(&h) = self.campaigns.rome_found_sites.get(&u.id)
-                        && u.pos.distance(h) == 1
-                        && usable(h)
-                        && self.free_tile_for(u, h)
-                        && self.safe_campaign_tile(h)
-                        && support(h) <= here.min(3)
-                        && rival(h) >= danger
-                    {
-                        return Some(h);
-                    }
+                if usable(u.pos)
+                    && let Some(h) = self.rome_supported_site(u, usable)
+                {
+                    return Some(h);
                 }
                 let held = Some(u.pos).filter(|h| usable(*h)).or_else(|| {
                     self.campaigns
@@ -502,6 +445,125 @@ impl Planner<'_> {
                 );
             }
         }
+    }
+
+    // A veteran spent on an isolated border city cannot defend it. Take
+    // a short, safe route towards support before giving up the soldier.
+    fn rome_supported_site(&self, u: &UnitView, usable: impl Fn(Hex) -> bool) -> Option<Hex> {
+        let v = self.view();
+        let rivals: Vec<_> = self
+            .ctx
+            .peace_armies
+            .iter()
+            .copied()
+            .filter(|a| {
+                u.pos.distance(a.pos) <= 6
+                    && v.tile(a.pos).is_some_and(|t| t.visible)
+                    && self.ctx.enemy_reachable(a, u.pos)
+            })
+            .map(|a| a.pos)
+            .collect();
+        let rival = |h: Hex| {
+            rivals
+                .iter()
+                .map(|pos| h.distance(*pos))
+                .min()
+                .unwrap_or(i32::MAX)
+        };
+        let danger = rival(u.pos);
+        let held = self
+            .campaigns
+            .rome_found_sites
+            .get(&u.id)
+            .copied()
+            .filter(|h| u.pos.distance(*h) == 1);
+        if danger > 2 && held.is_none() {
+            return None;
+        }
+        let region = self.ctx.land_region_of(v.index(u.pos)?)?;
+        let troops: Vec<_> = self
+            .ctx
+            .own_units
+            .iter()
+            .copied()
+            .filter(|a| {
+                a.id != u.id
+                    && a.military
+                    && a.kind != UnitKind::Scout
+                    && a.occupation_lock.is_none()
+                    && a.hp >= 60
+                    && a.pos.distance(u.pos) <= 5
+                    && !self.rome_founders_now.contains(&a.id)
+                    && !Self::rome_veteran(a)
+                    && v.index(a.pos).and_then(|i| self.ctx.land_region_of(i)) == Some(region)
+            })
+            .collect();
+        let support = |h: Hex| {
+            troops
+                .iter()
+                .map(|a| h.distance(a.pos))
+                .min()
+                .unwrap_or(i32::MAX)
+        };
+        let here = support(u.pos);
+        if here <= 2 || troops.is_empty() {
+            return None;
+        }
+        let land = |h| {
+            v.tile(h)
+                .is_some_and(|t| t.visible && t.terrain.is_some_and(|t| t.is_land()))
+        };
+        let safe = |h: Hex| {
+            usable(h)
+                && land(h)
+                && v.movement_path(u.owner, u.kind, u.pos, h)
+                    .is_some_and(|path| {
+                        path.len() <= 2
+                            && path.iter().all(|&step| {
+                                land(step)
+                                    && rival(step) >= danger
+                                    && self.free_tile_for(u, step)
+                                    && self.safe_campaign_tile(step)
+                            })
+                    })
+                && troops.iter().any(|a| {
+                    a.pos.distance(h) <= 3
+                        && v.movement_path(a.owner, a.kind, a.pos, h)
+                            .is_some_and(|path| {
+                                path.len() <= 3
+                                    && path.iter().all(|&step| {
+                                        v.tile(step)
+                                            .is_some_and(|t| t.terrain.is_some_and(|t| t.is_land()))
+                                    })
+                            })
+                })
+        };
+        // Finish a short move away from a nearby rival, including one that
+        // just left sight. A remembered destination alone never forces a move.
+        if let Some(h) = held
+            && support(h) <= here.min(3)
+            && rival(h) >= danger
+            && (danger <= 2 && rival(h) > danger
+                || v.observed_threats.iter().any(|o| {
+                    o.seen_turn.checked_add(1) == Some(v.turn)
+                        && !o.owner.is_barbarian()
+                        && !v.same_team(v.me, o.owner)
+                        && !v.allied(v.me, o.owner)
+                        && o.kind != UnitKind::Scout
+                        && u.pos.distance(o.pos) <= 3
+                        && h.distance(o.pos) > u.pos.distance(o.pos)
+                }))
+            && safe(h)
+        {
+            return Some(h);
+        }
+        if danger > 2 || held.is_some() {
+            return None;
+        }
+        u.pos
+            .within_iter(u.max_moves.min(2))
+            .filter(|&h| support(h) < here && support(h) <= 3 && rival(h) > danger && safe(h))
+            .min_by_key(|&h| (support(h), std::cmp::Reverse(rival(h)), h))
     }
 
     /// Percent chance a city founded at `h` this turn falls to the at-war units in view.

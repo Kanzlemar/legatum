@@ -752,11 +752,10 @@ fn isolated_veteran_seeks_support_only_when_a_rival_is_close() {
     let at = Hex::new(20, 12);
     let rival = Hex::new(20, 14);
     for (distance, visible, should_move) in [(4, true, true), (2, true, false), (4, false, false)] {
-        let ally = Hex::new(23, 8);
         let ally = if distance == 2 {
             Hex::new(22, 10)
         } else {
-            ally
+            Hex::new(23, 8)
         };
         let mut b = veteran(rome(1).unit(20, ME, UnitKind::Spearman, ally), 1, at, 100);
         if visible {
@@ -774,5 +773,121 @@ fn isolated_veteran_seeks_support_only_when_a_rival_is_close() {
         } else {
             assert!(founds(&p, 1), "{:?}", p.orders);
         }
+    }
+}
+
+#[test]
+fn remembered_foundation_does_not_displace_a_safe_site_without_recent_danger() {
+    let at = Hex::new(20, 12);
+    let next = Hex::new(20, 11);
+    for age in [None, Some(1), Some(2)] {
+        let mut v = at_peace(
+            veteran(
+                rome(1).unit(20, ME, UnitKind::Spearman, Hex::new(23, 9)),
+                1,
+                at,
+                100,
+            )
+            .build(),
+        );
+        v.turn = 25;
+        if let Some(age) = age {
+            v.observed_threats
+                .push(legatum_core::state::ThreatObservation {
+                    unit: UnitId(30),
+                    owner: ENEMY,
+                    kind: UnitKind::Spearman,
+                    pos: Hex::new(20, 15),
+                    seen_turn: v.turn - age,
+                });
+        }
+        let mut p = hard(&v, 1);
+        p.campaigns.rome_found_sites.insert(UnitId(1), next);
+        p.plan_settlers();
+        if age == Some(1) {
+            assert_eq!(walks(&p, 1), Some(next));
+        } else {
+            assert!(founds(&p, 1), "{:?}", p.orders);
+        }
+    }
+}
+
+#[test]
+fn supported_site_requires_a_visible_rival_a_real_defender_and_a_safe_route() {
+    use legatum_core::Terrain;
+    let at = Hex::new(20, 12);
+    let next = Hex::new(20, 10);
+    let rival = Hex::new(20, 14);
+    let ally = Hex::new(23, 8);
+    for case in [
+        "open", "ally", "fog", "retiring", "remote", "blocked", "coast", "mountain", "occupied",
+        "scout",
+    ] {
+        let mut b = veteran(rome(1), 1, at, 100)
+            .unit(
+                20,
+                ME,
+                UnitKind::Spearman,
+                if case == "remote" {
+                    Hex::new(30, 8)
+                } else {
+                    ally
+                },
+            )
+            .unit(
+                30,
+                ENEMY,
+                if case == "scout" {
+                    UnitKind::Scout
+                } else {
+                    UnitKind::Spearman
+                },
+                rival,
+            );
+        let middle = Hex::new(20, 11);
+        match case {
+            "coast" => b = b.terrain(middle, Terrain::Coast),
+            "mountain" => b = b.terrain(middle, Terrain::Mountains),
+            "occupied" => b = b.unit(40, ME, UnitKind::Scout, middle),
+            "blocked" => {
+                for h in ally.neighbors() {
+                    b = b.terrain(h, Terrain::Mountains);
+                }
+            }
+            _ => {}
+        }
+        let mut v = at_peace(b.build());
+        if case == "fog" {
+            let i = v.index(rival).unwrap();
+            v.tiles[i].visible = false;
+        }
+        if case == "ally" {
+            let (a, b) = (v.team_of(ME), v.team_of(ENEMY));
+            v.diplomacy.relations.retain(|r| !r.between(a, b));
+            v.diplomacy
+                .relations
+                .push(legatum_core::diplomacy::Relation {
+                    a,
+                    b,
+                    state: legatum_core::diplomacy::RelationState::Alliance,
+                    effective_turn: 1,
+                    guarantee_until: 0,
+                    version: 0,
+                    security: None,
+                    war_id: None,
+                    declarers: Vec::new(),
+                });
+            assert!(v.allied(ME, ENEMY));
+        }
+        let mut p = hard(&v, 1);
+        if case == "retiring" {
+            p.rome_founders_now.insert(UnitId(20));
+        }
+        let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
+        assert_eq!(
+            p.rome_supported_site(u, |h| h == next),
+            (case == "open").then_some(next),
+            "{case}"
+        );
     }
 }
