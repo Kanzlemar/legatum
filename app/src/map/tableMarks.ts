@@ -24,6 +24,11 @@ export function pieceHeight(view: PlayerView, u: UnitView, faction: Faction | un
   // An aircraft on its stand reaches as far back as up.
   return unitClass(kind) === 'Air' ? 41 : isRigid(kind, faction) ? 27 : 46;
 }
+/** How high over the ground a unit's shot leaves its piece, in world units. The Keshig (the Mongols' Cataphract) draws his bow in the saddle, well over the horse's head. */
+export function shotHeight(view: PlayerView, u: UnitView, faction: Faction | undefined): number {
+  const tall = pieceHeight(view, u, faction);
+  return u.kind === 'Cataphract' && faction === 'Mongols' && tall === 46 ? 38 : tall * 0.6;
+}
 /** Half the width of a piece's base, in world units. */
 const PIECE_BASE = 12;
 /** Half the width of a solid town, and how high its roofs are, as its models are made (the town packs' `radius` and `high`). */

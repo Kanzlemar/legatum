@@ -5,3 +5,4 @@
 - A mounted pack must keep 32 bones in the fixed order that `march.rs` and `idle.rs` know. A bow needs only four of the rider's: the string's tips hang on the bow hand, its middle on a bone of its own, so it bends while the limbs stay stiff.
 - The map launches a shot at 0.35 of the strike. The Composite Archer's own arrow leaves at about 0.06, so its clip can't be reused for a unit whose arrow should be seen to leave.
 - Sides: a piece faces +y (south) and `rest` turns it clockwise. At -1.4 the horse heads right with the rider's right side to the camera.
+- The map starts a modelled unit's shot at 60% of its piece's height (`render.ts::draw`, `muzzle`). For a rider with a bow that is the horse's head, ten units under the arrow, and only a film of the running map showed it. `tableMarks.ts::shotHeight` gives the Keshig his own 38. Film a new shooter's release before calling it done.
