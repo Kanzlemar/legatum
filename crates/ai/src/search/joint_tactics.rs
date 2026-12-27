@@ -2131,6 +2131,26 @@ fn score_arena(
         let army_val = stats.strength.max(stats.ranged) * 10;
         let end_u = end.units.get(&u.id).filter(|e| e.owner == u.owner);
         if u.owner == me {
+            // A surviving Roman melee promotion also creates the option to found
+            // after healing. Count that option once, independent of higher levels.
+            if my_faction == legatum_core::Faction::Rome
+                && start.turn <= 100
+                && !start
+                    .setup
+                    .rule_experiments
+                    .rule_off(legatum_core::experiments::FactionRule::RomeVeteranCities)
+                && data::unit_class(u.kind) == Some(legatum_core::UnitClass::Melee)
+            {
+                let remains = end_u.is_some_and(|e| {
+                    legatum_core::rules::promotion::level_for_rules(
+                        start.setup.rule_experiments.faction_rules_off,
+                        my_faction,
+                        e.xp,
+                    ) >= 1
+                });
+                total += (i64::from(remains) - i64::from(u_level >= 1))
+                    * i64::from(data::unit_stats(legatum_core::UnitKind::Settler).cost);
+            }
             match end_u {
                 None => {
                     total -= (cost + 25) * preservation.own_loss_pct / 100;
@@ -5724,6 +5744,60 @@ mod tests {
             veteran_value_pct: 0,
         };
         assert_eq!(sym.effective_cost(100, 2), 100);
+    }
+
+    #[test]
+    fn roman_tactics_value_only_the_first_surviving_melee_promotion_in_the_opening() {
+        use legatum_core::{
+            Faction, GameSetup, experiments::FactionRule, rules::promotion::threshold_for,
+        };
+        let me = PlayerId(0);
+        let mut start =
+            legatum_core::new_game(&GameSetup::standard(1, [Faction::Rome, Faction::Athens]));
+        let id = start.units_of(me).next().unwrap().id;
+        let center = start.units[&id].pos;
+        let theater = Theater {
+            kind: TheaterKind::Field,
+            center,
+            city: None,
+            enemy: PlayerId(1),
+            units: vec![id],
+        };
+        let score = |a: &GameState, b: &GameState| {
+            score_arena(
+                a,
+                b,
+                me,
+                &theater,
+                center,
+                None,
+                None,
+                PreservationWeights::from_decisions(&crate::DecisionParams::default()),
+                TacticsProfile::from_depth(0),
+                &BTreeSet::new(),
+            )
+        };
+        let price = i64::from(data::unit_stats(UnitKind::Settler).cost);
+        start.turn = 100;
+        let unit = start.units.get_mut(&id).unwrap();
+        unit.kind = UnitKind::Spearman;
+        unit.xp = 0;
+        let mut promoted = start.clone();
+        promoted.units.get_mut(&id).unwrap().xp = threshold_for(Faction::Rome, 1).unwrap();
+        let delta = |a: &GameState| score(a, &promoted) - score(a, a);
+        assert_eq!(delta(&start), price);
+        let mut higher = promoted.clone();
+        higher.units.get_mut(&id).unwrap().xp = threshold_for(Faction::Rome, 2).unwrap();
+        assert_eq!(score(&promoted, &higher), score(&promoted, &promoted));
+        start.turn = 101;
+        assert_eq!(delta(&start), 0);
+        start.turn = 100;
+        start
+            .setup
+            .rule_experiments
+            .faction_rules_off
+            .insert(FactionRule::RomeVeteranCities);
+        assert_eq!(delta(&start), 0);
     }
 
     #[test]
