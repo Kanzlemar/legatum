@@ -850,6 +850,28 @@ impl Planner<'_> {
         other: TeamId,
         score: Option<i32>,
     ) -> Option<i32> {
+        // A real offer binds its proposer. A teammate's road or another
+        // network's harvest cannot satisfy it. Team quotes have no proposer
+        // yet and the host checks the selected pair before quoting.
+        if p.from == other
+            && legatum_core::diplomacy::requires_route(
+                p.kind,
+                p.gold,
+                p.gold_per_turn,
+                p.food_per_turn,
+                &p.resources,
+            )
+        {
+            let market = &self.view().diplomacy;
+            if !market.commercial_partners.contains(&p.proposer)
+                || (p.food_per_turn < 0
+                    && !market.exportable_food.iter().any(|&(id, spare)| {
+                        id == p.proposer && spare >= self.food_sold - p.food_per_turn
+                    }))
+            {
+                return Some(-100);
+            }
+        }
         let base = score.ok_or(TreatyVeto::Private);
         match self.deal_response_with_veto(p, other, base) {
             Ok(s) => Some(s),
@@ -2916,6 +2938,29 @@ mod tests {
         assert!(p.plan_trade_offers(&BTreeSet::new()).iter().all(
             |(_, _, _, o)| !matches!(o,Order::ProposeTreaty{food_per_turn,..} if *food_per_turn<0)
         ));
+    }
+
+    #[test]
+    fn an_offer_cannot_borrow_a_teammates_road_or_food_budget() {
+        let mut v = player_view(&peaceful_deals_game(3), PlayerId(0));
+        let team = TeamId(1);
+        v.players
+            .iter_mut()
+            .find(|p| p.id == PlayerId(2))
+            .unwrap()
+            .team = team;
+        let mut offer = peace_from_enemy(100);
+        offer.kind = TreatyKind::Trade;
+        offer.food_per_turn = -1;
+        v.diplomacy.commercial_partners = vec![PlayerId(2)];
+        v.diplomacy.exportable_food = vec![(PlayerId(2), 10)];
+        let score = |v: &PlayerView| planner(v).deal_response_score(&offer, team, Some(10));
+        assert_eq!(score(&v), Some(-100));
+        v.diplomacy.commercial_partners.push(PlayerId(1));
+        v.diplomacy.exportable_food.push((PlayerId(1), 0));
+        assert_eq!(score(&v), Some(-100));
+        v.diplomacy.exportable_food[1].1 = 5;
+        assert!(score(&v).is_some_and(|s| s > 0));
     }
 
     #[test]
