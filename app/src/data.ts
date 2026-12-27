@@ -940,9 +940,9 @@ export const FACTION_PIECES: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, { item
 
 /** What a production card says about an item: a faction piece's own short line, else the description. */
 /** The buildings behind a faction goal hold no VP by themselves in a missions game, so their words promise none. */
-const MISSION_BUILDING: Partial<Record<BuildingKind, { summary: string; blurb: string }>> = {
+export const MISSION_BUILDING: Partial<Record<BuildingKind, { summary: string; blurb: string }>> = {
   ImperialDiwan: { summary: 'Build after every city has a Revenue Office; it can count toward a mission', blurb: 'India only: build after every owned city has a Revenue Office. It can count toward a mission.' },
-  WallsOfConstantinople: { summary: 'First capital only: Walls that grow and mend; they can count toward a mission', blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. They can count toward a mission and are lost with the city.` },
+  WallsOfConstantinople: { summary: 'First capital only: Walls that grow and mend; they can count toward a mission', blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. Can count toward a mission; lost with the city.` },
   YamRelayStation: { summary: 'Links cities by road; it can count toward a mission', blurb: 'Each Mongol empire gets one. It lays roads to every city on the map, and it can count toward a mission.' },
 };
 export const missionBuilding = (item: ProductionItem, missions: boolean) => (missions && (item.kind === 'Building' || item.kind === 'Wonder') ? MISSION_BUILDING[item.building] : undefined);

@@ -796,8 +796,8 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         if (events.some((x) => x.type === 'CapitalTaken' && x.capital === e.city) && team.has(e.to)) break;
         // The fall of Constantinople is told once, by its own card, not once for each city it took.
         if (events.some((x) => x.type === 'CapitalFell' && (x.capital === e.city || x.cities.includes(e.city)))) break;
-        // The Yam Relay Station's city is told by the Station's own moment (the road and the points went with it).
-        if (after.courier_halls?.some((h) => h.city === e.city)) break;
+        // The Yam Relay Station's city is told by the Station's own moment (the road and the points went with it), which a missions game has not.
+        if (!missionsOn(after) && after.courier_halls?.some((h) => h.city === e.city)) break;
         // A goal city's capture is told by the goal's own card (the points went with it).
         if (goalCitiesAt(after, e.city).length && events.some((x) => x.type === 'FactionGoalCompleted' && x.player === e.to && goalCityKindOf(x.faction))) break;
         // A capture is a major moment for the taker; a loss is a sober card of the same weight.

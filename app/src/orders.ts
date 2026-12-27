@@ -522,7 +522,7 @@ export function describeOrder(o: Order, view: PlayerView, orders: readonly Order
         case 'Swarm': return `Kindle the New Fire: offer ${view.actions?.swarm?.population ?? 50} population${actVp(view)}`;
         case 'Sakoku': return o.action.close
           ? 'Close the country (Sakoku): no war, no Alliances, no tech diffusion' + (missionsOn(view) ? '' : ' · +2 VP after 30 turns closed')
-          : 'Reopen the country: the Sakoku count and its VP are lost';
+          : (missionsOn(view) ? 'Reopen the country: the Sakoku count is lost' : 'Reopen the country: the Sakoku count and its VP are lost');
         case 'Tomb': return o.action.build
           ? `Build the Royal Tomb: no city builds or grows while the work is on · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns done`
           : `Pause the Royal Tomb: cities build and grow again · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns kept`;

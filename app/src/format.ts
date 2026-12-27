@@ -1083,7 +1083,7 @@ export function victoryNearLine(near: HoldCard, ctx: ReportContext): ReportLine 
   const subject = own ? ((ctx.teamPlayers?.(near.team).length ?? 1) > 1 ? 'Your team is' : 'You are') : `${named} ${pluralName(label) ? 'are' : 'is'}`;
   return line('victory', `${subject} ${near.target - near.vp} VP from victory: ${near.vp} of ${near.target}`, {
     weight: 2, tone: own ? 'good' : ally ? 'neutral' : 'bad', icon: 'vp', empire: near.team,
-    details: [nearRule(own ? 'self' : ally ? 'ally' : 'rival')],
+    details: [nearRule(own ? 'self' : ally ? 'ally' : 'rival', ctx.missions)],
     reopenHold: { ...near, near: true },
   });
 }
@@ -1091,9 +1091,12 @@ export function victoryNearLine(near: HoldCard, ctx: ReportContext): ReportLine 
 /** What stops a team near its target, from rules that exist: some of its VP are held, and held VP moves with the city that holds it; a captured wonder only denies its builder's point. */
 const NEAR_RULE = 'Rival capitals and some faction goals score for whoever holds them. Capture a city to take or deny the VP it holds.';
 
+/** The same in a missions game, where no goal scores. */
+const NEAR_RULE_MISSIONS = 'Rival capitals and later missions score only while held. Capture a city to take or deny the VP it holds.';
+
 /** `NEAR_RULE` for a rival; for your own team or an ally, what they stand to lose, since neither is yours to attack. */
-export function nearRule(stance: 'self' | 'ally' | 'rival'): string {
-  if (stance === 'rival') return NEAR_RULE;
+export function nearRule(stance: 'self' | 'ally' | 'rival', missions = false): string {
+  if (stance === 'rival') return missions ? NEAR_RULE_MISSIONS : NEAR_RULE;
   const who = stance === 'self' ? 'you' : 'they';
   return `If ${who} lose a city that holds VP, ${who} lose that VP.`;
 }
@@ -2027,8 +2030,8 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     case 'SakokuClosed': {
       const turns = sakokuTarget();
       return line('victory', mine(e.player)
-        ? `You closed the country (Sakoku): no war, no Alliances, no tech diffusion, and nobody may cross your land at Peace. After ${turns} turns closed, you hold +2 VP`
-        : `${who(ctx, e.player)} closed the country (Sakoku): it can't declare war or ally, learns nothing from abroad, and nobody may cross its land at Peace. After ${turns} turns closed it holds 2 VP`, {
+        ? `You closed the country (Sakoku): no war, no Alliances, no tech diffusion, and nobody may cross your land at Peace${ctx.missions ? '' : `. After ${turns} turns closed, you hold +2 VP`}`
+        : `${who(ctx, e.player)} closed the country (Sakoku): it can't declare war or ally, learns nothing from abroad, and nobody may cross its land at Peace${ctx.missions ? '' : `. After ${turns} turns closed it holds 2 VP`}`, {
         players: [e.player],
         weight: 2,
         tone: 'neutral',
@@ -2036,8 +2039,8 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
     }
     case 'SakokuReopened':
       return line('victory', mine(e.player)
-        ? `You reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: Sakoku and its VP are lost, and the count restarts`
-        : `${who(ctx, e.player)} reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: its Sakoku VP is gone, and it can declare war and ally again`, {
+        ? `You reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: ${ctx.missions ? 'the count restarts' : 'Sakoku and its VP are lost, and the count restarts'}`
+        : `${who(ctx, e.player)} reopened the country after ${e.turns} ${e.turns === 1 ? 'turn' : 'turns'} closed: ${ctx.missions ? '' : 'its Sakoku VP is gone, and '}it can declare war and ally again`, {
         players: [e.player],
         weight: 2,
         tone: mine(e.player) ? 'neutral' : 'good',

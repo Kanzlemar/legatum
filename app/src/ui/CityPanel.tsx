@@ -822,7 +822,7 @@ export function CityPanel({ city: standing, view }: { city: CityView; view: Play
     // Upgrade Walls' text is computed for this city, so its static card text would repeat it.
     const cardText = isUpgradeWalls(o.item) ? description : itemCardText(o.item, owner?.faction, industryMode, missions);
     const fullCopy = cardText === description ? description : `${cardText} ${description}`;
-    const hallDetail = o.item.kind === 'Building' && o.item.building === 'YamRelayStation' ? hallCardText(missions) : null;
+    const hallDetail = (o.item.kind === 'Building' || o.item.kind === 'Wonder') && o.item.building === 'YamRelayStation' ? hallCardText(missions) : null;
     const growthTurns = city.population < 6 ? after?.turns_to_six_after : after?.turns_to_eight_after;
     const farmGrowth = o.fertilizer_food && city.population < 8 && growthTurns != null
       ? `With Fertilizer Works today, population ${city.population < 6 ? 6 : 8} in ${growthTurns} turn${growthTurns === 1 ? '' : 's'} at current yields.` : null;

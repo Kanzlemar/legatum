@@ -60,7 +60,7 @@ export function GoalActionRow() {
   // The button's hover carries everything the short window's one-line row leaves out: the rule, the reason it is blocked and the progress.
   const how = st.kind === 'Tomb' ? 'build or pause; you confirm first, and it happens when the turn ends' : 'one action; you confirm first, and it happens when the turn ends';
   const buttonTip = <><p>{rule}.</p>{whyText && <p>{whyText}</p>}{progress && <p>{progress}</p>}<p className="muted">{terms} · {how}.</p></>;
-  return <section className={`goal-action${st.ordered ? ' ordered' : ''}${why ? ' blocked' : ''}`} aria-label={`${goalName}: your faction goal`} data-goal-action={st.kind}>
+  return <section className={`goal-action${st.ordered ? ' ordered' : ''}${why ? ' blocked' : ''}`} aria-label={`${goalName}: your ${missionsOn(view) ? 'mission' : 'faction goal'}`} data-goal-action={st.kind}>
     <Tip as="div" className="goal-action-head" content={<><p>{rule}.</p><p className="muted">{terms} · {how}.</p></>}>
       <RingMedallion icon={goal.icon} tone={st.ordered || (st.kind === 'Tomb' && tomb?.tomb != null) ? 'gilt' : 'hollow'} size={28} />
       <h3>{goalName}</h3>
@@ -88,7 +88,7 @@ function TombStandingRow({ view, tomb }: { view: PlayerView; tomb: import('../ty
   const goal = FACTION_GOAL.Egypt, vp = goalVpIn(view, 'Egypt');
   const held = tomb.holder === view.me;
   const line = held ? `It stands in ${tomb.name}` : `${empireHolds([empireIfMet(view, tomb.holder)])} it in ${tomb.name}. Retake the city.`;
-  return <section className={`goal-action${held ? ' ordered' : ''}`} aria-label={`${goal.name}: your faction goal`} data-goal-action="Tomb" data-tomb-state={held ? 'held' : 'lost'}>
+  return <section className={`goal-action${held ? ' ordered' : ''}`} aria-label={`${goal.name}: your ${missionsOn(view) ? 'mission' : 'faction goal'}`} data-goal-action="Tomb" data-tomb-state={held ? 'held' : 'lost'}>
     <Tip as="div" className="goal-action-head" content={<><p>{goalRuleIn(view, 'Egypt')}.</p><p className="muted">{missionsOn(view) ? forMission(view) : factionGoalTerms('Egypt')}.</p></>}>
       <RingMedallion icon={goal.icon} tone={held ? 'gilt' : 'hollow'} size={28} />
       <h3>{goal.name}</h3>
@@ -156,7 +156,7 @@ function RetireProgressRow({ view, orders }: { view: PlayerView; orders: readonl
   const statusText = `${r.shrines.length ? `${r.shrines.length} Agoge ${r.shrines.length === 1 ? 'city' : 'cities'}` : 'no Agoge yet'} · ${r.veterans.length ? `${r.veterans.length} ${r.veterans.length === 1 ? 'veteran' : 'veterans'} at level ${r.level}+${ready ? `, ${ready} in place` : ''}` : `no veteran at level ${r.level} yet`}`;
   const progressText = `${retiredText} · ${statusText}`;
   const whyText = r.veterans.some((v) => !v.blocker) ? 'Every ready veteran is already retiring with honour this turn.' : r.veterans[0]?.blocker ?? (r.shrines.length ? `Promote a veteran to level ${r.level} and move it to an Agoge city.` : 'Build an Agoge and promote a veteran.');
-  return <section className="goal-action" aria-label={`${goal.name}: your faction goal`} data-goal-action="Retire">
+  return <section className="goal-action" aria-label={`${goal.name}: your ${missionsOn(view) ? 'mission' : 'faction goal'}`} data-goal-action="Retire">
     <Tip as="div" className="goal-action-head" content={<><p>{goalRuleIn(view, me.faction)}.</p><p className="muted">{missionsOn(view) ? forMission(view) : factionGoalTerms(me.faction)} · retire a veteran here or from its unit panel, in a city with an Agoge.</p></>}>
       <RingMedallion icon={goal.icon} tone={r.retired ? 'gilt' : 'hollow'} size={28} />
       <h3>{goal.name}</h3>

@@ -171,7 +171,7 @@ function buildingHover(entry: TechCardUnlock, building: BuildingKind, faction: F
     type: 'building', kind: building, name: entry.label,
     tag: stats.warBuilding ? 'War building' : 'Building',
     flavour: PIECE_LORE[entry.label] ?? BUILDING_LORE[building],
-    why: missionBuilding({ kind: 'Building', building }, missions)?.summary ?? BUILDING_WHY[building],
+    why: missions && building === 'Agoge' ? 'Units trained here start one level higher, and veterans retire here for a mission.' : missionBuilding({ kind: 'Building', building }, missions)?.summary ?? BUILDING_WHY[building],
     yields,
     cityStrength: stats.cityStrength,
     upgradesFrom: family ? itemName({ kind: 'Building', building: family }, faction) : null,

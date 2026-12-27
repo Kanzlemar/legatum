@@ -11,6 +11,7 @@ import { distance } from '../hex';
 import type { Event, Hex, PlayerId, PlayerView, TeamId } from '../types';
 import { HOLD_TURNS, holdOf, turnsWord } from '../victoryHold';
 import { peaceScope } from '../peaceScope';
+import { missionsOn } from '../missions/model';
 import { pluralPeople } from '../plural';
 import { listEmpires, withThe } from '../resources';
 
@@ -454,7 +455,7 @@ export function nearFacts(a: Alarm, view: PlayerView): AlarmFact[] {
     const text = [...kinds].filter(([, vp]) => vp > 0).map(([k, vp]) => `${vp} from ${names[k] ?? k}`).join(', ');
     if (text) facts.push({ tone: 'neutral', text: `${own ? 'Your' : 'Their'} VP: ${text}.` });
   }
-  facts.push({ tone: 'neutral', act: true, text: nearRule(n.stance) });
+  facts.push({ tone: 'neutral', act: true, text: nearRule(n.stance, missionsOn(view)) });
   return facts;
 }
 

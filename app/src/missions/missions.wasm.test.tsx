@@ -10,7 +10,8 @@ import { heldMoment, momentsForTurn } from '../celebrate/moments';
 import { FACTIONS, itemCardText, itemDescription, itemSummary } from '../data';
 import { coloniaRingKey } from '../goalCities';
 import { hallCardText } from '../ui/goalText';
-import { contextFromViews, formatEvents } from '../format';
+import { contextFromViews, formatEvents, nearRule } from '../format';
+import { unlockHover, type BuildingHover } from '../ui/unlockCardModel';
 import { goalRow } from '../goalActionModel';
 import { describeOrder } from '../orders';
 import { pointsAvailable } from '../pointsAvailable';
@@ -181,11 +182,20 @@ describe('what missions replace', () => {
         { type: 'RoadsLaid', owner: p, city: home, at: { q: 0, r: 0 }, linked: 2 } as Event, { type: 'VeteranRetired', player: p, unit: 1, kind: 'Hoplite' as never, city: home, retired: 3, of: 3 },
         { type: 'VeteranRetired', player: p, unit: 1, kind: 'Hoplite' as never, city: home, retired: 1, of: 3 }, { type: 'WildCalled', player: p, camps: 2 },
       ];
-      said.push(...formatEvents(events, contextFromViews(view, view)).map((l) => l.text));
+      events.push({ type: 'SakokuClosed', player: p }, { type: 'SakokuReopened', player: p, turns: 4 });
+      said.push(...formatEvents(events, contextFromViews(view, view)).flatMap((l) => [l.text, ...l.details ?? []]));
       for (const m of momentsForTurn(events, 0, view, view)) said.push(m.title, m.effect, ...m.details);
     }
-    expect(said.length).toBeGreaterThan(50);
-    for (const line of said) expect(line).not.toMatch(/\bVP\b|\bpoints?\b/);
+    for (const action of [{ action: 'Swarm' }, { action: 'Broadcast' }, { action: 'Sakoku', close: true }, { action: 'Sakoku', close: false }, { action: 'CallTheWild' }, { action: 'Tomb', build: true }] as const) said.push(describeOrder({ type: 'Action', action }, view));
+    for (const building of ['ImperialDiwan', 'WallsOfConstantinople', 'YamRelayStation', 'Agoge'] as const) {
+      const unlock = { tech: 'Currency', item: { kind: 'Building', building } };
+      const h = unlockHover({ kind: 'unlock', label: building, item: unlock.item, unlock } as never, 'India', true) as BuildingHover;
+      expect(h.type).toBe('building');
+      said.push(h.why ?? '', h.rule);
+    }
+    expect(nearRule('rival', true)).not.toMatch(/goal/i);
+    expect(said.length).toBeGreaterThan(70);
+    for (const line of said) expect(line).not.toMatch(/\bVP\b|\bpoints?\b|to score/);
   });
   it('a people’s sheet names its mission tree in place of its goal when the game being set up has missions', () => {
     const sheet = (on: boolean) => renderToStaticMarkup(<MissionsSetup.Provider value={on}><FactionSheetView faction="Russia" sheetId="s" /></MissionsSetup.Provider>);
