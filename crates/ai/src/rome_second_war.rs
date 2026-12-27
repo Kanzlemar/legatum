@@ -103,7 +103,7 @@ impl Planner<'_> {
             && (!city.walls || self.rome_siege_covers(city))
             && (at_war
                 || (fresh_neighbour
-                    && crate::opportunity::clean_declaration(v, v.team_of(city.owner))))
+                    && crate::opportunity::legal_declaration(v, v.team_of(city.owner))))
             && self.rome_second_reaches(city)
     }
 
@@ -295,7 +295,7 @@ impl Planner<'_> {
         let city = self.rome_second_city()?;
         let v = self.view();
         let against = v.team_of(city.owner);
-        if v.teams_at_war(v.team, against) || crate::diplomacy::gpt_war_betrayal_veto(v, against) {
+        if v.teams_at_war(v.team, against) {
             return None;
         }
         if self.faction == Faction::Rome {

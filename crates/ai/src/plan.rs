@@ -25,7 +25,7 @@
 
 use crate::campaign::{CampaignEnd, CampaignEvent};
 use crate::diplomacy::strength;
-use crate::opportunity::{clean_declaration, legal_declaration};
+use crate::opportunity::legal_declaration;
 use crate::scripted::Planner;
 use crate::winchance::{TeamFacts, WinFacts};
 use legatum_core::data;
@@ -1937,7 +1937,7 @@ impl Planner<'_> {
             return Err("no city seen yet");
         }
         cities.sort_by_key(|c| c.id);
-        if !v.teams_at_war(v.team, team) && !clean_declaration(v, team) {
+        if !v.teams_at_war(v.team, team) && !legal_declaration(v, team) {
             return Err("war is not legal now");
         }
         let best = cities
@@ -2059,7 +2059,7 @@ impl Planner<'_> {
         if city.owner.is_barbarian() || v.same_team(v.me, city.owner) {
             return None;
         }
-        if !v.at_war(v.me, city.owner) && !clean_declaration(v, v.team_of(city.owner)) {
+        if !v.at_war(v.me, city.owner) && !legal_declaration(v, v.team_of(city.owner)) {
             return None;
         }
         // No new campaign begins while the army holds a captured city unless Sparta's chain
@@ -2286,7 +2286,7 @@ impl Planner<'_> {
                     return None;
                 }
                 let team = v.team_of(city.owner);
-                if !v.at_war(v.me, city.owner) && !clean_declaration(v, team) {
+                if !v.at_war(v.me, city.owner) && !legal_declaration(v, team) {
                     return None;
                 }
                 // Gene `stale_intel`: no new war on a picture too old to trust; a war already
@@ -2558,7 +2558,7 @@ impl Planner<'_> {
                                     breach: true,
                                 }
                     });
-                if !at_war && !clean_declaration(v, t) && !breach {
+                if !at_war && !legal_declaration(v, t) && !breach {
                     return None;
                 }
                 // A new containment declaration needs a funded route to a city that the
@@ -2854,7 +2854,7 @@ impl Planner<'_> {
                 && !v.at_war(v.me, s.owner)
         }) {
             let team = v.team_of(s.owner);
-            if !clean_declaration(v, team)
+            if !legal_declaration(v, team)
                 || v.cities.iter().any(|c| c.pos == s.pos)
                 || v.units.iter().any(|u| {
                     u.military && v.same_team(u.owner, s.owner) && u.pos.distance(s.pos) <= 1
@@ -2958,7 +2958,7 @@ impl Planner<'_> {
                 && !s.owner.is_barbarian()
                 && !v.same_team(v.me, s.owner)
                 && !v.at_war(v.me, s.owner)
-                && clean_declaration(v, v.team_of(s.owner))
+                && legal_declaration(v, v.team_of(s.owner))
                 && v.tile(s.pos).is_some_and(|t| t.visible)
                 && !v.cities.iter().any(|c| c.pos == s.pos)
                 && !v.units.iter().any(|u| {
@@ -3530,7 +3530,7 @@ impl Planner<'_> {
                     }
                     Some(_) if ended => Some(PlanReason::CampaignEnded),
                     Some(_)
-                        if !v.teams_at_war(v.team, *against) && !clean_declaration(v, *against) =>
+                        if !v.teams_at_war(v.team, *against) && !legal_declaration(v, *against) =>
                     {
                         Some(PlanReason::WarIllegal)
                     }
@@ -3542,7 +3542,7 @@ impl Planner<'_> {
                     Some(PlanReason::TargetGone)
                 } else if plan.start_turn < v.turn
                     && !v.teams_at_war(v.team, *against)
-                    && !clean_declaration(v, *against)
+                    && !legal_declaration(v, *against)
                     && !plan.breach
                 {
                     Some(PlanReason::PeaceSigned)
@@ -4099,7 +4099,7 @@ impl Planner<'_> {
             {
                 if candidates.iter().any(|candidate| matches!(candidate.kind, PlanKind::Campaign { target, .. } if target == city.id)) { continue; }
                 let gate = if !v.at_war(v.me, city.owner)
-                    && !clean_declaration(v, v.team_of(city.owner))
+                    && !legal_declaration(v, v.team_of(city.owner))
                 {
                     "war declaration illegal"
                 } else if self.campaigns.held_capture.is_some() && !self.capture_hold_allows(city) {
@@ -4165,7 +4165,7 @@ impl Planner<'_> {
                     "not a diplomatic target, leader, hold, or ongoing contain war"
                 } else if !alive(v, team) {
                     "containment target eliminated"
-                } else if !at_war && !clean_declaration(v, team) && !breach {
+                } else if !at_war && !legal_declaration(v, team) && !breach {
                     "containment declaration illegal"
                 } else if !at_war
                     && (self.faction == Faction::Sparta
@@ -4213,7 +4213,7 @@ impl Planner<'_> {
                         "settler_raid disabled"
                     } else if v.at_war(v.me, unit.owner) {
                         "Snipe requires Peace"
-                    } else if !clean_declaration(v, v.team_of(unit.owner)) {
+                    } else if !legal_declaration(v, v.team_of(unit.owner)) {
                         "Snipe declaration illegal"
                     } else if v.cities.iter().any(|c| c.pos == unit.pos) {
                         "Settler inside a city"

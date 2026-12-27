@@ -21,7 +21,7 @@
 
 use crate::campaign::CampaignMemory;
 use crate::operation::{Operation, OperationAttribution, OperationKind};
-use crate::opportunity::clean_declaration;
+use crate::opportunity::legal_declaration;
 use crate::params::DecisionParams;
 use crate::plan::PlanKind;
 use legatum_core::view::{CityView, PlayerView, UnitView};
@@ -841,7 +841,7 @@ fn compute_home_threat(view: &PlayerView) -> i32 {
 }
 
 fn can_declare_or_at_war(view: &PlayerView, target_team: TeamId) -> bool {
-    view.teams_at_war(view.team, target_team) || clean_declaration(view, target_team)
+    view.teams_at_war(view.team, target_team) || legal_declaration(view, target_team)
 }
 
 /// Enumerate all feasible competing operations strictly from `PlayerView` (zero hidden state).

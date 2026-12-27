@@ -980,7 +980,7 @@ impl Planner<'_> {
                 .side(v.team)
                 .into_iter()
                 .any(|t| t != v.team && alive(v, t) && v.teams_at_war(t, leader))
-            && crate::opportunity::clean_declaration(v, leader);
+            && crate::opportunity::legal_declaration(v, leader);
         if !(at_war || allied_front) {
             return Err("not at war with it, no allied front");
         }

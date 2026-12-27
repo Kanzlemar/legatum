@@ -57,44 +57,6 @@ fn betrayed(view: &PlayerView, by: TeamId, against: TeamId) -> bool {
         .any(|b| b.by == by && b.against == against)
 }
 
-/// Whether our team currently owes active net Gold-per-turn to `other` (matching core's
-/// `legatum_core::diplomacy::owes_gpt_to`, which records a 20-turn betrayal on `DeclareWar`).
-/// Always false when `deals` is off (`gpt_deals` is empty).
-pub(crate) fn owes_gpt_to(v: &PlayerView, other: TeamId) -> bool {
-    if v.diplomacy.gpt_deals.is_empty() {
-        return false;
-    }
-    let net: i32 = v
-        .diplomacy
-        .gpt_deals
-        .iter()
-        .filter(|g| g.turns_left > 0)
-        .map(|g| {
-            let tf = v.team_of(g.from);
-            let tt = v.team_of(g.to);
-            if tf == v.team && tt == other {
-                g.gold_per_turn
-            } else if tf == other && tt == v.team {
-                -g.gold_per_turn
-            } else {
-                0
-            }
-        })
-        .sum();
-    net > 0
-}
-
-/// Whether declaring war on `other` would trigger a 20-turn GPT-debt betrayal that is not
-/// justified by an imminent rival victory (`rival_hold_of` or `progress >= 90`, matching the
-/// existing Alliance-breach urgency bar in `plan.rs` and `diplomacy.rs`).
-pub(crate) fn gpt_war_betrayal_veto(v: &PlayerView, other: TeamId) -> bool {
-    if !owes_gpt_to(v, other) {
-        return false;
-    }
-    let imminent_win = crate::hold::rival_hold_of(v, other).is_some() || progress(v, other) >= 90;
-    !imminent_win
-}
-
 /// Offers to a team with a human player are staggered so at most one new AI offer reaches
 /// it per turn. AI empires plan independently from the same public state, so each alive
 /// AI-controlled team gets its own turn slot (turn mod count, in team order).
@@ -1072,9 +1034,6 @@ impl Planner<'_> {
                     if self.mission_peace() && crate::hold::rival_hold_of(v, against).is_none() {
                         continue;
                     }
-                    if gpt_war_betrayal_veto(v, against) {
-                        continue;
-                    }
                     // An open city can wall itself before a five-regiment field army
                     // finishes assembling. After a first capture, start this local
                     // follow-up while the army is already on its border.
@@ -1367,7 +1326,6 @@ impl Planner<'_> {
             decisions.retain(|order| !matches!(order, Order::DeclareWar { .. }));
             if !city.walls
                 && !v.teams_at_war(v.team, against)
-                && !gpt_war_betrayal_veto(v, against)
                 && self.rome_opening_ready(city)
                 && let Some(order) = v.diplomacy.actions.iter().find(|action| {
                     action.blocked_reason.is_none()
@@ -1397,9 +1355,7 @@ impl Planner<'_> {
     /// The ordinary war legality and force check still apply on the following turn.
     fn alliance_war_opportunity(&self, other: TeamId) -> bool {
         let v = self.view();
-        if gpt_war_betrayal_veto(v, other)
-            || v.standings.iter().any(|s| v.teams_at_war(v.team, s.team))
-        {
+        if v.standings.iter().any(|s| v.teams_at_war(v.team, s.team)) {
             return false;
         }
         let ours = strength(v, v.team);
@@ -2271,8 +2227,14 @@ impl Planner<'_> {
                     return None;
                 }
                 if !v.teams_at_war(v.team, team)
-                    && (!crate::opportunity::clean_declaration(v, team)
-                        || strength(v, v.team) * 100 < strength(v, team) * 75)
+                    && (!v.diplomacy.actions.iter().any(|a| {
+                        a.order
+                            == Order::DeclareWar {
+                                against: team,
+                                breach: false,
+                            }
+                            && a.blocked_reason.is_none()
+                    }) || strength(v, v.team) * 100 < strength(v, team) * 75)
                 {
                     return None;
                 }
@@ -4752,166 +4714,5 @@ mod multifront_tests {
         let p_healthy = make_hard(&v_healthy);
         assert!(!p_healthy.severe_war_reversal(TeamId(1)));
         assert!(!p_healthy.wants_peace(TeamId(1)));
-    }
-
-    #[test]
-    fn gpt_debt_vetoes_opportunistic_declare_war_but_allows_hold_break_and_creditor_war() {
-        use crate::Brain;
-        use legatum_core::diplomacy::ActiveGptDeal;
-        use legatum_core::game::{blank_game, spawn_unit};
-        use legatum_core::state::Map;
-        use legatum_core::{AiDifficulty, GameSetup, Terrain, player_view, rules, visibility};
-        use std::collections::BTreeMap;
-
-        let mut setup = GameSetup::all_ai(91);
-        setup.width = 24;
-        setup.height = 16;
-        setup.players.truncate(2);
-        setup.players[0].faction = Faction::Sparta;
-        setup.players[1].faction = Faction::Athens;
-        setup.deals = true;
-        setup.barbarians = false;
-        let mut s = blank_game(&setup, Map::new(24, 16, Terrain::Grassland));
-        let c0 = spawn_unit(
-            &mut s,
-            PlayerId(0),
-            UnitKind::Settler,
-            Hex::from_offset(4, 8),
-        );
-        rules::cities::found_city(&mut s, c0, &mut vec![]).unwrap();
-        let c1 = spawn_unit(
-            &mut s,
-            PlayerId(1),
-            UnitKind::Settler,
-            Hex::from_offset(10, 8),
-        );
-        rules::cities::found_city(&mut s, c1, &mut vec![]).unwrap();
-        // Give P0 a strong assault army staged right outside P1's unwalled city.
-        for offset in [(8, 8), (8, 7), (8, 9), (7, 8)] {
-            spawn_unit(
-                &mut s,
-                PlayerId(0),
-                UnitKind::Spearman,
-                Hex::from_offset(offset.0, offset.1),
-            );
-        }
-        s.turn = 25;
-        s.players[0].gold = 400;
-        s.players[1].gold = 200;
-        let teams = s.teams();
-        let d = s.diplomacy.as_mut().unwrap();
-        d.meet_all(&teams);
-        for r in &mut d.relations {
-            r.state = RelationState::Peace;
-            r.guarantee_until = 0;
-        }
-        // P0 owes active outgoing GPT to P1 (20 turns left).
-        d.gpt_deals.push(ActiveGptDeal {
-            from: PlayerId(0),
-            to: PlayerId(1),
-            gold_per_turn: 5,
-            turns_left: 20,
-        });
-        visibility::update_explored(&mut s);
-
-        // Precondition verified via core: declaring war now triggers core's 20-turn betrayal.
-        let mut forced = BTreeMap::new();
-        forced.insert(
-            PlayerId(0),
-            vec![Order::DeclareWar {
-                against: TeamId(1),
-                breach: false,
-            }],
-        );
-        let (after_forced, _) = rules::resolve_turn(&s, &forced);
-        assert!(
-            after_forced
-                .diplomacy
-                .as_ref()
-                .unwrap()
-                .betrayals
-                .iter()
-                .any(|b| b.by == TeamId(0) && b.against == TeamId(1)),
-            "precondition: core records a 20-turn betrayal when P0 declares war while owing GPT"
-        );
-
-        // 1. Treatment (debtor, non-hold rival): Hard AI must NOT emit DeclareWar or trigger betrayal.
-        let v_debtor = player_view(&s, PlayerId(0));
-        let mut brain = crate::ScriptedBrain::with_difficulty(
-            Faction::Sparta,
-            7,
-            PlayerId(0),
-            AiDifficulty::Hard,
-        );
-        let debtor_orders = brain.orders(&v_debtor);
-        assert!(
-            !debtor_orders
-                .iter()
-                .any(|o| matches!(o, Order::DeclareWar { against, .. } if *against == TeamId(1))),
-            "Hard AI must not declare opportunistic war while owing outgoing GPT to Team 1: {debtor_orders:?}"
-        );
-        let mut resolved_orders = BTreeMap::new();
-        resolved_orders.insert(PlayerId(0), debtor_orders);
-        let (after_ai, _) = rules::resolve_turn(&s, &resolved_orders);
-        assert!(
-            after_ai.diplomacy.as_ref().unwrap().betrayals.is_empty(),
-            "core must record zero betrayals after Hard AI's turn"
-        );
-
-        // 2. Positive control (VP hold breaking): when Team 1 holds victory, DeclareWar is NOT blocked.
-        let mut s_hold = s.clone();
-        s_hold.vp_holds.insert(TeamId(1), 18);
-        let v_hold = player_view(&s_hold, PlayerId(0));
-        let mut hold_brain = crate::ScriptedBrain::with_difficulty(
-            Faction::Sparta,
-            7,
-            PlayerId(0),
-            AiDifficulty::Hard,
-        );
-        let hold_orders = hold_brain.orders(&v_hold);
-        assert!(
-            hold_orders.iter().any(|o| matches!(
-                o,
-                Order::DeclareWar {
-                    against: TeamId(1),
-                    breach: false
-                }
-            )),
-            "GPT debt must NOT block breaking a rival's live victory_hold: {hold_orders:?}"
-        );
-
-        // 3. Positive control (creditor, not debtor): Team 1 owes P0 GPT -> war is NOT a betrayal and NOT blocked.
-        let mut s_creditor = s.clone();
-        s_creditor.diplomacy.as_mut().unwrap().gpt_deals = vec![ActiveGptDeal {
-            from: PlayerId(1),
-            to: PlayerId(0),
-            gold_per_turn: 5,
-            turns_left: 20,
-        }];
-        let v_creditor = player_view(&s_creditor, PlayerId(0));
-        let mut cred_brain = crate::ScriptedBrain::with_difficulty(
-            Faction::Sparta,
-            7,
-            PlayerId(0),
-            AiDifficulty::Hard,
-        );
-        let cred_orders = cred_brain.orders(&v_creditor);
-        assert!(
-            cred_orders.iter().any(|o| matches!(
-                o,
-                Order::DeclareWar {
-                    against: TeamId(1),
-                    breach: false
-                }
-            )),
-            "receiving incoming GPT (creditor, not debtor) must NOT block DeclareWar: {cred_orders:?}"
-        );
-        let mut cred_map = BTreeMap::new();
-        cred_map.insert(PlayerId(0), cred_orders);
-        let (after_cred, _) = rules::resolve_turn(&s_creditor, &cred_map);
-        assert!(
-            after_cred.diplomacy.as_ref().unwrap().betrayals.is_empty(),
-            "creditor war declaration must produce zero betrayals in core"
-        );
     }
 }

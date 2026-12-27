@@ -730,8 +730,9 @@ impl Planner<'_> {
     /// Whether `other` is currently our active military / invasion target: our routed war plan
     /// (`Campaign`, `Contain`, or `Snipe`), running offensive `Operation` (`Strike` or `Pin` war
     /// plan), active `Campaign`, `diplomatic_target`, live `strike_against`, or Sparta expedition
-    /// target. Used to prevent lending lump Gold or gifting coalition Gold to a team we are
-    /// preparing to invade or contain.
+    /// target. Used to prevent lending lump Gold, committing outgoing GPT in standalone trades,
+    /// sending proactive trade-buy offers, or gifting coalition Gold to a team we are preparing
+    /// to invade or contain.
     pub(crate) fn is_active_invasion_target(&self, other: TeamId) -> bool {
         let v = self.view();
         if self.routed_plan().and_then(|p| p.kind.war_target()) == Some(other) {
@@ -975,7 +976,9 @@ impl Planner<'_> {
                 }
             }
             if gpt_pays_us < 0
-                && (-gpt_pays_us > self.available_gpt() || -gpt_pays_us > self.trade_gpt_cap())
+                && (-gpt_pays_us > self.available_gpt()
+                    || -gpt_pays_us > self.trade_gpt_cap()
+                    || self.is_active_invasion_target(other))
             {
                 return Ok(-100);
             }
@@ -4869,6 +4872,26 @@ mod tests {
             st.vp = 2;
         }
 
+        // 0. Positive control: the exact same Team 1 receives a lump-Gold loan when NOT targeted.
+        let mut p_control = planner(&v);
+        p_control.difficulty = legatum_core::AiDifficulty::Hard;
+        assert!(
+            p_control.loan_allowed(TeamId(1)),
+            "control: Team 1 must be eligible for a loan when no campaign/Strike targets it"
+        );
+        let control_quote = p_control.suggest_deal_gold(TeamId(1), TreatyKind::Trade, 3, 500, 500);
+        let DealSuggestion::Accepted {
+            gold: control_gold,
+            affordable: true,
+        } = control_quote
+        else {
+            panic!("expected Team 1 control loan quote, got {control_quote:?}");
+        };
+        assert!(
+            control_gold < 0,
+            "control: untargeted Team 1 should be quoted a positive lump-Gold loan, got {control_gold}"
+        );
+
         // 1a. Active routed Campaign against Team 1: refuse lump-Gold loan in both quote & live.
         let mut p_campaign = planner(&v);
         p_campaign.difficulty = legatum_core::AiDifficulty::Hard;
@@ -5034,7 +5057,142 @@ mod tests {
             p_strike.loan_allowed(TeamId(2)),
             "non-target friend remains eligible while Strike targets Team 1"
         );
-        let _ = &mut s;
+    }
+
+    #[test]
+    fn outgoing_gpt_trade_refuses_active_invasion_target_in_live_and_quote() {
+        let mut s = peaceful_deals_game(3);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        s.players[0].faction = Faction::Sparta;
+        s.players[1].faction = Faction::Rome;
+        s.players[2].faction = Faction::Rome;
+        for city in s.cities.values_mut() {
+            city.buildings.insert(legatum_core::BuildingKind::Market);
+            city.buildings.insert(legatum_core::BuildingKind::Bank);
+        }
+        let p1_city = s.cities.values().find(|c| c.owner == p1).unwrap().id;
+        let mut v = player_view(&s, p0);
+        for p in &mut v.players {
+            p.army = 100;
+        }
+        for st in &mut v.standings {
+            st.vp = 2;
+        }
+        assert!(
+            v.economy.gold_per_turn.total >= 10,
+            "expected positive GPT for trade test, got {}",
+            v.economy.gold_per_turn.total
+        );
+
+        let proposal_from = |from: TeamId| PeaceProposal {
+            id: ProposalId(1),
+            kind: TreatyKind::Trade,
+            from,
+            to: TeamId(0),
+            proposer: if from == TeamId(1) {
+                PlayerId(1)
+            } else {
+                PlayerId(2)
+            },
+            created_turn: v.turn,
+            respond_by: v.turn + 1,
+            relation_version: 0,
+            gold: 30,
+            gold_per_turn: -1,
+            food_per_turn: 0,
+            resources: Vec::new(),
+            consents: Vec::new(),
+            needs: vec![TeamId(0)],
+            required_teams: vec![from, TeamId(0)],
+            explanation: None,
+        };
+
+        // 0. Positive control: without an active invasion, Team 1's `gold: 30, gpt: -1` trade is
+        // accepted in both `deal_response_with_veto` and `suggest_deal_gold`.
+        let mut p_control = planner(&v);
+        p_control.difficulty = legatum_core::AiDifficulty::Hard;
+        assert!(
+            p_control
+                .deal_response_with_veto(&proposal_from(TeamId(1)), TeamId(1), Ok(0))
+                .is_ok_and(|score| score >= 0),
+            "control: untargeted Team 1 outgoing-GPT trade (30 Gold for 1 GPT) must be accepted"
+        );
+        assert_eq!(
+            p_control.suggest_deal_gold(TeamId(1), TreatyKind::Trade, -1, 500, 500),
+            DealSuggestion::Accepted {
+                gold: 30,
+                affordable: true,
+            },
+            "control: quote for untargeted Team 1 must accept 30 Gold for 1 outgoing GPT"
+        );
+
+        // 1. Active routed Campaign against Team 1: refuse outgoing GPT in live + quote, while
+        // the exact same offer from non-target friend Team 2 is still accepted.
+        let mut p_campaign = planner(&v);
+        p_campaign.difficulty = legatum_core::AiDifficulty::Hard;
+        p_campaign.plan_routing = true;
+        p_campaign.campaigns.plan.active = Some(crate::plan::Plan {
+            kind: crate::plan::PlanKind::Campaign {
+                against: TeamId(1),
+                target: p1_city,
+            },
+            start_turn: v.turn,
+            review_turn: v.turn + 10,
+            reserve: 0,
+            value: 50,
+            terms: Vec::new(),
+            breach: false,
+            misses: 0,
+        });
+        assert_eq!(
+            p_campaign.deal_response_with_veto(&proposal_from(TeamId(1)), TeamId(1), Ok(0)),
+            Ok(-100),
+            "live deal_response_with_veto must refuse outgoing GPT trade to active Campaign target"
+        );
+        assert_eq!(
+            p_campaign.suggest_deal_gold(TeamId(1), TreatyKind::Trade, -1, 500, 500),
+            DealSuggestion::Refused { reason: None },
+            "quote must refuse outgoing GPT trade to active Campaign target"
+        );
+        assert!(
+            p_campaign
+                .deal_response_with_veto(&proposal_from(TeamId(2)), TeamId(2), Ok(0))
+                .is_ok_and(|score| score >= 0),
+            "non-target friend Team 2 outgoing-GPT trade must remain accepted"
+        );
+        assert_eq!(
+            p_campaign.suggest_deal_gold(TeamId(2), TreatyKind::Trade, -1, 500, 500),
+            DealSuggestion::Accepted {
+                gold: 30,
+                affordable: true,
+            },
+            "quote for non-target friend Team 2 must remain accepted"
+        );
+
+        // 2. Running OperationKind::Strike against Team 1: also refused in live + quote.
+        let mut p_strike = planner(&v);
+        p_strike.difficulty = legatum_core::AiDifficulty::Hard;
+        p_strike.campaigns.operation = Some(crate::operation::Operation::new(
+            crate::operation::OperationKind::Strike {
+                against: TeamId(1),
+                target: p1_city,
+                buy: false,
+            },
+            v.turn,
+            10,
+            8,
+        ));
+        assert_eq!(
+            p_strike.deal_response_with_veto(&proposal_from(TeamId(1)), TeamId(1), Ok(0)),
+            Ok(-100),
+            "live deal_response_with_veto must refuse outgoing GPT trade to active Strike target"
+        );
+        assert_eq!(
+            p_strike.suggest_deal_gold(TeamId(1), TreatyKind::Trade, -1, 500, 500),
+            DealSuggestion::Refused { reason: None },
+            "quote must refuse outgoing GPT trade to active Strike target"
+        );
     }
 
     #[test]
