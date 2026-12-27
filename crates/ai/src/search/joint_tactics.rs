@@ -4753,6 +4753,17 @@ pub(crate) fn choose_with_air(
     let mut used_planes: BTreeSet<UnitId> = BTreeSet::new();
 
     for (t_idx, theater) in theaters.iter().enumerate() {
+        // Spend the existing opening assault budget on coordinated siege
+        // replies, wall HP progress and the matching adoption check.
+        let profile = if !profile.deep
+            && theater.kind == TheaterKind::Attack
+            && view.turn <= data::FIRST_THIRD_TURNS
+            && view.faction_of(view.me) == legatum_core::Faction::Rome
+        {
+            TacticsProfile::from_depth_and_air(3, false)
+        } else {
+            profile
+        };
         let base_seed = Rng::derive(
             brain.seed,
             &[
