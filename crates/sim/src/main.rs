@@ -99,6 +99,10 @@ struct Cli {
     /// blueprint, opt-in city manual override, and Annex/Occupy/Raze conquest disposition.
     #[arg(long, conflicts_with_all = ["replay", "replay_export", "tape_in"])]
     provinces: bool,
+    /// Enable diplomatic deals (`GameSetup::deals`, rules 61): Gold in treaty offers, Gold gifts,
+    /// Open Borders, and resource/food/GPT trade deals (matches the live app default).
+    #[arg(long, conflicts_with_all = ["replay", "replay_export", "tape_in"])]
+    deals: bool,
     /// Optional design levers, saved in setups and tapes.
     #[arg(long = "rules-experiment", value_delimiter = ',',
         value_parser = parse_experiment,
@@ -640,6 +644,11 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
     if cli.proxy.is_some() && cli.brain != BrainMode::Scripted {
         return Err("--proxy requires --brain scripted".into());
     }
+    if cli.deals && cli.proxy_start == Some(proxy_benchmark::ProxyStart::War) {
+        return Err(
+            "--deals conflicts with --proxy-start war (legacy all-war disables diplomacy)".into(),
+        );
+    }
     if cli.difficulty_rotation.is_some() && cli.difficulty != legatum_core::AiDifficulty::Normal {
         return Err("--difficulty conflicts with --difficulty-rotation".into());
     }
@@ -709,6 +718,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
     let opts = RunOpts {
         lobby,
         barbarians: cli.barbarians.unwrap_or(cli.proxy.is_none()),
+        deals: cli.deals,
         safety_cap: cli.safety_cap,
         turn_limit: cli
             .turn_limit
@@ -764,7 +774,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
     eprintln!(
-        "legatum-sim: {} games from seed {}, {} threads, brain {}{}",
+        "legatum-sim: {} games from seed {}, {} threads, brain {}{}{}",
         games,
         cli.seed,
         threads,
@@ -773,6 +783,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         } else {
             cli.brain.name()
         },
+        if cli.deals { ", deals" } else { "" },
         if cli.determinism { ", determinism" } else { "" }
     );
 
@@ -929,6 +940,7 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
         strategies: cli.strategies.clone(),
         strategy_matchups: cli.strategy_matchups,
         all_factions: cli.all_factions,
+        deals: cli.deals,
         rival_search: cli.rival_search.map(|c| c.label()),
         safety_cap: opts.safety_cap(),
         turn_limit: opts.turn_limit,
@@ -1800,6 +1812,7 @@ mod tests {
             strategies: vec![],
             strategy_matchups: false,
             all_factions: false,
+            deals: false,
             rival_search: None,
             safety_cap: 600,
             turn_limit: None,
@@ -1818,5 +1831,133 @@ mod tests {
             set_json["rival_search"],
             legatum_ai::search::SearchConfig::live_hard().label()
         );
+    }
+
+    #[test]
+    fn cli_deals_flag_parses_validates_and_records_metadata() {
+        let default = Cli::try_parse_from(["legatum-sim"]).unwrap();
+        assert!(!default.deals);
+
+        let enabled = Cli::try_parse_from(["legatum-sim", "--deals"]).unwrap();
+        assert!(enabled.deals);
+
+        let proxy_peace = Cli::try_parse_from([
+            "legatum-sim",
+            "--deals",
+            "--proxy",
+            "0",
+            "--proxy-start",
+            "peace",
+        ])
+        .unwrap();
+        assert!(proxy_peace.deals);
+
+        let proxy_war = Cli::try_parse_from([
+            "legatum-sim",
+            "--deals",
+            "--proxy",
+            "0",
+            "--proxy-start",
+            "war",
+        ])
+        .unwrap();
+        assert!(
+            run(&proxy_war, 1)
+                .unwrap_err()
+                .contains("--proxy-start war")
+        );
+
+        for incompatible in [
+            ["--replay", "game.tape"],
+            ["--replay-export", "game.tape"],
+            ["--tape-in", "tapes"],
+        ] {
+            let err =
+                Cli::try_parse_from(["legatum-sim", "--deals", incompatible[0], incompatible[1]])
+                    .unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+
+        let mut setup = legatum_core::GameSetup::all_ai(1);
+        let mut meta = RunMeta {
+            label: "t".into(),
+            date: "2026-12-27".into(),
+            started_at: "2026-12-27T00:00:00Z".into(),
+            games: 1,
+            first_seed: "1".into(),
+            threads: 1,
+            brain: "scripted".into(),
+            difficulty_rotation: None,
+            proxy: None,
+            proxy_version: None,
+            strategies: vec![],
+            strategy_matchups: false,
+            all_factions: false,
+            deals: false,
+            rival_search: None,
+            safety_cap: 600,
+            turn_limit: None,
+            determinism: false,
+            wall_ms: 10,
+            source: stats::SourceRevision::default(),
+            command: vec![],
+            first_setup: setup.clone(),
+        };
+        let off_json = serde_json::to_value(&meta).unwrap();
+        assert!(off_json.get("deals").is_none());
+        assert!(off_json["first_setup"].get("deals").is_none());
+        let off_md = stats::render_markdown(&meta, &summarize(&[]), &[]);
+        assert!(!off_md.contains("Diplomatic deals"));
+
+        setup.deals = true;
+        meta.deals = true;
+        meta.first_setup = setup;
+        let on_json = serde_json::to_value(&meta).unwrap();
+        assert_eq!(on_json["deals"], json!(true));
+        assert_eq!(on_json["first_setup"]["deals"], json!(true));
+        let on_md = stats::render_markdown(&meta, &summarize(&[]), &[]);
+        assert!(on_md.contains("Diplomatic deals (`--deals` / `GameSetup::deals`): on."));
+
+        // End-to-end CLI run() wiring into written JSON + Markdown reports.
+        let dir = std::env::temp_dir().join(format!("legatum-sim-deals-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cli_on = Cli::try_parse_from([
+            "legatum-sim",
+            "--deals",
+            "--players",
+            "2",
+            "--map-size",
+            "small",
+            "--games",
+            "1",
+            "--seed",
+            "91243",
+            "--safety-cap",
+            "2",
+            "--label",
+            "deals-on",
+            "--out-dir",
+            dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(run(&cli_on, 1).unwrap(), ExitCode::SUCCESS);
+        let json_entry = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            .expect("json report written");
+        let md_entry = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|ext| ext == "md"))
+            .expect("md report written");
+        let report: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(json_entry.path()).unwrap()).unwrap();
+        assert_eq!(report["meta"]["deals"], json!(true));
+        assert_eq!(report["meta"]["first_setup"]["deals"], json!(true));
+        let md_text = fs::read_to_string(md_entry.path()).unwrap();
+        assert!(md_text.contains("Diplomatic deals (`--deals` / `GameSetup::deals`): on."));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
