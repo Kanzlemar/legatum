@@ -172,7 +172,7 @@ Gold and strategic trade can use any city at either end outside resistance, razi
 
 Sam approved the first slice of "more ways to deal with other empires than war or peace" on 2026-11-25. Everything here
 needs `GameSetup::deals` (serde default false, omitted when false); off, each deal is refused with
-`diplomacy::DEALS_OFF` ("Deals are off in this game") and nothing else changes: simulations, the hill climb, old saves,
+`diplomacy::DEALS_OFF` ("Deals are off in this game") and nothing else changes: simulations without `--deals` or missions, the hill climb, old saves,
 tapes and fixtures serialize and resolve exactly as before. The app turns it on for new games. `DiplomacyView::deals`
 says whether it is on.
 
@@ -349,7 +349,7 @@ says whether it is on.
     `ceil(ask / trade_gpt_value(1))` GPT (when bounded by `1..=MAX_DEAL_GPT` and the buyer's public economy proxy
     covers it); and multi-unit surplus is spread across distinct buyers with at most one trade offer per buyer per
     3-turn window.
-  - The proxies (`proxy_playbook/` v6–v8, sim benchmarks where deals are off) still decline Open Borders, offers that ask
+  - The proxies (`proxy_playbook/` v6–v8, sim benchmarks where deals are off unless `--deals` or missions are set) still decline Open Borders, offers that ask
     them for Gold, and resource leases.
   - **"What would it take?" quote** (`crates/ai/src/deals.rs::suggest_deal_gold`, `suggest_deal_gold_with_resources`, `suggest_deal_gold_with_food`,
     `crates/wasm/src/lib.rs::suggest_deal_gold`, `suggest_trade_gold`, `app/src/ui/dealQuotes.ts`): read-only valuation

@@ -91,6 +91,8 @@ pub struct RunOpts {
     pub rule_experiments: legatum_core::experiments::RuleExperiments,
     /// Barbarian camps (`GameSetup::barbarians`).
     pub barbarians: bool,
+    /// Diplomatic deals (`GameSetup::deals`, rules 61).
+    pub deals: bool,
     pub safety_cap: Option<u32>,
     pub turn_limit: Option<u32>,
     pub brain: BrainMode,
@@ -441,6 +443,27 @@ struct SeatPolicies {
     op_ranker: [Option<legatum_ai::op_ranker::OpRankerConfig>; 8],
 }
 
+impl Default for RunOpts {
+    fn default() -> Self {
+        Self {
+            lobby: Default::default(),
+            rule_experiments: Default::default(),
+            barbarians: true,
+            deals: false,
+            safety_cap: None,
+            turn_limit: None,
+            brain: BrainMode::Scripted,
+            difficulty_rotation: None,
+            proxy: None,
+            strategies: [None; 8],
+            strategy_matchups: false,
+            record: false,
+            determinism: false,
+            tuning: Default::default(),
+        }
+    }
+}
+
 impl RunOpts {
     pub fn safety_cap(&self) -> u32 {
         self.safety_cap
@@ -535,9 +558,7 @@ fn setup_for_game(seed: u64, index: usize, opts: &RunOpts) -> GameSetup {
     }
     setup.rule_experiments = opts.rule_experiments;
     // Gift, Friends and Abroad require the diplomatic options in the missions lobby.
-    if setup.rule_experiments.missions {
-        setup.deals = true;
-    }
+    setup.deals = opts.deals || opts.rule_experiments.missions;
     setup.industry = opts.rule_experiments.industry;
     setup.barbarians = opts.barbarians;
     setup.turn_limit = opts.turn_limit;
@@ -1593,21 +1614,7 @@ mod tests {
     }
 
     fn standard_opts() -> super::RunOpts {
-        super::RunOpts {
-            lobby: Default::default(),
-            rule_experiments: Default::default(),
-            barbarians: true,
-            safety_cap: None,
-            turn_limit: None,
-            brain: super::BrainMode::Scripted,
-            difficulty_rotation: None,
-            proxy: None,
-            strategies: [None; 8],
-            strategy_matchups: false,
-            record: false,
-            determinism: false,
-            tuning: Default::default(),
-        }
+        super::RunOpts::default()
     }
 
     #[test]
@@ -2396,6 +2403,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: false,
             determinism: false,
             tuning: Tuning::default(),
@@ -2417,6 +2425,7 @@ mod tests {
             strategy_matchups: true,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: false,
             determinism: false,
             tuning: Tuning::default(),
@@ -2450,6 +2459,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: false,
             determinism: false,
             tuning: Tuning::default(),
@@ -2500,6 +2510,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: true,
             determinism: true,
             tuning: Tuning::default(),
@@ -2552,6 +2563,7 @@ mod tests {
                 lobby: Default::default(),
                 rule_experiments: Default::default(),
                 barbarians: false,
+                deals: false,
                 safety_cap: None,
                 turn_limit: Some(80),
                 brain: BrainMode::Scripted,
@@ -2597,6 +2609,7 @@ mod tests {
             lobby: Default::default(),
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             safety_cap: None,
             turn_limit: Some(60),
             brain: BrainMode::Scripted,
@@ -2652,6 +2665,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: true,
             determinism: true,
             tuning: Tuning {
@@ -2705,6 +2719,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: true,
             determinism: true,
             tuning: Tuning::default(),
@@ -2740,6 +2755,7 @@ mod tests {
             let opts = RunOpts {
                 lobby: Default::default(),
                 barbarians: false,
+                deals: false,
                 safety_cap: None,
                 turn_limit: Some(30),
                 brain: BrainMode::Mixed,
@@ -2788,6 +2804,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: true,
+            deals: false,
             record: true,
             determinism: false,
             tuning: Tuning::default(),
@@ -2816,6 +2833,7 @@ mod tests {
             strategy_matchups: false,
             rule_experiments: Default::default(),
             barbarians: false,
+            deals: false,
             record: true,
             determinism: true,
             tuning: Tuning::default(),
@@ -3176,6 +3194,121 @@ mod tests {
         assert_eq!(
             super::check_tape(&live_tape.unwrap().to_json()),
             Ok(live_rec.turns as usize)
+        );
+    }
+
+    fn is_deal_only_order(order: &legatum_core::Order) -> bool {
+        match order {
+            legatum_core::Order::ProposeTreaty {
+                kind,
+                gold,
+                gold_per_turn,
+                food_per_turn,
+                resources,
+                ..
+            } => {
+                matches!(
+                    kind,
+                    legatum_core::diplomacy::TreatyKind::OpenBorders
+                        | legatum_core::diplomacy::TreatyKind::Trade
+                ) || *gold != 0
+                    || *gold_per_turn != 0
+                    || *food_per_turn != 0
+                    || !resources.is_empty()
+            }
+            legatum_core::Order::GiveGold { .. } => true,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn deals_flag_defaults_off_and_works_with_peace_proxy() {
+        let default_opts = RunOpts::default();
+        assert!(!default_opts.deals);
+        let default_setup = setup_for(91237, &default_opts);
+        assert!(!default_setup.deals);
+
+        // Serialized default GameSetup omits the `deals` field when off.
+        let default_setup_json = serde_json::to_value(&default_setup).unwrap();
+        assert!(
+            default_setup_json.get("deals").is_none(),
+            "default GameSetup JSON must omit `deals` when false: {default_setup_json}"
+        );
+
+        // `--deals` works alongside a Peace proxy configuration.
+        let proxy_deals = RunOpts {
+            deals: true,
+            proxy: Some(crate::proxy_benchmark::Config {
+                seat: 0,
+                rotate: true,
+                difficulty: AiDifficulty::Hard,
+                start: crate::proxy_benchmark::ProxyStart::Peace,
+                version: legatum_ai::PROXY_V7_VERSION,
+            }),
+            ..RunOpts::default()
+        };
+        let proxy_setup = setup_for_game(91237, 3, &proxy_deals);
+        assert!(proxy_setup.deals);
+        assert!(!proxy_setup.legacy_all_war);
+    }
+
+    #[test]
+    fn deals_flag_enables_deal_orders_deterministically_and_diverges() {
+        let mut off_opts = RunOpts::default();
+        off_opts.lobby.players = 4;
+        off_opts.lobby.map_size = crate::lobby::MapSize::Small;
+        off_opts.safety_cap = Some(70);
+        off_opts.record = true;
+
+        let mut on_opts = off_opts;
+        on_opts.deals = true;
+        on_opts.determinism = true;
+
+        let (rec_off, tape_off) = run_game(0, 91241, &off_opts);
+        let (rec_on, tape_on) = run_game(0, 91241, &on_opts);
+        assert_eq!(rec_off.panic, None);
+        assert_eq!(rec_on.panic, None);
+        assert!(
+            rec_on.determinism.as_ref().is_some_and(|d| d.ok),
+            "deals=true must replay identically across two runs and save/load: {:?}",
+            rec_on.determinism
+        );
+
+        let tape_off = tape_off.unwrap();
+        let tape_on = tape_on.unwrap();
+        assert!(!tape_off.setup.deals);
+        assert!(tape_on.setup.deals);
+        assert_eq!(
+            check_tape(&tape_on.to_json()),
+            Ok(tape_on.turns.len()),
+            "deals=true order tape must replay cleanly"
+        );
+
+        let deal_orders_off = tape_off
+            .turns
+            .iter()
+            .flat_map(|t| t.orders.values().flatten())
+            .filter(|o| is_deal_only_order(o))
+            .count();
+        let deal_orders_on = tape_on
+            .turns
+            .iter()
+            .flat_map(|t| t.orders.values().flatten())
+            .filter(|o| is_deal_only_order(o))
+            .count();
+        assert_eq!(
+            deal_orders_off, 0,
+            "deals=false must emit zero deal-only orders"
+        );
+        assert!(
+            deal_orders_on > 0,
+            "deals=true must emit diplomatic deal orders"
+        );
+        let orders_off: Vec<_> = tape_off.turns.iter().map(|t| &t.orders).collect();
+        let orders_on: Vec<_> = tape_on.turns.iter().map(|t| &t.orders).collect();
+        assert_ne!(
+            orders_off, orders_on,
+            "deals=true orders must diverge from deals=false on the same seed"
         );
     }
 }
