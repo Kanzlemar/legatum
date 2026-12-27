@@ -287,14 +287,15 @@ jobs:
           key: ${{ steps.profile.outputs.key }}
           restore-keys: ${{ steps.profile.outputs.prefix }}
 
-      # Keyed on the profile the build gets: "true" is the branch point's own, "false" an older one,
-      # "none" no profile. Once the exact profile exists, a build made without it is replaced.
+      # Keyed on the branch point's own profile when there is one, so publishing it replaces a build
+      # made without it. "fallback" (another commit's profile) and "plain" (none) builds are kept
+      # until then, not rebuilt each time master trains a newer profile.
       - name: Restore cached binary
         id: bin_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/ai-bench-cache/legatum-sim
-          key: ai-bench-bin-v4-pgo-${{ steps.pgo.outputs.cache-hit || 'none' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
+          key: ai-bench-bin-v4-${{ steps.pgo.outputs.cache-hit == 'true' && steps.profile.outputs.key || steps.pgo.outputs.cache-hit == 'false' && 'fallback' || 'plain' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.bin_cache.outputs.cache-hit != 'true'
