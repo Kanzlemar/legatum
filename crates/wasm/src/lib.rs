@@ -1201,7 +1201,13 @@ pub(crate) fn suggest_deal_with_resources(
             }
         }
     }
-    let ai_view = player_view(&session.state, to_id);
+    // A counter-offer replaces the AI's own open offer: price it without that offer's claims.
+    let state = legatum_core::diplomacy::as_countered(
+        &session.state,
+        session.state.team_of(from_id),
+        session.state.team_of(to_id),
+    );
+    let ai_view = player_view(&state, to_id);
     let requester_view = player_view(&session.state, from_id);
     // A quote is for this exact pair of players, even if their teammates have other
     // connections. Check only what each side can see about its own supply.
@@ -2136,6 +2142,26 @@ mod tests {
             Value::Bool(true),
             "promoted Hard (SearchBrain) must forward deal quotes to its inner Hard brain: {quote}"
         );
+        // Its own open offer is no bar: a counter-offer replaces it, at the same price.
+        let mut countered = game.session.state.clone();
+        let offer = Order::ProposeTreaty {
+            to: TeamId(0),
+            kind: TreatyKind::OpenBorders,
+            gold: 0,
+            gold_per_turn: 0,
+            food_per_turn: 0,
+            resources: Vec::new(),
+        };
+        let orders = [(PlayerId(2), vec![offer])].into_iter().collect();
+        let made = legatum_core::resolve_turn(&game.session.state, &orders).0;
+        countered.diplomacy.as_mut().unwrap().proposals = made.diplomacy.unwrap().proposals;
+        assert_eq!(countered.diplomacy.as_ref().unwrap().proposals.len(), 1);
+        let original = std::mem::replace(&mut game.session.state, countered);
+        let counter: Value =
+            serde_json::from_str(&game.suggest_deal_gold_json(0, 2, "OpenBorders", 0).unwrap())
+                .unwrap();
+        assert_eq!(counter, quote);
+        game.session.state = original;
         // Verify the quote matches plain ScriptedBrain directly.
         let ai_view = legatum_core::player_view(&game.session.state, PlayerId(2));
         let plain = legatum_ai::ScriptedBrain::with_difficulty(

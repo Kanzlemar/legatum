@@ -177,7 +177,8 @@ pub mod rules;
 /// 174: Strategic Industry adds Fertilizer Works and Haber–Bosch Plants (#3375).
 /// 175: Air superiority (#3355). Dogfights precede interceptions, Bombers cannot return fire, and AirHeal stands down for repairs.
 /// 176: Road-connected trade, automatic Food sharing, Food deals and Refrigeration (#3370, #3377).
-pub const RULES_VERSION: u32 = 176;
+/// 177: Counter-offers (#3450): `Order::ProposeTreaty` to an empire whose own offer to you is open replaces their offer with yours at the boundary (`Event::ProposalInvalidated`, reason `diplomacy::COUNTERED`, no cooldown). Save shape is unchanged.
+pub const RULES_VERSION: u32 = 177;
 pub mod scenario;
 pub mod scoring;
 pub mod settlement;
