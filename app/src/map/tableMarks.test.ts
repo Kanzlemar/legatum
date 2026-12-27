@@ -9,7 +9,7 @@ import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
 import { tableStandIn } from './tableStandIn';
-import { drawWonderBadges, wonderBoxes } from './wonderArt';
+import { drawWonderBadges, WONDER_HIGH, wonderBoxes } from './wonderArt';
 import { Board, worldToScreen, type Camera } from './view';
 
 vi.mock('./unitStandard', async (original) => ({ ...await original<object>(), drawUnitStandard: vi.fn() }));
@@ -318,15 +318,18 @@ describe('the plates of towns', () => {
     expect([placePlates(spare, [], gone, [], 'moves').has(0), placePlates(spare, [], gone).has(0)]).toEqual([false, true]);
   });
 
-  it('stay at rest where they are unless they cover something, are cut short or stand off', () => {
-    const { rooms } = place([{ q: 5, r: 5 }], [], cam()), below: PlateSide = { side: 'below', push: 0, lift: 0, form: 0 };
-    const rest = (kept: PlateSide, units: PieceBox[] = [], built: Box[] = []) => { const sides = new Map<number, PlateSide | null>([[0, kept]]); const at = placePlates(rooms, units, sides, [], 'rests', built).get(0)!; return { at, side: sides.get(0) }; };
-    const { at } = rest(below), badge = { x: at.x + 50, y: at.y, w: 20, h: 20 }, piece = { pos: { q: 5, r: 6 }, rect: badge, badge };
-    expect(rest(below).side).toEqual(below);
+  it('stay at rest where they are unless they cover something, are cut short or are not over their town', () => {
+    const { rooms } = place([{ q: 5, r: 5 }], [], cam()), aside: PlateSide = { side: 'above', push: 0.7, lift: 0, form: 0 }, below: PlateSide = { ...aside, side: 'below' };
+    const rest = (kept: PlateSide, units: PieceBox[] = [], built: Box[] = [], motion: 'rests' | 'still' = 'rests') => { const sides = new Map<number, PlateSide | null>([[0, kept]]); const at = placePlates(rooms, units, sides, [], motion, built).get(0)!; return { at, side: sides.get(0) }; };
+    const { at } = rest(aside), badge = { x: at.x + 50, y: at.y, w: 20, h: 20 }, piece = { pos: { q: 5, r: 6 }, rect: badge, badge };
+    expect(rest(aside).side).toEqual(aside);
+    // One a panel sent under its town goes back over it after the next move, not under the player's pointer.
+    expect(rest(below).side).toMatchObject({ side: 'above', push: 0, lift: 0 });
+    expect(rest(below, [], [], 'still').side).toEqual(below);
     // Nor does it make way for an edge it only grazes.
     const edge = { ...badge, x: at.x + 5, y: at.y - 17 };
-    expect(rest(below, [{ ...piece, rect: edge, badge: edge }]).side).toEqual(below);
-    for (const { side } of [rest(below, [piece]), rest(below, [], [badge]), rest({ ...below, lift: 44 })]) expect(side).toMatchObject({ side: 'above', lift: 0 });
+    expect(rest(aside, [{ ...piece, rect: edge, badge: edge }]).side).toEqual(aside);
+    for (const { side } of [rest(aside, [piece]), rest(aside, [], [badge]), rest({ ...below, lift: 44 })]) { expect(side).toMatchObject({ side: 'above', lift: 0 }); expect(side).not.toEqual(aside); }
   });
 
   it('slide to another side, also while the map moves, and are there at once without a clock', () => {
@@ -387,7 +390,21 @@ describe('the plates of towns', () => {
     expect(meet(put([piece], [left], new Map()), box)).toBe(0);
   });
 
-  it('a wonder\'s label goes under its hex when something lies over it', () => {
+  it('a wonder\'s label stands clear over its peak, as high as the wonder\'s own shape is', () => {
+    const raw = readFileSync('../assets/tabletop/wonders/high.u16'), order = ['Uluru', 'GrandCanyon', 'VictoriaFalls', 'MountFuji', 'GiantsCauseway', 'IguazuFalls', 'HaLongBay', 'GreatBarrierReef'] as const, size = raw.length / order.length;
+    order.forEach((kind, k) => {
+      let top = 0;
+      for (let i = k * size; i < (k + 1) * size; i += 2) top = Math.max(top, raw.readUInt16LE(i));
+      expect(Math.abs(WONDER_HIGH[kind] - (2 * top / 65535 - 0.5) * HEX_SIZE)).toBeLessThan(1);
+    });
+    const c = cam(), v = view([]), pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
+    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'MountFuji';
+    drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [])();
+    const at = hexToPixel({ q: 5, r: 5 }, HEX_SIZE);
+    expect(pills[0]!.y + pills[0]!.h).toBeLessThan(worldToScreen(c, W, H, at.x, at.y, WONDER_HIGH.MountFuji).y);
+  });
+
+  it('a wonder\'s label goes to the foot of its hex when something lies over it', () => {
     const c = cam(), v = view([]), at = (covers: Box[]) => { const pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true }); drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, covers)(); return pills[0]!; };
     (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'Uluru';
     const free = at([]), compass = { x: free.x - 20, y: free.y - 50, w: 80, h: 80 };
@@ -398,9 +415,11 @@ describe('the plates of towns', () => {
   it('keep a stem to a town they do not lie right over', () => {
     const town = { x: 100, y: 100, w: 40, h: 20 };
     expect(plateStem(town, { x: 60, y: 70, w: 120, h: 27 }, [])).toBeNull();
-    expect(plateStem(town, { x: 60, y: 20, w: 120, h: 27 }, [])).toEqual({ from: { x: 120, y: 110 }, to: { x: 120, y: 47 } });
-    expect(plateStem(town, { x: 60, y: 123, w: 120, h: 27 }, [])).toEqual({ from: { x: 120, y: 110 }, to: { x: 120, y: 123 } });
-    expect(plateStem(town, { x: 143, y: 96, w: 120, h: 28 }, [])).toEqual({ from: { x: 120, y: 110 }, to: { x: 143, y: 110 } });
+    expect(plateStem(town, { x: 60, y: 20, w: 120, h: 27 }, [])).toEqual({ from: { x: 120, y: 100 }, to: { x: 120, y: 47 } });
+    // It starts at the walls, never among the houses, and a plate right against them needs none.
+    expect(plateStem(town, { x: 60, y: 145, w: 120, h: 27 }, [])).toEqual({ from: { x: 120, y: 120 }, to: { x: 120, y: 145 } });
+    expect(plateStem(town, { x: 165, y: 96, w: 120, h: 28 }, [])).toEqual({ from: { x: 140, y: 110 }, to: { x: 165, y: 110 } });
+    for (const at of [{ x: 60, y: 123 }, { x: 143, y: 96 }, { x: 60, y: 96 }]) expect(plateStem(town, { ...at, w: 120, h: 28 }, [])).toBeNull();
   });
 
   it('draw no stem across a piece that stands in the town', () => {
@@ -408,7 +427,7 @@ describe('the plates of towns', () => {
     // Right under the piece there is no line. Further off it starts below the base.
     expect(plateStem(town, { x: 60, y: 133, w: 120, h: 27 }, [piece])).toBeNull();
     expect(plateStem(town, { x: 60, y: 160, w: 120, h: 27 }, [piece])).toEqual({ from: { x: 120, y: 133 }, to: { x: 120, y: 160 } });
-    expect(plateStem(town, { x: 170, y: 96, w: 120, h: 28 }, [piece])).toEqual({ from: { x: 135, y: 110 }, to: { x: 170, y: 110 } });
-    expect(plateStem(town, { x: 170, y: 96, w: 120, h: 28 }, [{ x: 300, y: 70, w: 24, h: 60 }])).toEqual({ from: { x: 120, y: 110 }, to: { x: 170, y: 110 } });
+    expect(plateStem(town, { x: 170, y: 96, w: 120, h: 28 }, [piece])).toEqual({ from: { x: 140, y: 110 }, to: { x: 170, y: 110 } });
+    expect(plateStem(town, { x: 170, y: 96, w: 120, h: 28 }, [{ x: 300, y: 70, w: 24, h: 60 }])).toEqual({ from: { x: 140, y: 110 }, to: { x: 170, y: 110 } });
   });
 });

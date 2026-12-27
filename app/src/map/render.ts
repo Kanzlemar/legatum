@@ -700,7 +700,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
       && bc.cityFocuses === inp.cityFocuses && bc.cityBuilds === inp.cityBuilds && bc.cityPlans === inp.cityPlans && bc.tombOrder === inp.tombOrder && bc.solid === solidTowns && (!table || bc.panels === inp.panels && bc.moves === inp.viewMoves && bc.unit === inp.selectedUnit) && bc.epoch === spriteEpoch) {
       return { banners: bc.items, bannerCovers: bc.covers, liftCovers: bc.liftCovers };
     }
-    const banners = cityBanners(bannerView, cam, w, h, dpr, look, inp.selectedCity, siege, focusOf, moments?.hold.unscored, inp.cityBuilds, inp.cityPlans, inp.tombOrder);
+    const flags = table && isFar(hexPx) ? restingBadges(view, cam, w, h, vc.factionOf, vc.byTile).map((p) => p.badge) : [];
+    const banners = cityBanners(bannerView, cam, w, h, dpr, look, inp.selectedCity, siege, focusOf, moments?.hold.unscored, inp.cityBuilds, inp.cityPlans, inp.tombOrder, flags);
     if (table && !isFar(hexPx)) platesSlide = platesOnTable(banners, bannerView, cam, w, h, dpr, look, solidTowns, siege, [...pieces, ...wonderBoxes(view, cam, w, h)], inp.panels, builtBoxes(view, cam, w, h, solidLandmarks ?? new Set()), !!inp.viewMoves, inp.reducedMotion ? null : inp.time);
     // What labels, badges and medallions keep clear of: the banners as drawn this frame (screen px).
     const bannerCovers = banners.map((b) => b.cover);
@@ -1426,7 +1427,9 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
       const rad = sealRadius(hexPx);
       drawSiegeSealRing(ctx, city.x, city.y, rad, level, inp.pulseTime ?? inp.time, inp.reducedMotion);
       ambient.push(siegeSealRingBox(city.x, city.y, rad));
-      drawSiegeBadge(ctx, city.x + rad * 0.85, city.y - rad * 0.85, 8, dpr);
+      // On the table it goes to the side the city's name is not on.
+      const side = table && city.name && city.name.x > city.x ? -1 : 1;
+      drawSiegeBadge(ctx, city.x + side * rad * 0.85, city.y - rad * 0.85, 8, dpr);
     } else {
       const motion = bannerMotion?.get(c.id);
       const overlapAlpha = table ? plateAlpha(cover, c.pos, inHand) : bannerUnitOverlapAlpha(cover, c.pos, c.id === inp.selectedCity, drawnUnits, inp.hover, inp.selectedUnit, touchBanners);
@@ -2211,7 +2214,7 @@ export function bannerOffScreen(p: { x: number; y: number }, w: number, h: numbe
 }
 
 /** Every on-screen city banner: its spec, anchor and the screen rect it covers (health bar included). Zoomed out, the banner is a seal and a name instead. */
-export function cityBanners(view: PlayerView, cam: Camera, w: number, h: number, dpr: number, look: LookId, selectedCity: number | null, siege: ReadonlyMap<number, SiegeLevel>, focusOf: (c: CityView) => CityBuildFocus | null, unscored?: ReadonlySet<number>, builds?: ReadonlyMap<number, ProductionItem>, plans?: ReadonlyMap<number, CityPlan>, tombOrder: boolean | null = null) {
+export function cityBanners(view: PlayerView, cam: Camera, w: number, h: number, dpr: number, look: LookId, selectedCity: number | null, siege: ReadonlyMap<number, SiegeLevel>, focusOf: (c: CityView) => CityBuildFocus | null, unscored?: ReadonlySet<number>, builds?: ReadonlyMap<number, ProductionItem>, plans?: ReadonlyMap<number, CityPlan>, tombOrder: boolean | null = null, flags: readonly Rect[] = []) {
   const hexPx = HEX_SIZE * cam.zoom;
   const far = isFar(hexPx);
   const fs = Math.round(Math.max(11, Math.min(16, hexPx * 0.42)) * 2) / 2;
@@ -2258,7 +2261,8 @@ export function cityBanners(view: PlayerView, cam: Camera, w: number, h: number,
     const b = stationBadgeAt(q, hexPx);
     return { x: b.x - b.r, y: b.y - b.r, w: b.r * 2, h: b.r * 2 };
   }) : [];
-  if (far) placeFarNames(items, view.me, selectedCity, dpr, look, badges);
+  if (cam.table && farNames.game !== gameOf(view)) farNames = { game: gameOf(view), spots: new Map() };
+  if (far) placeFarNames(items, view.me, selectedCity, dpr, look, badges, flags, cam.table && farNames.spots);
   return items;
 }
 
@@ -2272,6 +2276,8 @@ let tablePlates = { game: '', view: '', sides: new Map<number, PlateSide | null>
 const gameOf = (view: PlayerView) => [view.me, view.width, view.height].join();
 /** The spots of the wonders' names on the 3D table, kept the same way. */
 let tableNames = { game: '', spots: new Map<number, number | null>() };
+/** Which side of its seal each city's name stands on, zoomed out on the 3D table, so that none changes over while the view moves. */
+let farNames = { game: '', spots: new Map<number, number>() };
 
 function platesOnTable(items: ReturnType<typeof cityBanners>, view: PlayerView, cam: Camera, w: number, h: number, dpr: number, look: LookId, solid: ReadonlySet<number> | undefined, siege: ReadonlyMap<number, SiegeLevel>, pieces: readonly PieceBox[], panels: readonly Rect[] = [], built: readonly Rect[], moves: boolean, now: number | null): boolean {
   // The alarm round a city under attack needs room too.
@@ -2414,8 +2420,8 @@ export function referenceBannerCovers(view: PlayerView, look: LookId, siege: Rea
   return covers;
 }
 
-/** Names beside the seals, own and capital cities first: right of the seal, else left, below, above; no name where all four would print over another seal or name. */
-function placeFarNames(items: { c: CityView; cover: { x: number; y: number; w: number; h: number }; far: FarCity | null; spec: { name: string } }[], me: number, selected: number | null, dpr: number, look: LookId, keepClear: { x: number; y: number; w: number; h: number }[] = []) {
+/** Names beside the seals, own and capital cities first: right of the seal, else left, below, above; no name where all four would print over another seal or name. A side clear of the units' `flags` comes before one that is not, and the side it had (`kept`) before any other as good. */
+function placeFarNames(items: { c: CityView; cover: { x: number; y: number; w: number; h: number }; far: FarCity | null; spec: { name: string } }[], me: number, selected: number | null, dpr: number, look: LookId, keepClear: Rect[] = [], flags: readonly Rect[] = [], kept?: Map<number, number>) {
   const taken = [...items.map((i) => ({ ...i.cover })), ...keepClear];
   const own = new Map(items.map((i, k) => [i, k]));
   const order = [...items].sort((a, b) => Number(b.c.id === selected) - Number(a.c.id === selected) || Number(b.c.owner === me) - Number(a.c.owner === me)
@@ -2430,8 +2436,11 @@ function placeFarNames(items: { c: CityView; cover: { x: number; y: number; w: n
       { x: f.x, y: f.y + ry + sprite.h / 2 - 1 }, { x: f.x, y: f.y - ry - sprite.h / 2 + 1 },
     ];
     const self = own.get(item)!;
-    const at = spots.find((s) => free({ x: s.x - sprite.w / 2, y: s.y - sprite.h / 2, w: sprite.w, h: sprite.h }, self));
+    const last = kept?.get(item.c.id), box = (s: Point) => ({ x: s.x - sprite.w / 2, y: s.y - sprite.h / 2, w: sprite.w, h: sprite.h });
+    const open = (last === undefined ? spots : [spots[last]!, ...spots]).filter((s) => free(box(s), self));
+    const at = open.find((s) => !flags.some((f) => rectsMeet(box(s), f))) ?? open[0];
     if (!at) continue;
+    kept?.set(item.c.id, spots.indexOf(at));
     f.name = { sprite, x: at.x, y: at.y };
     const rect = { x: at.x - sprite.w / 2, y: at.y - sprite.h / 2, w: sprite.w, h: sprite.h };
     taken.push(rect);

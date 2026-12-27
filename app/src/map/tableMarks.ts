@@ -238,7 +238,8 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     }
     if (kept && side && motion !== 'moves') {
       const bad = (s: PlateSide, room = 0) => cost(s, room) + hidden(s);
-      const nearer = side.form < kept.form || side.form === kept.form && !side.lift && !!kept.lift;
+      const over = (s: PlateSide) => s.side === 'above' && !s.lift;
+      const nearer = side.form < kept.form || side.form === kept.form && (!side.lift && !!kept.lift || over(side) && !over(kept));
       if (!nearer && bad(kept, -GRAZE) - bad(side) < CLEARLY) side = kept;
     }
     sides.set(id, side ?? null);
@@ -275,16 +276,14 @@ function leaves({ from, to }: { from: Point; to: Point }, r: Rect): number | nul
   return a <= b ? b : null;
 }
 
-/** The line from a town to a plate that does not lie right over it, or null. It never crosses a piece of the town's `garrison`: it starts past them. */
+/** The line from a town to a plate that stands off from it, or null. It starts at the town's walls, so it crosses no house, and past any piece of the town's `garrison`. */
 export function plateStem(town: Rect, plate: Rect, garrison: readonly Rect[]): { from: Point; to: Point } | null {
   const from = { x: town.x + town.w / 2, y: town.y + town.h / 2 };
   const to = { x: Math.max(plate.x, Math.min(plate.x + plate.w, from.x)), y: Math.max(plate.y, Math.min(plate.y + plate.h, from.y)) };
-  if (to.x === from.x && plate.y < town.y && town.y - plate.y - plate.h <= 2 * GAP) return null;
-  const past = Math.max(0, ...garrison.map((r) => leaves({ from, to }, r) ?? 0)), long = Math.hypot(to.x - from.x, to.y - from.y);
-  if (!past) return { from, to };
-  // A plate right against the piece needs no line.
-  if (long * (1 - past) <= 3 * GAP) return null;
-  const start = past + GAP / long;
+  const long = Math.hypot(to.x - from.x, to.y - from.y), walls = 1 / Math.hypot((to.x - from.x) / (town.w / 2), (to.y - from.y) / (town.h / 2));
+  const past = Math.max(0, ...garrison.map((r) => leaves({ from, to }, r) ?? 0)), start = Math.max(walls, past && past + GAP / long);
+  // A plate right against the town or the piece needs no line. (One over the town's middle has no length at all.)
+  if (!(long * (1 - start) > 2 * GAP)) return null;
   return { from: { x: from.x + (to.x - from.x) * start, y: from.y + (to.y - from.y) * start }, to };
 }
 

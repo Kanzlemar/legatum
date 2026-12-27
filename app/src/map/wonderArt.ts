@@ -6,7 +6,7 @@ import { ATLAS } from './style';
 import { centerX, centerY, HEX_SIZE, isFar } from './grid';
 import { hexAt, neighbors, tileIndex } from '../hex';
 import { clusterShift, YIELD_FILL } from './yieldIcons';
-import { drawPlateStem, type PieceBox } from './tableMarks';
+import type { PieceBox } from './tableMarks';
 import { worldToScreen, type Camera } from './view';
 
 const images = new Map<Wonder, HTMLImageElement>();
@@ -205,16 +205,22 @@ export function wonderBoxes(view: PlayerView, cam: Camera, w: number, h: number)
     const { rect, picture } = hexBoxes(view, cam, w, h, i);
     if (offScreen(rect, w, h)) return [];
     const pos = hexAt(i, view.width), middle = worldToScreen(cam, w, h, centerX(i, view.width), centerY(i, view.width));
-    const label = { x: middle.x - width / 2, y: middle.y + tableBadgeSlots(view, cam, w, h, i, middle.y, height).first[0]! - height / 2, w: width, h: height };
+    const label = { x: middle.x - width / 2, y: middle.y + tableBadgeSlots(view, cam, w, h, i, middle.y, height)[0]! - height / 2, w: width, h: height };
     return [{ pos, badge: picture, rect }, { pos, badge: label, rect: label }];
   });
 }
 
-/** On the 3D table the badge stands just over the wonder's hex, or hangs just under it while a piece stands there: how far its middle is from the hex's. */
-function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): { first: number[]; under: number } {
+/** How high each wonder's ground reaches on the 3D table, in world units (`assets/tabletop/wonders/high.u16`). */
+export const WONDER_HIGH: Record<Wonder, number> = {
+  Uluru: 13, GrandCanyon: 4, VictoriaFalls: 16, MountFuji: 52, GiantsCauseway: 17, IguazuFalls: 20, HaLongBay: 29, GreatBarrierReef: 3,
+};
+
+/** On the 3D table the badge stands clear over the wonder's top, or on the near edge of its hex, at its foot, while a piece stands there: how far its middle is from the hex's. */
+function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): number[] {
   const corners = Array.from({ length: 6 }, (_, k) => worldToScreen(cam, w, h, centerX(tile, view.width) + HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + HEX_SIZE * Math.cos(k * Math.PI / 3)).y);
-  const over = Math.min(...corners) - 2 - height / 2 - cy, under = Math.max(...corners) + 2 + height / 2 - cy;
-  return view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) ? { first: [under, over], under } : { first: [over, under], under };
+  const top = worldToScreen(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), WONDER_HIGH[view.tiles[tile].wonder!]).y;
+  const over = Math.min(...corners, top) - 2 - height / 2 - cy, under = Math.max(...corners) - cy;
+  return view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) ? [under, over] : [over, under];
 }
 
 /**
@@ -248,11 +254,8 @@ export function drawWonderBadges(ctx: CanvasRenderingContext2D, view: PlayerView
       ctx.lineWidth = 1.2; ctx.strokeStyle = ATLAS.tone.vellum; ctx.stroke();
       continue;
     }
-    const slots = cam.table && tableBadgeSlots(view, cam, w, h, i, cy, L.height);
-    const at = wonderBadgeAt(x, cy, hexPx, L, yieldsOn, covers, units, slots?.first);
+    const at = wonderBadgeAt(x, cy, hexPx, L, yieldsOn, covers, units, cam.table && tableBadgeSlots(view, cam, w, h, i, cy, L.height));
     if (!at) continue;
-    // Under its hex it lies in the next one, so a stem says which is its own. It starts in front of whoever stands there.
-    if (slots && at.y === cy + slots.under) drawPlateStem(ctx, { from: { x, y: cy + slots.under * 0.4 }, to: { x: at.x, y: at.y } }, 'atlas');
     // A pill a resting counter would cover is drawn after the units (still under the banners), so it stays readable.
     if (at.overUnit) later.push(() => drawPill(ctx, at.x, at.y, L, kind, alpha, dpr));
     else drawPill(ctx, at.x, at.y, L, kind, alpha, dpr);
