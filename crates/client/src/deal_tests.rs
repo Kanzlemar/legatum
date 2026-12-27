@@ -110,7 +110,18 @@ fn gold_and_gold_a_turn_forecasts_say_who_pays_and_what_is_left() {
 #[test]
 fn the_table_offers_trade_at_peace_and_the_verdict_reads_the_price() {
     let state = game();
-    let v = view(&state);
+    let mut v = view(&state);
+    let disconnected = deal_kinds(&v, TeamId(1));
+    assert_eq!(
+        disconnected
+            .iter()
+            .find(|k| k.kind == TreatyKind::Trade)
+            .unwrap()
+            .why
+            .as_deref(),
+        Some(crate::deals::TRADE_ROAD_REQUIRED)
+    );
+    v.diplomacy.commercial_partners.push(PlayerId(1));
     let kinds = deal_kinds(&v, TeamId(1));
     let trade = kinds.iter().find(|k| k.kind == TreatyKind::Trade).unwrap();
     assert!(trade.why.is_none(), "{kinds:?}");
@@ -128,7 +139,7 @@ fn the_table_offers_trade_at_peace_and_the_verdict_reads_the_price() {
     let empty = deal_verdict(&v, TeamId(1), TreatyKind::Trade, 0, 0, false, &q(0)).unwrap();
     assert_eq!(
         empty.text,
-        "Add Gold, Gold a turn, or a strategic resource to see their price."
+        "Add Gold, Food or a strategic resource to see their price."
     );
     let more = deal_verdict(&v, TeamId(1), TreatyKind::OpenBorders, 0, 0, false, &q(20)).unwrap();
     assert_eq!(
@@ -179,6 +190,7 @@ fn the_table_offers_trade_at_peace_and_the_verdict_reads_the_price() {
         kind: TreatyKind::Trade,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     let terms = [ResourceTerm {
@@ -186,12 +198,13 @@ fn the_table_offers_trade_at_peace_and_the_verdict_reads_the_price() {
         amount: 0,
     }];
     assert_eq!(
-        with_deal_terms(&order, 2000, 5, &terms),
+        with_deal_terms(&order, 2000, 5, -2, &terms),
         Order::ProposeTreaty {
             to: TeamId(1),
             kind: TreatyKind::Trade,
             gold: 999,
             gold_per_turn: 5,
+            food_per_turn: -2,
             resources: Vec::new()
         }
     );

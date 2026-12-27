@@ -19,6 +19,19 @@ fn with_deals(save: &str) -> ClientSession {
     let mut envelope: Value = serde_json::from_str(save).unwrap();
     let mut game: Value = serde_json::from_str(envelope["game"].as_str().unwrap()).unwrap();
     game["setup"]["deals"] = json!(true);
+    // This turn-20 position predates Roadworks. Give the partners an explored
+    // road so these price and draft tests exercise legal commercial terms.
+    let mut state: legatum_core::GameState = serde_json::from_value(game.clone()).unwrap();
+    let us = legatum_core::PlayerId(0);
+    let india = legatum_core::PlayerId(INDIA as u8);
+    let capital = state.cities_of(us).next().unwrap().pos;
+    let other = state.cities_of(india).next().unwrap().pos;
+    legatum_core::roads::connect(&mut state.map, capital, &[other]);
+    for player in [us, india] {
+        legatum_core::visibility::reveal_all_to_team(&mut state, player);
+    }
+    game["map"] = json!(state.map);
+    game["players"] = json!(state.players);
     envelope["game"] = json!(game.to_string());
     ClientSession::load(&envelope.to_string()).expect("the save loads")
 }
@@ -146,13 +159,13 @@ fn a_trade_of_gold_a_turn_is_priced_checked_and_queued() {
     );
     assert_eq!(
         d["deal"]["verdict"]["text"],
-        "Add Gold, Gold a turn, or a strategic resource to see their price."
+        "Add Gold, Food or a strategic resource to see their price."
     );
     // Nothing on the table: Offer deal says why, and nothing is queued.
     let d = call(&mut s, json!({ "m": "offer_deal" }));
     assert_eq!(
         d["notice"],
-        "Add Gold, Gold a turn, or a strategic resource to propose a Trade deal."
+        "Add Gold, Food or a strategic resource to propose a Trade deal."
     );
     assert!(orders_of(&d, "ProposeTreaty").is_empty());
     // More Gold a turn than you can spare: the forecast says so, and the offer is refused with it.

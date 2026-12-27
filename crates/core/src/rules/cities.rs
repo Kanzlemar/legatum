@@ -1355,13 +1355,16 @@ pub fn process_cities(state: &mut GameState, events: &mut Vec<Event>) {
     process_cities_recorded(state, events);
 }
 
-/// `process_cities`, returning the Production each empire's cities made this turn (from the same
-/// yield snapshot the cities spend; a city in resistance makes none) for `history::record`.
-pub(crate) fn process_cities_recorded(
-    state: &mut GameState,
-    events: &mut Vec<Event>,
-) -> BTreeMap<PlayerId, i32> {
-    crate::diplomacy::cancel_lapsed_gpt_deals(state);
+/// Production exports can lower a Food project's yield. Freeze both networks
+/// before any city grows, loses population or changes its current project.
+pub(crate) struct CitySnapshot {
+    pub yields: BTreeMap<CityId, Yields>,
+    pub corridor_in: BTreeMap<CityId, i32>,
+    pub corridor_out: BTreeMap<CityId, i32>,
+    pub food: BTreeMap<CityId, i32>,
+}
+
+pub(crate) fn city_snapshot(state: &GameState) -> CitySnapshot {
     let wonders = economy::map_wonders(state);
     let mut denials_by_player: BTreeMap<PlayerId, Vec<Hex>> = BTreeMap::new();
     let mut yields: BTreeMap<CityId, Yields> = state
@@ -1399,6 +1402,28 @@ pub(crate) fn process_cities_recorded(
             );
         }
     }
+    let food = crate::food::adjustments(state, &yields, None);
+    CitySnapshot {
+        yields,
+        corridor_in,
+        corridor_out,
+        food,
+    }
+}
+
+/// `process_cities`, returning the Production each empire's cities made this turn (from the same
+/// yield snapshot the cities spend; a city in resistance makes none) for `history::record`.
+pub(crate) fn process_cities_recorded(
+    state: &mut GameState,
+    events: &mut Vec<Event>,
+) -> BTreeMap<PlayerId, i32> {
+    crate::diplomacy::cancel_lapsed_gpt_deals(state);
+    let CitySnapshot {
+        yields,
+        corridor_in,
+        corridor_out,
+        food,
+    } = city_snapshot(state);
     let incomes: Vec<(PlayerId, PlayerIncome)> = state
         .players
         .iter()
@@ -1464,7 +1489,10 @@ pub(crate) fn process_cities_recorded(
                 let c = state.cities.get_mut(id).expect("city exists");
                 events.extend(grow_city(c, y.food - surplus, i32::MAX));
             } else {
-                grew = grow(state, *id, y.food, events);
+                let harvest = y
+                    .food
+                    .saturating_add(food.get(id).copied().unwrap_or_default());
+                grew = grow(state, *id, harvest, events);
             }
         }
         // Occupation lock: a frozen city's Production is lost, not banked.

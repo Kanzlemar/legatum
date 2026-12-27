@@ -834,6 +834,7 @@ mod tests {
                 p.techs.insert(TechId::IronWorking);
                 p.techs.insert(TechId::Mathematics);
             }
+            crate::fixture::connect_markets(&mut state);
             // Clear natural Iron deposits so supply counts are deterministic.
             for tile in &mut state.map.tiles {
                 if tile.resource == Some(Resource::Iron) {
@@ -1148,6 +1149,7 @@ mod tests {
             kind: legatum_core::diplomacy::TreatyKind::OpenBorders,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         let second_war = Order::DeclareWar {

@@ -810,6 +810,8 @@ fn a_levy_on_imported_supply_blames_the_levy_and_ends_cleanly() {
     let (mut s, _) = levy_game(2, 2);
     s.map.get_mut(at(4, 3)).unwrap().resource = None;
     let theirs = s.cities[&capital(&s, P1)].pos;
+    let ours = s.cities[&capital(&s, P0)].pos;
+    crate::roads::connect(&mut s.map, ours, &[theirs]);
     s.map.get_mut(theirs).unwrap().resource = Some(Resource::Iron);
     s.player_mut(P1)
         .techs

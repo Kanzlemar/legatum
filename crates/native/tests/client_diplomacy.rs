@@ -376,8 +376,9 @@ fn an_offer_goes_at_the_price_the_ai_named() {
     let save: Value = serde_json::from_str(MID_GAME).unwrap();
     let game = legatum_wasm::Game::from_save_json(save["game"].as_str().unwrap()).unwrap();
     let me = game.first_human().unwrap();
-    let view = game.player_view(me).unwrap();
+    let mut view = game.player_view(me).unwrap();
     let sparta = TeamId(7);
+    view.diplomacy.commercial_partners = vec![legatum_core::PlayerId(7)];
     let quote = |gold: i32| -> Quote {
         serde_json::from_value(json!({ "acceptable": true, "gold": gold, "affordable": true }))
             .unwrap()
@@ -474,6 +475,7 @@ fn an_offer_goes_at_the_price_the_ai_named() {
         kind: TreatyKind::Alliance,
         gold: 40,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     }];
     let (row, _) = offer_row(
@@ -611,6 +613,7 @@ fn answered_offer_copy_matches_web_for_every_treaty_and_price() {
             relation_version: 0,
             gold,
             gold_per_turn: gpt,
+            food_per_turn: 0,
             resources: Vec::new(),
             consents: vec![switzerland],
             needs: vec![view.team],

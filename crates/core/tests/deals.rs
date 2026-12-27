@@ -29,6 +29,16 @@ fn game(players: usize, deals: bool) -> GameState {
         );
         rules::cities::found_city(&mut s, settler, &mut vec![]).unwrap();
     }
+    // The deals below assume a known trade route along the cities' shared row.
+    let cities: Vec<_> = s.cities.values().map(|city| city.pos).collect();
+    roads::connect(&mut s.map, cities[0], &cities[1..]);
+    for (i, tile) in s.map.tiles.iter().enumerate() {
+        if tile.is_road() {
+            for p in &mut s.players {
+                p.explored.set(i);
+            }
+        }
+    }
     let teams = s.teams();
     s.diplomacy.as_mut().unwrap().meet_all(&teams);
     for p in &mut s.players {
@@ -53,6 +63,7 @@ fn propose(to: u8, kind: TreatyKind, gold: i32) -> Order {
         kind,
         gold,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     }
 }
@@ -417,6 +428,7 @@ fn propose_gpt(to: u8, kind: TreatyKind, gold: i32, gold_per_turn: i32) -> Order
         kind,
         gold,
         gold_per_turn,
+        food_per_turn: 0,
         resources: Vec::new(),
     }
 }
@@ -701,6 +713,7 @@ fn propose_trade(
         kind,
         gold,
         gold_per_turn,
+        food_per_turn: 0,
         resources,
     }
 }
@@ -913,7 +926,8 @@ fn resource_lease_validation_checks_reveal_spare_and_cumulative_overcommit() {
     // Empty Trade offer is refused.
     let empty = propose_trade(1, TreatyKind::Trade, 0, 0, Vec::new());
     assert!(
-        errors(&s, 0, &[empty])[0].contains("needs Gold, Gold a turn, or a strategic resource")
+        errors(&s, 0, &[empty])[0]
+            .contains("needs Gold, Gold a turn, Food or a strategic resource")
     );
 
     // Unrevealed by proposer is refused.
@@ -1516,4 +1530,119 @@ fn requested_and_bundled_resource_leases_work_across_peace_alliance_and_open_bor
     assert!(!s.at_war(PlayerId(0), PlayerId(2)));
     assert_eq!(resources::supplied(&s, PlayerId(0), Resource::Iron), 0);
     assert_eq!(resources::supplied(&s, PlayerId(2), Resource::Iron), 2);
+}
+
+fn grain(to: u8, food_per_turn: i32) -> Order {
+    Order::ProposeTreaty {
+        to: TeamId(to),
+        kind: TreatyKind::Trade,
+        gold: 0,
+        gold_per_turn: 0,
+        food_per_turn,
+        resources: Vec::new(),
+    }
+}
+
+#[test]
+fn grain_offers_reserve_homegrown_food_and_refuse_overcommitment() {
+    let s = game(3, true);
+    let p = PlayerId(0);
+    let view = diplomacy::view(&s, p);
+    let cap = view
+        .exportable_food
+        .iter()
+        .find(|x| x.0 == PlayerId(1))
+        .unwrap()
+        .1;
+    assert!(cap > 0);
+    assert!(errors(&s, 0, &[grain(1, cap)]).is_empty());
+    assert!(!errors(&s, 0, &[grain(1, cap + 1)]).is_empty());
+    assert!(!errors(&s, 0, &[grain(1, cap), grain(2, 1)]).is_empty());
+    assert!(!errors(&s, 0, &[grain(1, i32::MIN)]).is_empty());
+    let (s, _) = step(&s, &[(0, vec![grain(1, cap)])]);
+    assert!(!errors(&s, 0, &[grain(2, 1)]).is_empty());
+    let (s, _) = step(&s, &[(1, vec![accept(proposal_id(&s))])]);
+    assert_eq!(s.diplomacy.as_ref().unwrap().food_deals.len(), 1);
+    assert_eq!(
+        diplomacy::view(&s, p).effective_food_transfers,
+        vec![(PlayerId(1), -cap)]
+    );
+    assert_eq!(
+        diplomacy::view(&s, PlayerId(1)).effective_food_transfers,
+        vec![(p, cap)]
+    );
+}
+
+#[test]
+fn accepting_a_grain_request_binds_the_accepter_until_war_or_expiry() {
+    let s = game(2, true);
+    let (s, _) = step(&s, &[(0, vec![grain(1, -2)])]);
+    let (s, _) = step(&s, &[(1, vec![accept(proposal_id(&s))])]);
+    let contract = &s.diplomacy.as_ref().unwrap().food_deals[0];
+    assert_eq!(
+        (
+            contract.from,
+            contract.to,
+            contract.food_per_turn,
+            contract.turns_left
+        ),
+        (PlayerId(1), PlayerId(0), 2, diplomacy::FOOD_DEAL_TURNS)
+    );
+    let (war_state, _) = step(&s, &[(1, vec![war(0)])]);
+    assert!(war_state.diplomacy.as_ref().unwrap().food_deals.is_empty());
+    let mut s = s;
+    for _ in 0..diplomacy::FOOD_DEAL_TURNS {
+        s = step(&s, &[]).0;
+    }
+    assert!(s.diplomacy.as_ref().unwrap().food_deals.is_empty());
+}
+
+#[test]
+fn blocked_roads_stop_new_commerce_but_allow_talks_and_responses() {
+    let s = game(2, true);
+    let (mut s, _) = step(&s, &[(0, vec![grain(1, 1)])]);
+    let id = proposal_id(&s);
+    for tile in &mut s.map.tiles {
+        tile.road = 0;
+    }
+    assert!(!errors(&s, 1, &[accept(id)]).is_empty());
+    let decline = Order::RespondToProposal {
+        proposal: id,
+        accept: false,
+        explanation: None,
+    };
+    assert!(errors(&s, 1, std::slice::from_ref(&decline)).is_empty());
+    let (s, _) = step(&s, &[(1, vec![decline])]);
+    assert!(
+        diplomacy::view(&s, PlayerId(0))
+            .commercial_partners
+            .is_empty()
+    );
+    assert!(!errors(&s, 1, &[grain(0, 1)]).is_empty());
+    assert!(errors(&s, 1, &[propose(0, TreatyKind::OpenBorders, 0)]).is_empty());
+    assert!(!errors(&s, 1, &[propose(0, TreatyKind::OpenBorders, 10)]).is_empty());
+}
+
+#[test]
+fn war_with_a_transit_country_suspends_grain_until_the_route_reopens() {
+    let game = game(3, true);
+    // Empire 1 owns the road between 0 and 2. No trade or Open Borders with 1.
+    let (s, _) = step(&game, &[(0, vec![grain(2, 1)])]);
+    let (s, _) = step(&s, &[(2, vec![accept(proposal_id(&s))])]);
+    let transfer = (PlayerId(0), PlayerId(2), 1);
+    assert_eq!(food::effective_food_transfers(&s), vec![transfer]);
+    let (mut blocked, _) = step(&s, &[(0, vec![war(1)])]);
+    assert!(blocked.at_war(PlayerId(0), PlayerId(1)));
+    assert!(food::effective_food_transfers(&blocked).is_empty());
+    assert_eq!(
+        blocked.diplomacy.as_ref().unwrap().food_deals[0].turns_left,
+        diplomacy::FOOD_DEAL_TURNS - 1
+    );
+    // Neutralize just the intervening territory. Neither partner changed sides.
+    for tile in &mut blocked.map.tiles {
+        if tile.owner == Some(PlayerId(1)) {
+            tile.owner = None;
+        }
+    }
+    assert_eq!(food::effective_food_transfers(&blocked), vec![transfer]);
 }

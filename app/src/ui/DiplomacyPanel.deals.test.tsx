@@ -6,7 +6,7 @@ import { act } from 'react';
 import { fireEvent } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FixtureClient, meetAll } from '../test/fixtureEngine';
+import { FixtureClient, meetAll, connectForTrade } from '../test/fixtureEngine';
 import { useGame } from '../store';
 import { DiplomacyPanel } from './DiplomacyPanel';
 import { canAskDealPrice, parseTermInput, termInputError } from '../celebrate/DealTable';
@@ -14,13 +14,14 @@ import { PeaceTalks } from '../celebrate/PeaceTalks';
 import type { PeaceProposal, PlayerView } from '../types';
 
 let container: HTMLDivElement, root: Root, client: FixtureClient;
-async function start({ deals = true, proposals = [] as PeaceProposal[], open = false, gold = 120 } = {}) {
+async function start({ roads = true, deals = true, proposals = [] as PeaceProposal[], open = false, gold = 120 } = {}) {
   client = new FixtureClient();
   const setup = await client.standardSetup('700040', 'India', 'Byzantium', 'Ada', 'Bo');
   if (deals) setup.deals = true;
   await client.newGame(setup);
   const s = client.debugState();
   meetAll(s);
+  if (roads && deals) connectForTrade(s);
   s.diplomacy!.proposals = proposals;
   if (open) (s.diplomacy as unknown as { open_borders: [number, number][] }).open_borders = [[0, 1]];
   for (const p of s.players) p.gold = gold;
@@ -88,7 +89,7 @@ it('the deal table: Gold you give, its forecast and stepper, then Propose deal q
   act(() => side('deal-you-give').querySelector<HTMLButtonElement>('button[aria-label="10 Gold less"]')!.click());
   expect(table()!.querySelector('[data-testid=deal-forecast]')!.textContent).toBe('You pay 40 Gold when they accept.');
   // Gold sits on one side only: the other side can't add it too.
-  expect([...side('deal-they-give').querySelectorAll('.dt-add-btn')].map((b) => b.textContent)).toEqual(['+ Gold a turn']);
+  expect([...side('deal-they-give').querySelectorAll('.dt-add-btn')].map((b) => b.textContent)).toEqual(['+ Food a turn', '+ Gold a turn']);
   act(() => inTable('Propose deal')!.click());
   expect(orders()).toEqual([{ type: 'ProposeTreaty', to: 1, kind: 'Alliance', gold: 40 }]);
   expect(table()).toBeNull();
@@ -250,7 +251,7 @@ it('Trade agreement: blocks empty Trade, adds mutually revealed Iron lease, quer
 
   // Empty Trade is blocked with clear guidance.
   expect(inTable('Propose deal')!.disabled).toBe(true);
-  expect(verdict()!.textContent).toContain('Add Gold, Gold a turn, or a strategic resource');
+  expect(verdict()!.textContent).toContain('Add Gold, Food or a strategic resource');
 
   // Add Iron on our side; Niter (their spare) is available on their side.
   act(() => side('deal-you-give').querySelector<HTMLButtonElement>('[data-testid=deal-add-iron]')!.click());

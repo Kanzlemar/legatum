@@ -191,6 +191,7 @@ pub fn propose_treaty(to: u8, kind: TreatyKind, gold: i32) -> Order {
         kind,
         gold,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     }
 }

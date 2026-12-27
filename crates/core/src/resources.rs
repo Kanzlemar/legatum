@@ -425,6 +425,7 @@ pub fn effective_resource_transfers(
             || !known_to(deal.resource, &from.techs)
             || !known_to(deal.resource, &to.techs)
             || levied(state, deal.from, deal.resource)
+            || !crate::roads::commercial_connected(state, deal.from, deal.to)
         {
             continue;
         }
@@ -498,10 +499,13 @@ pub fn remaining_deposit_supply(state: &GameState, p: PlayerId, resource: Resour
     if levied(state, p, resource) {
         return 0;
     }
-    let exported: i32 = effective_resource_transfers(state)
-        .into_iter()
-        .filter(|(from, _, r, _, _)| *from == p && *r == resource)
-        .map(|(_, _, _, amount, _)| amount)
+    // Suspended contracts still claim their deposits on reconnection.
+    let exported: i32 = state
+        .diplomacy
+        .iter()
+        .flat_map(|d| &d.resource_deals)
+        .filter(|deal| deal.from == p && deal.resource == resource && deal.turns_left > 0)
+        .map(|deal| deal.amount)
         .sum();
     (supplied_ignoring_levy(state, p, resource) - exported).max(0)
 }
@@ -509,9 +513,17 @@ pub fn remaining_deposit_supply(state: &GameState, p: PlayerId, resource: Resour
 /// Spare strategic supply `p` can commit to a new outgoing lease: must be both spare after own
 /// users/builds and backed by `p`'s own unexported deposits (imported supply cannot be re-exported).
 pub fn exportable_spare(state: &GameState, p: PlayerId, resource: Resource) -> i32 {
-    spare(state, p, resource, None)
-        .min(remaining_deposit_supply(state, p, resource))
-        .max(0)
+    let own = remaining_deposit_supply(state, p, resource);
+    if own == 0 {
+        return 0;
+    }
+    let imported: i32 = effective_resource_transfers(state)
+        .into_iter()
+        .filter(|(_, to, r, _, _)| *to == p && *r == resource)
+        .map(|(_, _, _, amount, _)| amount)
+        .sum();
+    let used = in_use(state, p, resource) + reserved(state, p, resource, None).len() as i32;
+    (own + imported - used).clamp(0, own)
 }
 
 /// [`exportable_spare`] for every alive player and strategic resource in one pass over the map,
@@ -560,17 +572,17 @@ pub(crate) fn exportable_spare_all(
             (res_imp && !t.pillaged) || centre,
         );
     }
-    let mut net_transfer = vec![[0i32; Resource::ALL.len()]; n_players];
+    let mut imported = vec![[0i32; Resource::ALL.len()]; n_players];
     let mut exported = vec![[0i32; Resource::ALL.len()]; n_players];
-    for &(from, to, resource, amount, _) in transfers {
-        let fi = from.0 as usize;
-        if fi < n_players && alive[fi] {
-            net_transfer[fi][resource as usize] -= amount;
-            exported[fi][resource as usize] += amount;
+    for deal in state.diplomacy.iter().flat_map(|d| &d.resource_deals) {
+        if deal.turns_left > 0 {
+            exported[deal.from.0 as usize][deal.resource as usize] += deal.amount;
         }
+    }
+    for &(_, to, resource, amount, _) in transfers {
         let ti = to.0 as usize;
         if ti < n_players && alive[ti] {
-            net_transfer[ti][resource as usize] += amount;
+            imported[ti][resource as usize] += amount;
         }
     }
     let mut used = vec![[0i32; Resource::ALL.len()]; n_players];
@@ -642,10 +654,11 @@ pub(crate) fn exportable_spare_all(
                 continue;
             }
             let dep = deposit_totals[idx][r as usize];
-            let sup = (dep + net_transfer[idx][r as usize]).max(0);
-            let sp = sup - used[idx][r as usize] - reserved_counts[idx][r as usize];
             let rem_dep = (dep - exported[idx][r as usize]).max(0);
-            counts[r as usize] = sp.min(rem_dep).max(0);
+            let sp = rem_dep + imported[idx][r as usize]
+                - used[idx][r as usize]
+                - reserved_counts[idx][r as usize];
+            counts[r as usize] = sp.clamp(0, rem_dep);
             debug_assert_eq!(counts[r as usize], exportable_spare(state, p.id, r));
         }
         out.insert(p.id, counts);

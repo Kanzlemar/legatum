@@ -174,6 +174,7 @@ fn decode(encoded: impl AsRef<[i32]>) -> Order {
             },
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         },
         11 => Order::RespondToProposal {
@@ -529,6 +530,7 @@ mod codec_tests {
                 kind,
                 gold: 0,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: Vec::new(),
             };
             assert_round_trip(order);

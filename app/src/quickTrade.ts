@@ -3,7 +3,7 @@
 // Reuses core's `view.diplomacy.actions` and the AI's fogged valuation without duplicating rules.
 import type { GameClient } from './client';
 import { isNoGoldPlayer } from './data';
-import { bordersOpen, clampDealGold, dealsOn, eligibleTeamRecipients, freeExportableResource, freeGold, freeGpt, MAX_DEAL_GPT, pendingOutgoingResources, spareSupplyOf, theirExportableResource } from './deals';
+import { ROAD_REQUIRED, roadTo, bordersOpen, clampDealGold, dealsOn, eligibleTeamRecipients, freeExportableResource, freeGold, freeGpt, MAX_DEAL_GPT, pendingOutgoingResources, spareSupplyOf, theirExportableResource } from './deals';
 import { relationWith, sameDiplomaticAction, withoutOrdersTo } from './diplomacy';
 import { empireMembers, headNamesIfMet, isTeamAlive, upkeepPrice, upkeepWaiver } from './empires';
 import { hiddenEmpire, OUTSTANDING, pendingOffer, pendingOfferReason, replacesText } from './offerStatus';
@@ -141,8 +141,9 @@ function syntheticTradeAction(view: PlayerView, team: TeamId): DiplomaticAction 
 /** The treaty offer we could send `team` now, if any. */
 export function proposeAction(view: PlayerView, team: TeamId, kind: TreatyKind): DiplomaticAction | undefined {
   const existing = view.diplomacy.actions.find((a) => a.order.type === 'ProposeTreaty' && a.order.to === team && a.order.kind === kind);
-  if (existing) return existing;
-  return kind === 'Trade' ? syntheticTradeAction(view, team) : undefined;
+  const action = existing ?? (kind === 'Trade' ? syntheticTradeAction(view, team) : undefined);
+  return action && kind === 'Trade' && !action.blocked_reason && !roadTo(view, team)
+    ? { ...action, blocked_reason: ROAD_REQUIRED } : action;
 }
 
 /** The agreement the deal table opens on: the asked one, else the first we can offer. */
@@ -314,6 +315,9 @@ export function buildQuickTradeRows(
     }
 
     const gold = clampDealGold(quote.gold);
+    if (gold && kind !== 'Peace' && !roadTo(view, team)) {
+      return { ...row, status: 'unavailable', reason: ROAD_REQUIRED };
+    }
     if (side === 'sell') {
       if (gold < 0) {
         return { ...row, status: 'willing', gold, reason: null, canQuickOffer: row.canOpenDeal };

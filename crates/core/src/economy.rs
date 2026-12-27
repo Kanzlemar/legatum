@@ -1631,6 +1631,7 @@ pub(crate) fn effective_gpt_transfers(
             || deal.gold_per_turn <= 0
             || !state.player(deal.from).alive
             || !state.player(deal.to).alive
+            || !crate::roads::commercial_connected(state, deal.from, deal.to)
         {
             out.push(0);
             continue;
@@ -3353,13 +3354,24 @@ mod tests {
 
     #[test]
     fn player_incomes_all_matches_player_income_with_gpt_deals() {
-        let mut setup = GameSetup::all_ai(7);
-        setup.players.truncate(3);
-        let mut s = crate::new_game(&setup);
+        use crate::rules::cities::tests::{at, found, test_game};
+        let mut s = test_game(&[
+            (Faction::Athens, 0),
+            (Faction::Rome, 1),
+            (Faction::India, 2),
+        ]);
         let p0 = PlayerId(0);
         let p1 = PlayerId(1);
         let p2 = PlayerId(2);
         s.player_mut(p2).alive = false;
+        for r in &mut s.diplomacy.as_mut().unwrap().relations {
+            r.state = crate::diplomacy::RelationState::Peace;
+        }
+        found(&mut s, p0, at(3, 5));
+        found(&mut s, p1, at(10, 5));
+        crate::roads::connect(&mut s.map, at(3, 5), &[at(10, 5)]);
+        s.player_mut(p0).gold = 10;
+        assert!(crate::roads::commercial_connected(&s, p0, p1));
         s.diplomacy
             .as_mut()
             .expect("new_game enables diplomacy")

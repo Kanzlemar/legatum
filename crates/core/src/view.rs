@@ -3302,6 +3302,11 @@ fn build_player_view(
         .as_ref()
         .map(|iv| crate::industry::transfers_from_corridors(&iv.active_corridors))
         .unwrap_or_default();
+    let food = if lightweight || !state.map.has_roads() {
+        BTreeMap::new()
+    } else {
+        crate::food::forecast_with_exports(state, me, &corridor_out)
+    };
     let has_project_export = corridor_out.iter().any(|(&cid, &exported)| {
         exported > 0
             && state.cities.get(&cid).is_some_and(|c| {
@@ -3331,7 +3336,7 @@ fn build_player_view(
     });
     let mut forecasts = income
         .as_ref()
-        .map(|income| forecast::forecast_cities(state, me, income));
+        .map(|income| forecast::forecast_cities(state, me, income, &food));
     let military_units = forecasts.as_ref().map_or(0, |f| f.military_units);
     let gold_per_turn = income.as_ref().map_or(0, |i| i.gold.total);
     // Counted against the forecast's unit total, like a build card's upkeep preview.
@@ -3650,6 +3655,7 @@ fn build_player_view(
                         gold_per_turn,
                         corridor_in.get(&c.id).copied().unwrap_or(0),
                         corridor_out.get(&c.id).copied().unwrap_or(0),
+                        food.get(&c.id).copied().unwrap_or(0),
                         detail,
                         supply.as_ref().expect("city detail needs supply"),
                         cache.as_deref_mut().expect("city detail needs cache"),
@@ -4150,27 +4156,7 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
             territory.entry(cid).or_default().push(state.map.hex_at(i));
         }
     }
-    let (obs_corridor_in, obs_corridor_out) =
-        if state.setup.rule_experiments.industry && state.map.has_roads() {
-            let wonders = economy::map_wonders(state);
-            let mut denials_by_player: BTreeMap<PlayerId, Vec<Hex>> = BTreeMap::new();
-            let all_yields: BTreeMap<CityId, Yields> = state
-                .cities
-                .values()
-                .map(|c| {
-                    let denials = denials_by_player
-                        .entry(c.owner)
-                        .or_insert_with(|| economy::denial_sources(state, c.owner));
-                    (
-                        c.id,
-                        economy::city_totals_with_wonders_and_denials(state, c, &wonders, denials),
-                    )
-                })
-                .collect();
-            crate::industry::corridor_transfers(state, &all_yields)
-        } else {
-            (BTreeMap::new(), BTreeMap::new())
-        };
+    let snapshot = crate::rules::cities::city_snapshot(state);
     let mut owner_ctx = BTreeMap::new();
     let mut cities: Vec<CityView> = state
         .cities
@@ -4179,7 +4165,8 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
             let (gold_per_turn, forecasts, supply, cache) =
                 owner_ctx.entry(c.owner).or_insert_with(|| {
                     let income = economy::player_income(state, c.owner);
-                    let forecasts = forecast::forecast_cities(state, c.owner, &income);
+                    let forecasts =
+                        forecast::forecast_cities(state, c.owner, &income, &snapshot.food);
                     let supply = crate::resources::ViewSupply::new(state, c.owner);
                     let mut cache = crate::yields_cache::ViewCache::default();
                     cache.begin(state);
@@ -4199,8 +4186,9 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
                     forecasts.stalls.remove(&c.id),
                     military_units,
                     *gold_per_turn,
-                    obs_corridor_in.get(&c.id).copied().unwrap_or(0),
-                    obs_corridor_out.get(&c.id).copied().unwrap_or(0),
+                    snapshot.corridor_in.get(&c.id).copied().unwrap_or(0),
+                    snapshot.corridor_out.get(&c.id).copied().unwrap_or(0),
+                    snapshot.food.get(&c.id).copied().unwrap_or(0),
                     ViewDetail::Full,
                     supply,
                     cache,
@@ -4489,6 +4477,7 @@ fn city_detail(
     gold_per_turn: i32,
     corridor_in: i32,
     corridor_out: i32,
+    shared_food: i32,
     detail: ViewDetail,
     supply: &crate::resources::ViewSupply,
     cache: &mut crate::yields_cache::ViewCache,
@@ -4522,27 +4511,48 @@ fn city_detail(
             crate::types::CityFocus::Production => 7,
         },
     };
-    let yields =
+    let mut yields =
         economy::city_yields_for_item_with_export(state, c, c.producing, &base, full, corridor_out);
+    let apply_food = |y: &mut economy::CityYields| {
+        if shared_food != 0 {
+            y.total.food += shared_food;
+            if full {
+                y.sources.push(economy::YieldSource {
+                    label: if shared_food > 0 {
+                        "Food from road network"
+                    } else {
+                        "Food sent by road"
+                    }
+                    .into(),
+                    yields: Yields::new(shared_food, 0, 0, 0),
+                });
+            }
+        }
+    };
     let mut item_yields_cache: [Option<(Yields, crate::types::CityFocus)>; 8] = Default::default();
     if !full && corridor_out == 0 {
         item_yields_cache[slot_of(c.producing)] = Some((yields.total, yields.focus));
     }
+    apply_food(&mut yields);
     let mut yields_for = |item: Option<ProductionItem>| -> economy::CityYields {
         if full {
-            return economy::city_yields_for_item(state, c, item, &base, true);
+            let mut y = economy::city_yields_for_item(state, c, item, &base, true);
+            apply_food(&mut y);
+            return y;
         }
         let (total, focus) = *item_yields_cache[slot_of(item)].get_or_insert_with(|| {
             let y = economy::city_yields_for_item(state, c, item, &base, false);
             (y.total, y.focus)
         });
-        economy::CityYields {
+        let mut y = economy::CityYields {
             total,
             sources: Vec::new(),
             worked: Vec::new(),
             focus,
             focus_reason: String::new(),
-        }
+        };
+        apply_food(&mut y);
+        y
     };
     // Only a human's panel and map show tile prices and next-claim previews; the AI never buys
     // tiles or inspects `next_claim`, so a decision view skips the territory candidate walk.

@@ -114,6 +114,17 @@ it('names every scoring category and the current-era research queue controls', (
   expect(renderToStaticMarkup(<GuideContent section="combat" />)).toContain('Once you know Ballistics, a ranged land unit earns 1 more experience for each shot at a unit.');
 });
 
+it('explains how roads feed cities and when trade stops', () => {
+  const turns = renderToStaticMarkup(<GuideContent section="turns" />);
+  const cities = renderToStaticMarkup(<GuideContent section="cities" />);
+  const combat = renderToStaticMarkup(<GuideContent section="combat" />);
+  expect(turns).toContain('Food a turn for 30 turns');
+  expect(turns).toContain('Gold paid up front for Peace needs no road');
+  expect(cities).toContain('contribute half their surplus Food');
+  expect(cities).toContain('Refrigeration raises the shared Food bonus to 30%');
+  expect(combat).toContain('Food and trade can cross neutral territory without Open Borders');
+});
+
 it('locates city totals, next-tile yields, and city comparison', () => {
   const cities = renderToStaticMarkup(<GuideContent section="cities" />);
   expect(cities).toContain('Food, Production, Gold and Science per turn are always shown');

@@ -256,6 +256,8 @@ const TRADE_GPT_PAY_PERCENT: i32 = 25;
 const TRADE_GPT_PAY_MAX: i32 = 10;
 /// Periodic surplus-selling cadence (turns) so AIs don't spam offers every single turn.
 const TRADE_SELL_EVERY_TURNS: u32 = 3;
+/// Two GPT covers one GPT of exports even at the seller's discounted bid for income.
+const GRAIN_PRICE_GPT: i32 = 2;
 
 /// Lump-sum Gold equivalent of `gold_per_turn` over `GPT_DEAL_TURNS` at the AI's 80% discount
 /// rate (`10 GPT` -> `240` lump-sum Gold).
@@ -512,7 +514,7 @@ impl Planner<'_> {
             (-self.tribute(to), 0)
         } else if self.losing_war(to) {
             let gold = self.truce_offer();
-            if gold > 0 {
+            if gold > 0 || !self.has_trade_route(to) {
                 (gold, 0)
             } else {
                 (0, self.truce_gpt_offer())
@@ -760,6 +762,66 @@ impl Planner<'_> {
         Some(net)
     }
 
+    fn has_trade_route(&self, team: TeamId) -> bool {
+        let v = self.view();
+        v.diplomacy
+            .commercial_partners
+            .iter()
+            .any(|&id| v.team_of(id) == team)
+    }
+
+    /// Only pay a premium to prevent forecast starvation in roaded cities.
+    /// Already delivered Food is in yields. Reserve unaccepted requests separately.
+    fn food_need(&self) -> i32 {
+        let v = self.view();
+        let pending: i32 = v
+            .diplomacy
+            .proposals
+            .iter()
+            .filter(|p| p.proposer == v.me && p.food_per_turn < 0)
+            .map(|p| -p.food_per_turn)
+            .sum();
+        let need: i32 = self
+            .ctx
+            .own_cities
+            .iter()
+            .filter_map(|c| {
+                let d = c.detail.as_ref()?;
+                let tile = &v.tiles[v.index(c.pos)?];
+                (d.turns_to_starve.is_some() && tile.road != 0).then(|| {
+                    (legatum_core::data::FOOD_PER_POP * c.population - d.yields.total.food).max(0)
+                })
+            })
+            .sum();
+        (need - self.food_bought - pending).max(0)
+    }
+
+    /// Price exports like outgoing GPT. A life-saving import can justify a
+    /// premium, but never pay for more than the remaining deficit.
+    fn food_terms_value(&self, other: TeamId, incoming: i32) -> Option<i32> {
+        if incoming == 0 {
+            return Some(0);
+        }
+        let v = self.view();
+        if incoming < 0 {
+            let spare = v
+                .diplomacy
+                .exportable_food
+                .iter()
+                .filter(|&&(id, _)| v.team_of(id) == other)
+                .map(|&(_, amount)| amount)
+                .max()
+                .unwrap_or(0);
+            if self.resource_sell_refused(other) || self.food_sold - incoming > spare {
+                return None;
+            }
+            return Some(trade_gpt_value(incoming));
+        }
+        Some(-trade_gpt_value(
+            -GRAIN_PRICE_GPT * incoming.min(self.food_need()),
+        ))
+    }
+
     /// An incoming offer's score once its Gold, discounted Gold-per-turn, and strategic resource
     /// lease terms are counted. `score` is the plain treaty's score (`None`: refused).
     pub(crate) fn deal_response_score(
@@ -791,19 +853,38 @@ impl Planner<'_> {
         } else {
             -p.gold_per_turn
         };
-        let resource_net = if p.resources.is_empty() {
-            0
+        if legatum_core::diplomacy::requires_route(
+            p.kind,
+            p.gold,
+            p.gold_per_turn,
+            p.food_per_turn,
+            &p.resources,
+        ) && !self.has_trade_route(other)
+        {
+            return Ok(-100);
+        }
+        let grain = if p.from == other {
+            p.food_per_turn
         } else {
-            let Some(val) = self.resource_terms_value_gold(p, other) else {
-                return Ok(-100);
-            };
-            val
+            -p.food_per_turn
         };
+        let Some(food_value) = self.food_terms_value(other, grain) else {
+            return Ok(-100);
+        };
+        let goods_net = food_value
+            + if p.resources.is_empty() {
+                0
+            } else {
+                let Some(val) = self.resource_terms_value_gold(p, other) else {
+                    return Ok(-100);
+                };
+                val
+            };
         if p.kind == TreatyKind::Trade {
             if !self.deals_on() {
                 return Ok(-100);
             }
-            if lump_pays_us == 0 && gpt_pays_us == 0 && p.resources.is_empty() {
+            if lump_pays_us == 0 && gpt_pays_us == 0 && grain == 0 && p.resources.is_empty() {
                 return Ok(-100);
             }
             if lump_pays_us < 0 {
@@ -813,7 +894,7 @@ impl Planner<'_> {
                 }
                 // Apply lending safeguards to any cash paid beyond the actual value of inbound
                 // goods so bundling zero-value surplus resources cannot bypass `loan_allowed`.
-                let goods_value = resource_net.max(0);
+                let goods_value = goods_net.max(0);
                 let loan_portion = (lump_cost - goods_value).max(0);
                 if loan_portion > 0 && !self.loan_allowed(other) {
                     return Ok(-100);
@@ -824,14 +905,14 @@ impl Planner<'_> {
             {
                 return Ok(-100);
             }
-            let net_gold = lump_pays_us + trade_gpt_value(gpt_pays_us) + resource_net;
+            let net_gold = lump_pays_us + trade_gpt_value(gpt_pays_us) + goods_net;
             return if net_gold >= 0 {
                 Ok(net_gold / GOLD_PER_POINT)
             } else {
                 Ok(-100)
             };
         }
-        let pays_us = lump_pays_us + gpt_lump_equivalent(gpt_pays_us) + resource_net;
+        let pays_us = lump_pays_us + gpt_lump_equivalent(gpt_pays_us) + goods_net;
         let fresh_peace_reply = p.kind == TreatyKind::Peace
             && p.from == other
             && p.created_turn + 1 == self.view().turn;
@@ -911,7 +992,7 @@ impl Planner<'_> {
 
     /// Proactive `TreatyKind::Trade` offers when deals are enabled:
     /// 1. Free strategic supply aid to a living Ally currently at War who lacks that resource.
-    /// 2. Buy 1 unit of a needed revealed strategic resource from a non-threat with public spare.
+    /// 2. Seek Food for a starving city, then buy a needed strategic resource from a non-threat.
     /// 3. Periodically sell 1 unit of spare strategic supply to a non-threat with 0 spare.
     pub(crate) fn plan_trade_offers(
         &self,
@@ -923,7 +1004,11 @@ impl Planner<'_> {
         }
         let mut out = Vec::new();
         let can_propose_to = |to: TeamId| -> bool {
-            if to == v.team || handled.contains(&to) || v.teams_at_war(v.team, to) {
+            if to == v.team
+                || handled.contains(&to)
+                || !self.has_trade_route(to)
+                || v.teams_at_war(v.team, to)
+            {
                 return false;
             }
             if !v.players.iter().any(|p| p.team == to && p.alive) {
@@ -999,6 +1084,7 @@ impl Planner<'_> {
                             kind: TreatyKind::Trade,
                             gold: 0,
                             gold_per_turn: 0,
+                            food_per_turn: 0,
                             resources: vec![ResourceTerm {
                                 resource: s.resource,
                                 amount: 1,
@@ -1010,8 +1096,30 @@ impl Planner<'_> {
             }
         }
 
-        // 2. Buy needed strategic supply when short.
+        // 2. Seek grain without assuming knowledge of the seller's private harvest.
+        // Pay per turn so a broken route also suspends our payments.
         if !self.no_gold() {
+            let grain = self.food_need().min(self.trade_gpt_cap() / GRAIN_PRICE_GPT);
+            if grain > 0
+                && !v.diplomacy.food_deals.iter().any(|d| d.to == v.me)
+                && let Some(&other) = teams
+                    .iter()
+                    .find(|&&t| !self.no_gold_between(t) && !self.resource_sell_refused(t))
+            {
+                out.push((
+                    std::cmp::Reverse(25),
+                    other,
+                    TreatyKind::Trade,
+                    Order::ProposeTreaty {
+                        to: other,
+                        kind: TreatyKind::Trade,
+                        gold: 0,
+                        gold_per_turn: grain * GRAIN_PRICE_GPT,
+                        food_per_turn: -grain,
+                        resources: vec![],
+                    },
+                ));
+            }
             for s in &v.supply {
                 if !s.revealed
                     || supply_value::unmet_cached(v, &self.supply_demand, s.resource) <= 0
@@ -1056,6 +1164,7 @@ impl Planner<'_> {
                                 kind: TreatyKind::Trade,
                                 gold: pay_gold,
                                 gold_per_turn: pay_gpt,
+                                food_per_turn: 0,
                                 resources: vec![ResourceTerm {
                                     resource: s.resource,
                                     amount: -1,
@@ -1159,6 +1268,7 @@ impl Planner<'_> {
                             kind: TreatyKind::Trade,
                             gold,
                             gold_per_turn,
+                            food_per_turn: 0,
                             resources: vec![ResourceTerm {
                                 resource: s.resource,
                                 amount: 1,
@@ -1414,7 +1524,11 @@ impl Planner<'_> {
     fn incoming_treaty_legal(&self, from_team: TeamId, kind: TreatyKind) -> bool {
         let v = self.view();
         if kind == TreatyKind::Trade {
-            if !self.deals_on() || from_team == v.team || v.teams_at_war(v.team, from_team) {
+            if !self.deals_on()
+                || !self.has_trade_route(from_team)
+                || from_team == v.team
+                || v.teams_at_war(v.team, from_team)
+            {
                 return false;
             }
             if !v.players.iter().any(|p| p.team == from_team && p.alive) {
@@ -1432,6 +1546,7 @@ impl Planner<'_> {
             kind,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         let Some(action) = v
@@ -1493,6 +1608,7 @@ impl Planner<'_> {
 
     /// Find the exact integer Gold threshold at which this AI accepts an incoming `kind` offer
     /// from `from_team` with optional strategic resource lease terms.
+    #[cfg(test)]
     pub(crate) fn suggest_deal_gold_with_resources(
         &mut self,
         from_team: TeamId,
@@ -1502,8 +1618,36 @@ impl Planner<'_> {
         max_payer_gold: i32,
         max_receiver_gold: i32,
     ) -> DealSuggestion {
+        self.suggest_deal_gold_with_food(
+            from_team,
+            kind,
+            gold_per_turn,
+            resources,
+            0,
+            max_payer_gold,
+            max_receiver_gold,
+        )
+    }
+
+    /// Quote a deal including Food per turn, signed like Gold per turn.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn suggest_deal_gold_with_food(
+        &mut self,
+        from_team: TeamId,
+        kind: TreatyKind,
+        gold_per_turn: i32,
+        resources: &[ResourceTerm],
+        food_per_turn: i32,
+        max_payer_gold: i32,
+        max_receiver_gold: i32,
+    ) -> DealSuggestion {
         let v = self.view();
-        if v.diplomacy.legacy || from_team == v.team {
+        if v.diplomacy.legacy
+            || from_team == v.team
+            || !(-legatum_core::diplomacy::MAX_DEAL_FOOD..=legatum_core::diplomacy::MAX_DEAL_FOOD)
+                .contains(&food_per_turn)
+            || (!self.deals_on() && food_per_turn != 0)
+        {
             return DealSuggestion::Refused { reason: None };
         }
         if !resources.is_empty() {
@@ -1542,6 +1686,7 @@ impl Planner<'_> {
             kind,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn,
             resources: resources.to_vec(),
         };
         if !self.incoming_treaty_legal(from_team, kind) {
@@ -1594,6 +1739,7 @@ impl Planner<'_> {
                     relation_version: 0,
                     gold,
                     gold_per_turn,
+                    food_per_turn,
                     resources: res_vec.clone(),
                     consents: Vec::new(),
                     needs: vec![v.team],
@@ -1613,9 +1759,11 @@ impl Planner<'_> {
         // here we only force 0-Gold from `from_team` when every living member of `from_team`
         // uses no Gold, while always checking any living member of our own recipient team `v.team`.
         let no_gold_pair = self.team_has_no_gold(v.team) || self.team_all_no_gold(from_team);
-        if !deals || no_gold_pair {
+        if !deals || no_gold_pair || (kind != TreatyKind::Peace && !self.has_trade_route(from_team))
+        {
             if no_gold_pair
-                && (gold_per_turn != 0 || (kind == TreatyKind::Trade && resources.is_empty()))
+                && (gold_per_turn != 0
+                    || (kind == TreatyKind::Trade && resources.is_empty() && food_per_turn == 0))
             {
                 return DealSuggestion::Refused { reason: None };
             }
@@ -1716,6 +1864,7 @@ mod tests {
             relation_version: 0,
             gold,
             gold_per_turn,
+            food_per_turn: 0,
             resources: Vec::new(),
             consents: vec![TeamId(1)],
             needs: vec![TeamId(0)],
@@ -1808,10 +1957,31 @@ mod tests {
     }
 
     #[test]
+    fn peace_cannot_promise_recurring_trade_without_a_route() {
+        let mut v = war_view(40);
+        v.economy.gold = 0;
+        v.economy.gold_per_turn.total = 20;
+        let mut p = planner(&v);
+        let enemy = TeamId(1);
+        assert_eq!(p.offer_terms(enemy, TreatyKind::Peace), (0, 0));
+        for amount in [-3, 3] {
+            assert_eq!(
+                p.deal_response_score(&peace_from_enemy_with_gpt(0, amount), enemy, Some(10)),
+                Some(-100)
+            );
+            assert_eq!(
+                p.suggest_deal_gold(enemy, TreatyKind::Peace, amount, 500, 500),
+                DealSuggestion::Refused { reason: None }
+            );
+        }
+    }
+
+    #[test]
     fn ai_evaluates_gpt_offers_with_80_percent_discount_and_solvency_cap() {
         let enemy = TeamId(1);
         // Winning war: enemy treasury is 500 -> tribute = 125, half = 62.5 (need pays_us * 2 >= 125, so >= 63).
-        let v = war_view(200);
+        let mut v = war_view(200);
+        v.diplomacy.commercial_partners.push(PlayerId(1));
         let p = planner(&v);
         assert_eq!(p.tribute(enemy), 125);
         // 2 GPT -> 48 lump-sum equiv (< 63): refused.
@@ -1827,6 +1997,7 @@ mod tests {
 
         // Losing war with +15 net GPT and 0 cash: respects solvency cap and truce_gpt_cap.
         let mut v = war_view(40);
+        v.diplomacy.commercial_partners.push(PlayerId(1));
         v.economy.gold = 0;
         v.economy.gold_per_turn.total = 15;
         let p = planner(&v);
@@ -1876,6 +2047,7 @@ mod tests {
             kind: TreatyKind::Peace,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         let base = p.treaty_score(enemy, TreatyKind::Peace, &probe, &TreatyBudget::of(&v));
@@ -1940,6 +2112,7 @@ mod tests {
             kind: TreatyKind::Peace,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         let base = p.treaty_score(enemy, TreatyKind::Peace, &probe, &TreatyBudget::of(&v));
@@ -1998,6 +2171,7 @@ mod tests {
                 p.gold = 500;
             }
             s.turn = 50;
+            crate::fixture::connect_markets(&mut s);
             s
         };
 
@@ -2086,6 +2260,7 @@ mod tests {
             p.gold = 500;
         }
         s.turn = 50;
+        crate::fixture::connect_markets(&mut s);
         s
     }
 
@@ -2115,6 +2290,7 @@ mod tests {
             relation_version: rel_ver,
             gold,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
             consents: vec![from],
             needs: vec![TeamId(0)],
@@ -2300,6 +2476,7 @@ mod tests {
             kind: TreatyKind::Alliance,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         assert!(
@@ -2532,6 +2709,7 @@ mod tests {
                 }
             }
         }
+        crate::fixture::connect_markets(&mut s);
         // Each enemy proposes Peace asking P0 for 3 GPT (gold_per_turn = -3).
         let mut orders = std::collections::BTreeMap::new();
         for i in 1..5 {
@@ -2542,6 +2720,7 @@ mod tests {
                     kind: TreatyKind::Peace,
                     gold: 0,
                     gold_per_turn: -3,
+                    food_per_turn: 0,
                     resources: Vec::new(),
                 }],
             );
@@ -2624,8 +2803,76 @@ mod tests {
             }
         }
         s.turn = 6;
+        crate::fixture::connect_markets(&mut s);
         visibility::update_explored(&mut s);
         s
+    }
+
+    #[test]
+    fn grain_bid_is_limited_to_unmet_hunger_and_recurring_budget() {
+        let mut s = peaceful_deals_game(2);
+        let city = s
+            .cities
+            .values_mut()
+            .find(|c| c.owner == PlayerId(0))
+            .unwrap();
+        city.population = 15;
+        let mut v = player_view(&s, PlayerId(0));
+        v.economy.gold_per_turn.total = 8;
+        let mut p = planner(&v);
+        assert!(p.food_need() > 1);
+        let offers = p.plan_trade_offers(&BTreeSet::new());
+        assert!(
+            offers.iter().any(|(_, _, _, o)| matches!(
+                o,
+                Order::ProposeTreaty {
+                    gold: 0,
+                    food_per_turn: -1,
+                    gold_per_turn: 2,
+                    ..
+                }
+            )),
+            "{offers:?}"
+        );
+        p.food_bought = p.food_need();
+        assert_eq!(p.food_need(), 0);
+        assert_eq!(p.food_terms_value(TeamId(1), 1), Some(0));
+        v.diplomacy.commercial_partners.clear();
+        assert!(planner(&v).plan_trade_offers(&BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn grain_needs_a_route_and_cannot_be_sold_twice() {
+        let s = peaceful_deals_game(2);
+        let mut v = player_view(&s, PlayerId(0));
+        let other = TeamId(1);
+        let spare = v
+            .diplomacy
+            .exportable_food
+            .iter()
+            .find(|(id, _)| *id == PlayerId(1))
+            .unwrap()
+            .1;
+        assert!(spare > 0);
+        let mut p = planner(&v);
+        let quote = p.suggest_deal_gold_with_food(other, TreatyKind::Trade, 0, &[], -1, 500, 500);
+        assert_eq!(
+            quote,
+            DealSuggestion::Accepted {
+                gold: -trade_gpt_value(-1),
+                affordable: true
+            }
+        );
+        p.food_sold = spare;
+        assert_eq!(p.food_terms_value(other, -1), None);
+        assert_eq!(p.food_terms_value(other, 1), Some(0));
+        v.diplomacy.commercial_partners.clear();
+        let mut p = planner(&v);
+        assert_eq!(
+            p.suggest_deal_gold_with_food(other, TreatyKind::Trade, 0, &[], -1, 500, 500),
+            DealSuggestion::Refused { reason: None }
+        );
+        assert!(p.plan_trade_offers(&BTreeSet::new()).is_empty());
     }
 
     #[test]
@@ -2853,6 +3100,7 @@ mod tests {
                 kind: TreatyKind::Trade,
                 gold: 0,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: vec![ResourceTerm {
                     resource: Resource::Iron,
                     amount: 1,
@@ -2926,6 +3174,7 @@ mod tests {
             kind: TreatyKind::Trade,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: vec![ResourceTerm {
                 resource: Resource::Iron,
                 amount: 1,
@@ -3019,6 +3268,7 @@ mod tests {
                     kind: TreatyKind::Trade,
                     gold: 0,
                     gold_per_turn: 0,
+                    food_per_turn: 0,
                     resources: vec![ResourceTerm {
                         resource: Resource::Niter,
                         amount: 1,
@@ -3128,6 +3378,7 @@ mod tests {
                 kind: TreatyKind::Trade,
                 gold: quoted,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: vec![ResourceTerm {
                     resource: Resource::Iron,
                     amount: -1,
@@ -3154,6 +3405,7 @@ mod tests {
                 kind: TreatyKind::Trade,
                 gold: quoted - 1,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: vec![ResourceTerm {
                     resource: Resource::Iron,
                     amount: -1,
@@ -3268,6 +3520,7 @@ mod tests {
                     kind: TreatyKind::Trade,
                     gold: -bid,
                     gold_per_turn: 0,
+                    food_per_turn: 0,
                     resources: vec![ResourceTerm {
                         resource: Resource::Iron,
                         amount: 1,
@@ -3377,6 +3630,7 @@ mod tests {
                 kind: TreatyKind::Trade,
                 gold: 1,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: vec![ResourceTerm {
                     resource: Resource::Iron,
                     amount: -1,
@@ -3425,6 +3679,7 @@ mod tests {
             kind: TreatyKind::Trade,
             gold: quoted,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: vec![ResourceTerm {
                 resource: Resource::Iron,
                 amount: -1,
@@ -4230,6 +4485,7 @@ mod tests {
                 && let Order::ProposeTreaty {
                     gold,
                     gold_per_turn,
+                    food_per_turn: 0,
                     resources,
                     ..
                 } = order

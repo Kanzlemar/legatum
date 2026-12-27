@@ -365,7 +365,7 @@ pub enum Request {
     DealKind {
         kind: TreatyKind,
     },
-    /// Set a term from its side: `key` "gold", "gpt" or a resource; `mine` the side you give; 0 removes it.
+    /// Set a term from its side: `key` "gold", "gpt", "food" or a resource; `mine` the side you give; 0 removes it.
     DealTerm {
         key: String,
         mine: bool,
@@ -2234,6 +2234,9 @@ impl ClientSession {
                     match key.as_str() {
                         "gold" => d.gold = legatum_client::deals::clamp_gold(amount * sign),
                         "gpt" => d.gpt = legatum_client::deals::clamp_gpt(amount * sign),
+                        "food" => {
+                            d.food = legatum_client::deals::clamp_food(amount.saturating_mul(sign))
+                        }
                         name => {
                             if let Ok(r) = serde_json::from_value(Value::String(name.into())) {
                                 d.set_resource(r, amount * sign);
@@ -2404,7 +2407,7 @@ impl ClientSession {
             &self.view,
             &self.plan.orders,
             &draft,
-            &mut |ai, kind, gpt, res| self.deal_quote(ai, kind, gpt, res),
+            &mut |ai, kind, gpt, food, res| self.deal_quote(ai, kind, gpt, food, res),
         ))
     }
 
@@ -2412,7 +2415,7 @@ impl ClientSession {
     fn deal_price(&self) -> Option<i32> {
         let d = self.deal.borrow().draft.clone()?;
         let ai = legatum_client::deals::ai_deal_target_for_terms(&self.view, d.team, &d.resources)?;
-        let q = self.deal_quote(ai, d.kind?, d.gpt, &d.resources)?;
+        let q = self.deal_quote(ai, d.kind?, d.gpt, d.food, &d.resources)?;
         (q.acceptable && !q.no_answer && !q.unavailable).then_some(q.gold)
     }
 
@@ -2422,6 +2425,7 @@ impl ClientSession {
         ai: PlayerId,
         kind: TreatyKind,
         gpt: i32,
+        food: i32,
         resources: &[legatum_core::diplomacy::ResourceTerm],
     ) -> Option<legatum_client::deals::DealQuote> {
         if self.online.is_some() {
@@ -2433,9 +2437,9 @@ impl ClientSession {
         }
         self.deal
             .borrow_mut()
-            .quote(ai, kind, gpt, resources, |kind_json, res_json| {
+            .quote(ai, kind, gpt, food, resources, |kind_json, res_json| {
                 self.with_game(|g| {
-                    g.suggest_trade_gold_json(self.me, ai.0, kind_json, gpt, res_json)
+                    g.suggest_trade_gold_json(self.me, ai.0, kind_json, gpt, res_json, food)
                 })
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())

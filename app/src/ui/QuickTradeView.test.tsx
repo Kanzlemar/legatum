@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FixtureClient, meetAll } from '../test/fixtureEngine';
+import { FixtureClient, meetAll, connectForTrade } from '../test/fixtureEngine';
 import { useGame } from '../store';
 import { DiplomacyPanel } from './DiplomacyPanel';
 import { PeaceTalks } from '../celebrate/PeaceTalks';
@@ -29,6 +29,7 @@ async function start({
   await client.newGame(setup);
   const s = client.debugState();
   meetAll(s);
+  if (deals) connectForTrade(s);
   if (unmet.length > 0) {
     s.diplomacy!.contacts = (s.diplomacy!.contacts ?? []).filter((pair) => {
       const [a, b] = pair;

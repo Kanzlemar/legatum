@@ -160,6 +160,14 @@ site value by 40% per travel turn after the first city, up from 10%, so both UI 
 value reaching a city before rival borders close (`core::settlement::analyze_sites_with_travel`,
 `ai::civilians::choose_site`).
 
+## Commercial roads (rules 172, #3377)
+
+A commercial path uses linked road tiles. Unowned land and territory at peace with both parties allow goods through without Open Borders. Every tile owned by an enemy of either party closes, even if empty. Hostile military units also block the road tile they occupy. An alternate open path keeps the connection. This grants no unit passage and does not change Industry’s Production corridors (`roads.rs::commercial_components`, `connected_unblocked`).
+
+Standalone Trade and economic terms on treaties require a route, except that Peace can carry lump Gold without one. Treaty offers without economic terms and direct `GiveGold` gifts do not require roads (`diplomacy.rs::requires_route`). Offers and acceptance use known routes, and resolution rechecks the actual map.
+
+Gold and strategic trade can use any city at either end outside resistance and razing (`roads.rs::commercial_connected`). Food must reach the actual supplying network. When the last route closes, recurring trade pauses and the term continues to run. Reconnection allows remaining deliveries. Direct war between trading partners cancels the contracts. Suspended strategic leases still reserve the supplier’s exports (`resources.rs::exportable_spare`).
+
 ## Deals (rules 61, behind GameSetup::deals)
 
 Sam approved the first slice of "more ways to deal with other empires than war or peace" on 2026-11-25. Everything here
@@ -168,6 +176,7 @@ needs `GameSetup::deals` (serde default false, omitted when false); off, each de
 tapes and fixtures serialize and resolve exactly as before. The app turns it on for new games. `DiplomacyView::deals`
 says whether it is on.
 
+- **Food in offers (rules 172, #3370).** `Order::ProposeTreaty` and `PeaceProposal` carry signed `food_per_turn` (up to 999 Food each turn for 30 turns, `diplomacy.rs::MAX_DEAL_FOOD`, `FOOD_DEAL_TURNS`). Positive means the proposer delivers Food, negative means the proposer asks for it. `DiplomacyState::food_deals` stores the contracts. Sellers can commit their own surplus after covering domestic shortages, including Food normally retained for growth. The quote is the delivered amount. The seller’s network applies its transport bonus once. A smaller harvest can reduce deliveries without changing a separate Gold payment. `DiplomacyView` shows `commercial_partners`, `exportable_food` and signed `effective_food_transfers` (positive for imports). Imports cannot be resold or earn a second transport bonus (`food.rs::exportable`, `effective_food_transfers`).
 - **Gold in offers.** `Order::ProposeTreaty { to, kind, gold }` and `PeaceProposal::gold` (both omitted when 0) apply to
   Peace, Alliance and Open Borders offers. Positive: the proposing empire pays that much Gold to the accepting empire;
   negative: the accepting empire pays |gold| to the proposer. At most 999 either way (`MAX_DEAL_GOLD`). Checks
@@ -178,7 +187,7 @@ says whether it is on.
   Otherwise the Gold moves and `Event::GoldGiven { from, to, amount }` follows `ProposalAccepted`. A Peace pays only when
   the Peace is made. `DiplomaticAction::cost` quotes the Gold the ordering empire would pay (an accept of an offer that
   asks for Gold). Deal Gold moves after income, so it is not part of this turn's Swiss interest.
-- **Gold per turn (GPT) in offers.** `Order::ProposeTreaty { to, kind, gold, gold_per_turn, resources }` and
+- **Gold per turn (GPT) in offers.** `Order::ProposeTreaty { to, kind, gold, gold_per_turn, food_per_turn, resources }` and
   `PeaceProposal::gold_per_turn` (omitted when 0, at most `MAX_DEAL_GPT = 999` either way) commit a **30-turn**
   per-turn transfer (`data::GPT_DEAL_TURNS = 30`, raised from 10 in rules 107 / #1008; stored as `ActiveGptDeal` in `DiplomacyState::gpt_deals`, validated
   in `validation.rs` for distinct known empires and positive bounded amount/duration, and exposed for the viewer's team
@@ -196,12 +205,11 @@ says whether it is on.
   commitments (`Planner::gpt_committed`) across incoming responses, outgoing offers, and projected funding, and preserves
   visible `gpt_deals` during search determinization.
 - **Strategic resource supply leases & standalone Trade (rules 107, #1008).** `TreatyKind::Trade` allows standalone
-  deals between met living teams not at War (requiring at least one non-zero Gold, GPT, or resource term; no diplomatic-state
+  deals between met living teams not at War (requiring at least one non-zero Gold, GPT, Food or resource term; no diplomatic-state
   change; 5-turn `DEAL_OFFER_COOLDOWN_TURNS` on rejection). `Order::ProposeTreaty::resources` and `PeaceProposal::resources`
   (`Vec<ResourceTerm>`, omitted when empty, at most `MAX_DEAL_RESOURCE = 99` either way) lease strategic resource supply
   for **30 turns** (`data::RESOURCE_DEAL_TURNS = 30`, stored as `ActiveResourceDeal` in `DiplomacyState::resource_deals`
-  and exposed for the viewer's team in `DiplomacyView::resource_deals`), usable standalone or bundled into Peace, Alliance,
-  or Open Borders. Both empires must have revealed the resource, and the supplier must have sufficient own `exportable_spare`
+  and exposed for the viewer's team in `DiplomacyView::resource_deals`), usable standalone or bundled into a treaty with a commercial connection. Both empires must have revealed the resource, and the supplier must have sufficient own `exportable_spare`
   (imported supply cannot be re-exported; cumulative same-turn and pending outgoing proposals are checked). `resources::supplied`
   applies `resources::effective_resource_transfers` capped at each supplier's non-levied deposit supply in insertion order
   so supply is never minted, and `SupplyView::supplied` lists active imports and exports. View-only
@@ -335,7 +343,7 @@ says whether it is on.
     3-turn window.
   - The proxies (`proxy_playbook/` v6–v8, sim benchmarks where deals are off) still decline Open Borders, offers that ask
     them for Gold, and resource leases.
-  - **"What would it take?" quote** (`crates/ai/src/deals.rs::suggest_deal_gold`, `suggest_deal_gold_with_resources`,
+  - **"What would it take?" quote** (`crates/ai/src/deals.rs::suggest_deal_gold`, `suggest_deal_gold_with_resources`, `suggest_deal_gold_with_food`,
     `crates/wasm/src/lib.rs::suggest_deal_gold`, `suggest_trade_gold`, `app/src/ui/dealQuotes.ts`): read-only valuation
     query against the AI recipient's own fogged `PlayerView` (never mutates brain or game state). It takes the offer's
     30-turn Gold a turn (positive: the sender pays; treaty deals count 1 Gold a turn as 24 lump Gold via
@@ -358,8 +366,8 @@ says whether it is on.
     `crates/wasm/src/lib.rs::suggest_deal_with_resources` checks the exact proposer player (`from_id`) and every living
     member of the recipient team (`to_team`), while the internal team-only `suggest_deal_gold_with_resources` checks any
     living member of the AI's own recipient team (`v.team`) and whether all living members of `from_team` use no Gold. The
-    quote API receives no proposed lump Gold amount (it takes `kind`, `gold_per_turn`, and optional `resources` and solves
-    for lump Gold): for a moneyless pair, requests with non-zero `gold_per_turn` or a resource-free `Trade` are refused,
+    quote API receives no proposed lump Gold amount (it takes `kind`, `gold_per_turn`, `food_per_turn` and optional `resources` and solves
+    for lump Gold): for a moneyless pair, requests with non-zero `gold_per_turn` or a `Trade` without Food or resources are refused,
     whereas legal moneyless requests (such as Peace, Alliance, Open Borders, or a resource-carrying `Trade` with
     `gold_per_turn == 0`) return an accepted quote with zero lump Gold when acceptable at zero Gold (and refuse if the AI
     would require non-zero lump Gold). A non-Inca proposer with an Inca teammate retains legal Gold quotes when the

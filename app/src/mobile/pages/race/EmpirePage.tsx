@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { largePortraitUrl } from '../../../brand/ornaments';
 import { isNoGoldPlayer } from '../../../data';
-import { activeGptDealsWith, activeResourceDealsWith, bordersOpen, canGiftTo, dealsOn, freeGold, GIFT_ARRIVES, giftForecast, giftRecipient, giftShort, queuedGift } from '../../../deals';
+import { activeFoodLines, roadTo, activeGptDealsWith, activeResourceDealsWith, bordersOpen, canGiftTo, dealsOn, freeGold, GIFT_ARRIVES, giftForecast, giftRecipient, giftShort, queuedGift } from '../../../deals';
 import type { TradeRow } from '../../../quickTrade';
 import { betrayalsBy, blockedByContact, incomingCalls, incomingOffers, notMetText, otherTeam, proposalCounterparty, queueDiplomacy, relationWith, sameDiplomaticAction, treatyLabel } from '../../../diplomacy';
 import { actionLabel, betrayalLines, fitsRelation, callHeadline, queuedCallText, relationText } from '../../../diplomacyTerms';
@@ -130,6 +130,9 @@ export function EmpirePage({ view, team, onBack, onAnswer }: { view: PlayerView;
 
       <div className="m-ep-where">
         {relation && relationText(relation, view, { security: !(live && leaving) }).map((line) => <p key={line}>{line}</p>)}
+        {dealsOn(view) && !unmet && relation?.state !== 'War' && !roadTo(view, team) &&
+          <p data-testid="trade-road-missing">No trade route. Connect your cities by road through peaceful territory.</p>}
+        {activeFoodLines(view, team).map((line, i) => <p key={`food-${i}`} data-testid="active-food-deal">{line}</p>)}
         {activeGptDealsWith(view, team).map((g, i) => {
           const paying = view.players.find((p) => p.id === g.from)?.team === view.team;
           return <p key={`gpt-${i}`} data-testid="active-gpt-deal"><GoldDelta n={paying ? -g.gold_per_turn : g.gold_per_turn} suffix=" a turn" /> for {g.turns_left} more {g.turns_left === 1 ? 'turn' : 'turns'}</p>;
