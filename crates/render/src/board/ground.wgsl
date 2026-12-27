@@ -321,36 +321,46 @@ fn stones(p: vec2f, scale: f32) -> vec3f {
 }
 // The road over the ground: a pale bed of packed earth between dark banks, so that it can be told from grass, dry
 // ground and snow alike. Neither is ever too narrow to see. Near by, wheels have worn two tracks in it with a little
-// grass between them, and its banks are ragged. Where ways meet they widen into one trodden place. It draws in to fit
-// the gate of a walled town, and where it leads no further the grass takes it back. The last value is how much of the
-// ground is road.
+// grass between them, and its banks are ragged and break off. In open land it strays a little and is now wider, now
+// narrower, but never at a hex's edge, where a bridge may wait. Where ways meet they widen into one trodden place. It
+// draws in to fit the gate of a walled town. Where it leads no further the grass takes it back, and a town's square does
+// the same. The last value is how much of the ground is road.
 fn roaded(ground: vec3f, p: vec2f, at: vec2f, hex: vec4u, wonder: u32, scale: f32) -> vec4f {
     let bits = hex.w;
     if (bits&63u) == 0u { return vec4(ground,0.); }
     let pixel = 1./scale;
     let ways = countOneBits(bits&63u);
     let open = (bits&TOWN) == 0u && wonder == 0u;
-    let on = select(1.,smoothstep(1.,16.,length(at)+4.*grain(p,.35,scale)),ways == 1u && open);
+    let square = square_of(hex);
+    let left = select(length(at),distance(at,square),(bits&TOWN) != 0u)+4.*grain(p,.35,scale);
+    let on = select(1.,smoothstep(1.,16.,left),ways == 1u && wonder == 0u);
     // The gate is as large as its town.
     let town = f32(hex.x>>8u)/100.;
     let wide = select(2.55,1.9,(bits&TOWN) != 0u);
     let gate = select(wide,mix(1.15*town,wide,smoothstep(2.5*town,5.5*town,abs(length(at)-21.*town))),(bits&WALLED) != 0u);
-    let half_ = max(gate*mix(.45,1.,on),1.3*pixel);
+    let free = select(0.,1.-smoothstep(25.,31.,length(at)),open);
+    let worn_ = 1.+free*(.75*grain(p,.13,scale)+.35*grain(p,.4,scale));
+    let half_ = max(gate*worn_*mix(.45,1.,on),1.3*pixel);
     let bank = max(select(.8,1.5,open),1.1*pixel);
     let grass = brushed_on(p,vec2(.33,.944),vec2(2.7,.5),.9,41u,scale);
     let blades = grass.shade*grass.cover;
     var way = 0.;
-    if wonder == 0u { way = from_road(at,bits,square_of(hex)); } else { way = from_wonder_road(at,bits,wonder); }
-    let meets = select(0.,1.-smoothstep(2.,10.,distance(at,square_of(hex))),ways > 2u && open);
+    let q = p+vec2(37.,11.);
+    let aside = free*(1.7*vec2(grain(p,.1,scale),grain(q,.1,scale))+.9*vec2(grain(p,.27,scale),grain(q,.27,scale)));
+    if wonder == 0u { way = from_road(at+aside,bits,square); } else { way = from_wonder_road(at,bits,wonder); }
+    let meets = select(0.,1.-smoothstep(2.,10.,distance(at,square)),ways > 2u && open);
     let far = way-1.8*meets+.5*grain(p,.23,scale)+.4*grain(p,.9,scale)+.4*grain(p,2.3,scale)+.6*blades;
     let ragged = far+.9*grain(p,.4,scale)+.9*grain(p,1.3,scale);
     let soft = .05+.5*pixel;
     let road = (1.-smoothstep(half_-soft,half_+soft,far))*smoothstep(0.,.45,on+.5*blades*(1.-on));
-    let edge = (1.-smoothstep(half_+.45*bank,half_+1.25*bank+.4*pixel,ragged))*on;
+    let close = smoothstep(1.6,3.2,scale);
+    let broken = .75*close*smoothstep(-.12,.2,grain(p,.15,scale)+.5*grain(p,.5,scale));
+    let edge = (1.-smoothstep(half_+.45*bank,half_+1.25*bank+.4*pixel,ragged))*on*(1.-broken);
     let dusty = (1.-smoothstep(half_+bank,half_+bank+3.2,ragged))*on;
-    // The tracks keep to their line, whatever the banks do.
-    let near_ = smoothstep(1.6,3.2,scale)*(1.-meets);
-    let rut = near_*(1.-smoothstep(.12*half_,.3*half_+.35*pixel,abs(way+.35*grain(p,.3,scale)+.2*grain(p,1.1,scale)-.5*half_)));
+    // The tracks wander within the bed, and are deeper in one place than in another.
+    let near_ = close*(1.-meets);
+    let track = abs(way+grain(p,.19,scale)+.5*grain(p,.45,scale)+.2*grain(p,1.1,scale)-.5*half_);
+    let rut = near_*(1.-smoothstep(.12*half_*(1.+1.6*grain(p,.24,scale)),.3*half_+.35*pixel,track));
     let crown = near_*(1.-smoothstep(.12*half_,.3*half_,way))*smoothstep(-.05,.25,grain(p,.17,scale)+.4*blades);
     var c = mix(vec3(214.,198.,162.),vec3(236.,224.,196.),1.-smoothstep(.3*half_,half_,far+.8*grain(p,.6,scale)))/255.;
     c *= 1.+.12*grain(p,.46,scale)+.14*grain(p,1.6,scale)+.05*blades;
