@@ -240,13 +240,17 @@ impl Planner<'_> {
 
     /// Gene `sparta_opening_search`: with no rival city known, up to two melee units that are
     /// not a city's only defender walk to the nearest unexplored land within the gene's radius
-    /// of the capital, so the opening finds its victim.
-    pub(crate) fn sparta_opening_search(&mut self, army: &[&legatum_core::view::UnitView]) {
+    /// of the capital, so the opening finds its victim. Return a possible third
+    /// Roman search only for use after defense, combat and campaign orders.
+    pub(crate) fn sparta_opening_search<'u>(
+        &mut self,
+        army: &[&'u legatum_core::view::UnitView],
+    ) -> Option<(&'u legatum_core::view::UnitView, Hex)> {
         if !self.sparta_opening_seeking() {
-            return;
+            return None;
         }
         let Some(home) = self.ctx.capital().map(|c| c.pos) else {
-            return;
+            return None;
         };
         let radius = if self.faction == Faction::Rome {
             10
@@ -278,10 +282,23 @@ impl Planner<'_> {
                     && (self.faction != Faction::Rome || u.occupation_lock.is_none())
                     && !alone(self, u)
             })
-            .take(2)
+            // A third healthy recruit can cover a separate frontier while the
+            // garrison stays home. Keep the two original searches first.
+            .enumerate()
+            .filter(|(index, u)| {
+                *index < 2
+                    || (self.faction == Faction::Rome
+                        && self.ctx.own_cities.len() == 1
+                        && self.ctx.threat[0] == 0
+                        && u.level == 0
+                        && u.hp == data::UNIT_HP
+                        && self.roman_unit_can_leave(u))
+            })
+            .map(|(_, u)| u)
+            .take(3)
             .collect();
         let mut taken: Vec<Hex> = Vec::new();
-        for u in searchers {
+        for (i, u) in searchers.into_iter().enumerate() {
             if self.has_acted(u.id) {
                 continue;
             }
@@ -296,10 +313,14 @@ impl Planner<'_> {
                 })
                 .min_by_key(|h| (u.pos.distance(*h) + h.distance(home), *h));
             if let Some(goal) = goal {
+                if i == 2 {
+                    return Some((u, goal));
+                }
                 taken.push(goal);
                 self.go_to(u, goal);
             }
         }
+        None
     }
 
     fn rome_opening_distance(&self, target: Hex) -> i32 {
@@ -631,6 +652,39 @@ mod tests {
         planner.choose_rome_opening();
         let city = planner.rome_opening_city().unwrap();
         assert!(!planner.rome_opening_ready(city));
+    }
+
+    #[test]
+    fn roman_spare_search_preserves_the_garrison_and_first_two_destinations() {
+        let home = off(8, 10);
+        let mut view = ViewBuilder::new(24, 22)
+            .faction(Faction::Rome)
+            .unexplored_from_col(15)
+            .city(1, ME, home, 4)
+            .unit(1, ME, UnitKind::Spearman, home)
+            .unit(2, ME, UnitKind::Spearman, off(10, 5))
+            .unit(3, ME, UnitKind::Spearman, off(10, 15))
+            .unit(4, ME, UnitKind::Spearman, off(9, 10))
+            .build();
+        let mut original = None;
+        for hp in [80, data::UNIT_HP] {
+            view.units[3].hp = hp;
+            let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            let spare = p.sparta_opening_search(&view.units.iter().collect::<Vec<_>>());
+            assert_eq!(p.orders.len(), 2);
+            assert!(!p.has_acted(UnitId(1)) && !p.has_acted(UnitId(4)));
+            if hp < data::UNIT_HP {
+                assert!(spare.is_none());
+                original = Some(p.orders.clone());
+            } else {
+                let (u, goal) = spare.unwrap();
+                assert_eq!(u.id, UnitId(4));
+                assert_eq!(Some(&p.orders), original.as_ref());
+                assert!(p.orders.iter().all(|o| matches!(o,
+                    Order::MoveUnit { to, .. } if to.distance(goal) > 3)));
+            }
+        }
     }
 
     #[test]

@@ -235,7 +235,7 @@ impl Planner<'_> {
         self.pass("rome_finish_search");
         self.rome_finish_search(&army);
         self.pass("sparta_opening_search");
-        self.sparta_opening_search(&army);
+        let spare_search = self.sparta_opening_search(&army);
         self.pass("avoid_free_damage");
         self.avoid_free_damage(&army);
         self.pass("defend_cities");
@@ -307,6 +307,12 @@ impl Planner<'_> {
         self.pass("dual_fire");
         self.dual_fire(&army);
         self.pass("rest");
+        if let Some((u, goal)) = spare_search
+            && !self.has_acted(u.id)
+            && self.free_tile_for(u, goal)
+        {
+            self.go_to(u, goal);
+        }
         self.rest(&army);
         // Gene `gather_hold`: stragglers stop short of the enemy's reach.
         self.pass("hold_stragglers");
