@@ -3,7 +3,7 @@ use crate::analysis::city_power;
 use crate::plan::{Plan, PlanKind};
 use crate::scripted::Planner;
 use legatum_core::view::CityView;
-use legatum_core::{AiDifficulty, Faction, Hex, ProductionItem, UnitClass, UnitKind, data};
+use legatum_core::{AiDifficulty, Faction, Hex, Order, ProductionItem, UnitClass, UnitKind, data};
 
 impl Planner<'_> {
     /// Rome and Sparta play the committed conquest opening (march, finish, second war).
@@ -260,6 +260,15 @@ impl Planner<'_> {
         let Some(home) = self.ctx.capital().map(|c| c.pos) else {
             return;
         };
+        // A defender on the turn-start map may already have marched out.
+        // Require an actual hold before sending another recruit away.
+        if spare && !self.ctx.own_units.iter().any(|u| {
+            u.military && u.pos == home && self.orders.iter().any(|o| matches!(o,
+                Order::SkipUnit { unit } | Order::UpgradeUnit { unit } | Order::RangedAttack { unit, .. }
+                    if *unit == u.id))
+        }) {
+            return;
+        }
         let radius = if self.faction == Faction::Rome {
             10
         } else {
@@ -293,7 +302,7 @@ impl Planner<'_> {
             .filter(|u| {
                 !spare || (u.level == 0 && u.hp == data::UNIT_HP && self.roman_unit_can_leave(u))
             })
-            .take(if spare { 1 } else { 2 })
+            .take(if spare { army.len() } else { 2 })
             .collect();
         for u in searchers {
             if self.has_acted(u.id) {
@@ -311,6 +320,13 @@ impl Planner<'_> {
                 })
                 .min_by_key(|h| (u.pos.distance(*h) + h.distance(home), *h));
             if let Some(goal) = goal {
+                if spare {
+                    if let Some(step) = self.campaign_approach(u, goal) {
+                        self.go_to(u, step);
+                        break;
+                    }
+                    continue;
+                }
                 taken.push(goal);
                 self.go_to(u, goal);
             }
@@ -683,6 +699,30 @@ mod tests {
                 assert!(first.iter().all(|to| to.distance(goal) > 3));
             }
         }
+
+        // A defender ordered out earlier cannot cover a third expedition.
+        let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+        p.difficulty = AiDifficulty::Hard;
+        p.go_to(&view.units[0], off(8, 9));
+        p.plan_military();
+        assert!(
+            p.orders.contains(&Order::SkipUnit { unit: UnitId(4) }),
+            "{:?}",
+            p.orders
+        );
+
+        // A safe destination across an impassable band of danger is no route.
+        let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+        p.difficulty = AiDifficulty::Hard;
+        *p.safe_memo.borrow_mut() = (0..view.tiles.len())
+            .map(|i| Some(i % view.width as usize != 12))
+            .collect();
+        p.plan_military();
+        assert!(
+            p.orders.contains(&Order::SkipUnit { unit: UnitId(4) }),
+            "{:?}",
+            p.orders
+        );
 
         // Without the garrison, the same healthy recruit must fill the city first.
         view.units.remove(0);
