@@ -81,6 +81,6 @@ export function CommandBar({ close, menu, sidebar }: { close(): void; menu(page:
       </div>)}
     </div>
     {!matches.length && <p role="status">No matches. Try “cities” or “trade”.</p>}
-    <footer>↑ ↓ Move　 Enter Choose　 Esc Cancel</footer>
+    <footer>↑ ↓ Move　 Enter Choose　 Esc Close</footer>
   </dialog>;
 }
