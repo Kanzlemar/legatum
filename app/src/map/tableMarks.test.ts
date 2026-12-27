@@ -438,28 +438,34 @@ describe('the plates of towns', () => {
     const c: Camera = { ...at, zoom, table: { lean: 50, turn: 0, board: on } }, v = view([]), pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
     (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'MountFuji';
     const town = townCore(c, W, H, { q, r }, size), peak = worldToScreen(c, W, H, at.x, at.y);
-    drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [town])();
+    drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, [], [], new Set(), undefined, false, [town])();
     const [pill] = pills;
     expect(meet(pill!, town)).toBe(0);
     expect(pill!.y + pill!.h).toBeLessThan(peak.y + 2);
     expect(Math.abs(pill!.x + pill!.w / 2 - peak.x)).toBeLessThanOrEqual(pill!.w / 2 + 1e-9);
   });
 
-  it('a wonder\'s label has a short pin at the foot of its hex, and none over the top', () => {
-    const c = cam(), v = view([]);
-    (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'Uluru';
-    const draw = (covers: Box[]) => {
+  it('a wonder\'s label has a short pin at the foot of its hex where a town sent it there, and only then', () => {
+    const c = cam();
+    const draw = (covers: Box[], towns: Box[], units: Parameters<typeof view>[0] = [], spots = new Map(), moves = false) => {
+      const v = view(units);
+      (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'Uluru';
       const pills: Box[] = [], lines: { x: number; y: number }[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }), lineTo: (x: number, y: number) => lines.push({ x, y }), moveTo: (x: number, y: number) => lines.push({ x, y }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
-      drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, covers)();
+      drawWonderBadges(ctx as unknown as CanvasRenderingContext2D, v, c, W, H, 1, false, covers, [], new Set(), spots, moves, towns)();
       return { pill: pills[0]!, lines };
     };
-    const free = draw([]);
+    const free = draw([], []), wall = [{ x: free.pill.x - 60, y: free.pill.y - 5, w: free.pill.w + 120, h: free.pill.h + 10 }], spots = new Map();
     expect(free.lines).toHaveLength(0);
-    const { pill, lines: [from, to] } = draw([{ x: free.pill.x - 60, y: free.pill.y - 5, w: free.pill.w + 120, h: free.pill.h + 10 }]);
+    const { pill, lines: [from, to] } = draw([], wall, [], spots);
     // From the wonder's own hex to the label, and no further than that hex is deep.
     expect(hexUnder(c, W, H, from!.x, from!.y)).toEqual({ q: 5, r: 5 });
     expect(from!.y).toBeLessThan(pill.y); expect(pill.y - from!.y).toBeLessThan(20);
     expect(to!.y).toBeGreaterThanOrEqual(pill.y);
+    // It keeps the pin while the view moves on, away from the town.
+    expect(draw([], [], [], spots, true).lines).not.toHaveLength(0);
+    // Sent down by a banner or a panel, or for a piece, it has none.
+    const banner = draw(wall, []), piece = draw([], [], [{ pos: { q: 5, r: 5 } }]);
+    for (const { pill: at, lines } of [banner, piece]) { expect(at.y).toBe(pill.y); expect(lines).toHaveLength(0); }
   });
 
   it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {
@@ -488,12 +494,55 @@ describe('the plates of towns', () => {
 
   it('show the start of a name in a crowd, and its first letter where that does not fit', () => {
     expect(['Nagasaki', 'Pylos', 'St. Gallen', 'Ürümqi', 'Ur'].map(shortNames)).toEqual([['Naga.', 'N'], ['Pylos', 'P'], ['St.', 'S'], ['Ürüm.', 'Ü'], ['Ur', 'U']]);
-    // Every place taken but one, just wide enough for the letter: the plate stays, and shows the letter.
-    const rooms = place([{ q: 5, r: 5 }], [], cam()).rooms.map((r) => ({ ...r, must: false, asks: false, forms: [{ w: 200, h: 28 }, { w: 90, h: 28 }, { w: 50, h: 28 }] }));
-    const free = placePlates(rooms, [], new Map()).get(0)!, letter = placePlates([{ ...rooms[0]!, forms: [rooms[0]!.forms[2]!] }], [], new Map()).get(0)!;
-    const wall = [{ x: letter.x - 330, y: 0, w: 320, h: H }, { x: letter.x + 60, y: 0, w: 320, h: H }];
-    expect(free.form).toBe(0);
-    expect(placePlates(rooms, [], new Map(), wall).get(0)).toMatchObject({ form: 2 });
+  });
+
+  describe('in their smallest form', () => {
+    const hex = (id: number) => ({ q: 3 * id, r: 0 }), box = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
+    const rooms = (...towns: Box[]) => towns.map((town, id) => ({ id, pos: hex(id), town, must: false, forms: [{ w: 150, h: 28 }, { w: 50, h: 28 }], longer: { w: 90, h: 28 } }));
+    const short = (all: ReturnType<typeof rooms>) => all.map((r) => ({ ...r, longer: undefined }));
+    const unit = (rect: Box, badge = rect): PieceBox => ({ pos: { q: 1, r: 0 }, rect, badge });
+    const only = [box(0, 0, 75, 500), box(165, 0, 500, 500)];
+
+    it('show four letters where nothing is in the way', () => {
+      const sides = new Map<number, PlateSide | null>(), at = placePlates(rooms(box(100, 100, 40, 40)), [], sides, only);
+      expect(at.get(0)).toMatchObject({ form: 2, w: 90 });
+      // The same while the view moves, whatever comes under it, and shorter again only once it rests.
+      const under = [unit({ ...at.get(0)!, w: 20, x: at.get(0)!.x + 70 })];
+      expect(placePlates(rooms(box(100, 100, 40, 40)), under, sides, only, 'moves').get(0)).toMatchObject({ form: 2, w: 90 });
+      expect(placePlates(rooms(box(100, 100, 40, 40)), under, sides, only).get(0)).toMatchObject({ form: 1, w: 50 });
+    });
+
+    it('never take the place of another town\'s plate', () => {
+      const two = rooms(box(100, 100, 40, 40), box(200, 100, 40, 40)), units = [unit(box(156, 103, 28, 30))];
+      const panels = [box(0, 0, 90, 500), box(233, 0, 500, 500), box(0, 140, 500, 300), box(0, 0, 500, 68)];
+      expect([...placePlates(short(two), units, new Map(), panels).keys()]).toEqual([0, 1]);
+      const at = placePlates(two, units, new Map(), panels);
+      expect([...at.keys()]).toEqual([0, 1]);
+      expect(meet(at.get(0)!, at.get(1)!)).toBe(0);
+    });
+
+    it('never cover a piece to grow longer', () => {
+      const piece = unit(box(160, 69, 30, 40), box(170, 69, 20, 20)), at = placePlates(rooms(box(100, 100, 40, 40)), [piece], new Map(), only).get(0)!;
+      expect(meet(at, piece.rect)).toBe(0);
+    });
+
+    it('leave every plate its town, side and form in a crowd, view after view', () => {
+      const plain = new Map<number, PlateSide | null>(), grown = new Map<number, PlateSide | null>();
+      let longer = 0;
+      for (let step = 0; step < 40; step++) {
+        const all = rooms(...Array.from({ length: 9 }, (_, i) => box(80 + 95 * (i % 3) + 7 * Math.sin(i + step), 120 + 70 * Math.floor(i / 3) + 5 * Math.cos(2 * i + step), 40, 30)));
+        const units = Array.from({ length: 5 }, (_, i) => unit(box(60 + 70 * i + 9 * Math.sin(3 * i + step), 100 + 40 * (i % 4), 24, 34))), motion = step % 4 === 3 ? 'still' : 'rests';
+        const a = placePlates(short(all), units, plain, [], motion), b = placePlates(all, units, grown, [], motion);
+        expect([...b.keys()]).toEqual([...a.keys()]);
+        for (const [id, side] of plain) expect(grown.get(id)).toEqual(side && { ...side, longer: grown.get(id)!.longer });
+        for (const [id, at] of b) if (at.form === 2) {
+          longer++;
+          for (const u of units) expect(meet(at, u.rect)).toBe(0);
+          for (const [other, o] of b) if (other !== id) expect(meet(at, o)).toBe(0);
+        }
+      }
+      expect(longer).toBeGreaterThan(0);
+    });
   });
 
   it('keep a stem to a town they do not lie right over', () => {

@@ -68,6 +68,20 @@ it('on the 3D table stands only over the wonder or at its foot, and at its foot 
   for (const manned of [true, false]) expect([48, 152]).toContain(y([foot, top], [], manned));
 });
 
+it('on the 3D table slides further, and gets a pin at its foot, only for a town in its way', () => {
+  const L = { font: 12, icon: 12, width: 48, height: 18, dy: -14 }, slots = { over: -40, under: 30, manned: false }, compass = { x: 110, y: 50, w: 40, h: 20 };
+  const at = (hard: typeof compass[], towns: typeof compass[], manned = false) => wonderBadgeAt(100, 100, 36, L, false, hard, [], { ...slots, manned, towns });
+  // The compass alone sends it to the foot, as ever.
+  expect(at([compass], [])).toEqual({ x: 100, y: 130, overUnit: false });
+  // A town in the same place: it stays over the top, half its width aside.
+  expect(at([], [compass])).toEqual({ x: 77, y: 60, overUnit: false });
+  // A town right across it: the foot, with a pin. For a piece it stands there without one.
+  const across = { ...compass, x: 60, w: 80 };
+  expect(at([], [across])).toEqual({ x: 100, y: 130, overUnit: false, pin: true });
+  expect(at([], [across], true)).toEqual({ x: 100, y: 130, overUnit: false });
+  expect(at([], [{ ...compass, x: 300 }])).toEqual({ x: 100, y: 60, overUnit: false });
+});
+
 it.each([false, true])('on the 3D table its badge keeps its place while the view moves, and changes at most once, at rest (a piece on it: %s)', async (manned) => {
   const { drawWonderBadges } = await import('./wonderArt'), { Board } = await import('./view');
   const tiles = Array.from({ length: 100 }, (_, i) => ({ explored: true, visible: true, terrain: 'Plains', wonder: i === 55 ? 'Uluru' : undefined }));

@@ -17,6 +17,7 @@
   a badge on its way hopped aside and back with the camera still.
 - On the table a town is smaller than its painting on the 2D map. The badge of Mount Fuji kept clear of the painting of the town next to it, found
   no room over the peak, and stood at the foot in every view. A mark that must keep clear of a town asks `tableMarks.ts::townCore`.
-- A plate cut short needs a form for every width. With four letters in place of one, three cities of a crowded front had no plate at all, so the
-  single letter stays as the last form (`shortNames`). A plate with the people's mark and no letter was tried: it looks broken, and three cities
-  of one people look alike.
+- A plate cut short grows only after every plate has its place. With four letters in place of one, three cities of a crowded front had no
+  plate at all; with four letters tried before the one, a longer plate still took a neighbour's room or lay on a unit. Now the plates are
+  laid out with one letter, and then each grows to four where nothing at all is in the way (`placePlates`, `longer`). A plate with the
+  people's mark and no letter was tried: it looks broken, and three cities of one people look alike.

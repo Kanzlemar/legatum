@@ -893,8 +893,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   // A natural wonder's bonus, on its tile: above the lens tint and yield icons, under units and banners (folded or as its pill).
   if (table && wonderSpots.game !== gameOf(view)) wonderSpots = { game: gameOf(view), spots: new Map() };
   // On the 3D table the towns are smaller than their paintings, and a town beside a wonder is common.
-  const besideWonders = table ? [...bannerCovers, ...view.cities.map((c) => townCore(cam, w, h, c.pos, solidTowns?.has(tileIndex(c.pos, view.width, view.height)) ? cityTier(c.population) : null))] : mapCovers;
-  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...besideWonders, inp.compass] : besideWonders, tokenCovers, folded, table && wonderSpots.spots, moves);
+  const wonderTowns = table ? view.cities.map((c) => townCore(cam, w, h, c.pos, solidTowns?.has(tileIndex(c.pos, view.width, view.height)) ? cityTier(c.population) : null)) : [], wonderCovers = table ? bannerCovers : mapCovers;
+  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...wonderCovers, inp.compass] : wonderCovers, tokenCovers, folded, table && wonderSpots.spots, moves, wonderTowns);
 
   // World transform for vector overlays.
   const worldT = () => ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (w / 2 - cam.x * z), dpr * (h / 2 - cam.y * z));
@@ -2305,9 +2305,11 @@ function platesOnTable(items: ReturnType<typeof cityBanners>, view: PlayerView, 
     const size = solid?.has(tileIndex(c.pos, view.width, view.height)) ? cityTier(c.population) : null, bare = !meters.length && !(c.visible && barHurt(c, c.hp)), must = matters(item) > 0 || !bare, calm = c.owner === view.me && !siege.has(c.id) && !spec.selected && !c.razing && !(c.visible && barHurt(c, c.hp));
     const whole = { w: cover.w + 2 * edge(c.id), h: cover.h + 2 * edge(c.id) };
     const name = { ...spec, pop: null, wallUpgrades: 0 };
-    const smaller = must && !calm ? [] : [...(calm && meters.length ? [spec] : []), ...(spec.pop !== null || spec.wallUpgrades ? [name] : []), ...shortNames(spec.name).map((short) => ({ ...name, name: short, capital: null, goal: null }))];
-    names.set(c.id, [spec, ...smaller]);
-    return { id: c.id, pos: c.pos, town: townBox(cam, w, h, c.pos, size), forms: [whole, ...smaller.map((s) => { const r = bannerRect(look, s, x, y, fs, dpr); return { w: r.w, h: r.h }; })], must, asks: siege.has(c.id) || spec.selected || meters.some((m) => m.bad), alarm: siege.has(c.id), rank: matters(item) };
+    const [start, letter] = shortNames(spec.name), cut = (short: string) => ({ ...name, name: short, capital: null, goal: null });
+    const smaller = must && !calm ? [] : [...(calm && meters.length ? [spec] : []), ...(spec.pop !== null || spec.wallUpgrades ? [name] : []), cut(letter!)];
+    names.set(c.id, [spec, ...smaller, cut(start!)]);
+    const room = (s: BannerSpec) => { const r = bannerRect(look, s, x, y, fs, dpr); return { w: r.w, h: r.h }; };
+    return { id: c.id, pos: c.pos, town: townBox(cam, w, h, c.pos, size), forms: [whole, ...smaller.map(room)], longer: smaller.length ? room(cut(start!)) : undefined, must, asks: siege.has(c.id) || spec.selected || meters.some((m) => m.bad), alarm: siege.has(c.id), rank: matters(item) };
   });
   // The ones that matter first, then the nearest, so in a crowd it is a far city that goes without.
   rooms.sort((a, b) => Number(b.must) - Number(a.must) || b.rank - a.rank || Math.round(b.town.y - a.town.y) || a.id - b.id);
