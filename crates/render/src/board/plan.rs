@@ -4,7 +4,8 @@
 //! A plan follows only from the hex, its size, its Walls, the roads into it and the water by it, all of which the seat sees. A
 //! road can come in from six sides only, so every building has its place, or a few in order, before any road does. A new road
 //! moves or removes what stands in its way and nothing else.
-use super::pack::Pack;
+use super::pack::{Corner, Pack};
+use super::walls::Walls;
 use crate::geom::HEX_W;
 use crate::noise::rnd;
 use serde::Deserialize;
@@ -22,15 +23,29 @@ pub struct Lot {
     /// How far from the middle its maker set it: a fountain or a column stood on the square.
     from: f32,
     house: bool,
+    /// The furthest it goes each way with all it has, its bushes, fences and chimneys too. Among houses these mingle, but none
+    /// may stick out through a town wall.
+    #[serde(skip)]
+    reach: [[f32; 2]; 16],
 }
 
 pub fn lots(pack: &Pack) -> Result<Vec<Lot>, String> {
     let lots = pack.manifest.get("lots").cloned().unwrap_or_default();
-    let lots: Vec<Lot> = serde_json::from_value(lots).map_err(|e| format!("lots: {e}"))?;
-    match lots.iter().find(|l| !pack.models.contains_key(&l.model)) {
-        Some(l) => Err(format!("No model for the lot {}", l.model)),
-        None => Ok(lots),
+    let mut lots: Vec<Lot> = serde_json::from_value(lots).map_err(|e| format!("lots: {e}"))?;
+    for lot in &mut lots {
+        let model = pack.models.get(&lot.model);
+        let model = model.ok_or_else(|| format!("No model for the lot {}", lot.model))?;
+        let own = &model.levels[0].corners;
+        let own = &pack.corners[own.start as usize..own.end as usize];
+        lot.reach = std::array::from_fn(|k| {
+            let (sin, cos) = (k as f32 * TAU / 16.).sin_cos();
+            let ground = own.iter().map(|c| [c.position[0], c.position[1]]);
+            let far = |[x, y]: &[f32; 2]| cos * x + sin * y;
+            let furthest = ground.max_by(|a, b| far(a).total_cmp(&far(b)));
+            furthest.unwrap_or_default()
+        });
     }
+    Ok(lots)
 }
 
 /// Where one lot stands, counted from the middle of its hex, and how far it turns, clockwise from above.
@@ -49,8 +64,7 @@ pub struct Plan {
     pub places: Vec<Place>,
     /// The streets of beaten earth between the houses.
     lanes: Vec<Vec<[f32; 2]>>,
-    /// Inside its Walls the whole ground is trodden, so far from the middle.
-    court: f32,
+    pub walls: Option<Walls>,
 }
 
 /// What a town has to fit.
@@ -59,8 +73,8 @@ pub struct Site<'a> {
     /// How large its models stand.
     pub scale: f32,
     pub roads: u8,
-    /// How far from the middle its Walls leave room, if it has them.
-    pub court: Option<f32>,
+    /// Whether it has Walls, or has them going up.
+    pub walled: bool,
     /// How far a place, counted from the hex's middle, lies from the nearest water.
     pub dry: &'a dyn Fn([f32; 2]) -> f32,
 }
@@ -121,6 +135,24 @@ impl Place {
                 && off < p.half[1] + q.half[0] * sin + q.half[1] * cos + apart
         };
         near(self, other) && near(other, self)
+    }
+
+    /// The corners of its model as they stand here.
+    pub fn stand(&self, model: &[Corner], scale: f32) -> Vec<Corner> {
+        let [cos, sin] = self.way;
+        let turned = |[x, y]: [f32; 2]| [cos * x - sin * y, sin * x + cos * y];
+        let stood = |c: &Corner| {
+            let [x, y, z] = c.position.map(|v| v * scale);
+            let [a, b, up, open] = c.normal;
+            let ([x, y], way) = (turned([x, y]), turned([a, b].map(f32::from)));
+            let [a, b] = way.map(|v| v.round() as i8);
+            Corner {
+                position: [self.at[0] + x, self.at[1] + y, z],
+                normal: [a, b, up, open],
+                ..*c
+            }
+        };
+        model.iter().map(stood).collect()
     }
 
     /// How far a place lies from its walls, 0 inside them.
@@ -194,9 +226,12 @@ struct Spot {
 
 struct Mason<'a> {
     site: &'a Site<'a>,
+    lots: &'a [Lot],
     square: [f32; 2],
     /// Every road that may come in, by its side.
     ways: [[Place; 2]; 6],
+    /// The most its Walls may take in, if it has them.
+    walls: Option<Walls>,
     /// What is spoken for.
     places: Vec<Place>,
 }
@@ -209,12 +244,18 @@ impl Mason<'_> {
     /// Whether a lot can stand here: on dry ground, inside the hex or the Walls.
     fn room(&self, p: &Place) -> bool {
         let site = self.site;
-        p.corners(0.).iter().chain([&p.at]).all(|&c| {
-            let room = match site.court {
-                Some(court) => court - c[0].hypot(c[1]),
-                None => inside(c) - EDGE,
-            };
-            room > 0. && (site.dry)(c) > BANK
+        let within = match &self.walls {
+            Some(walls) => self.reach(p).into_iter().all(|c| walls.holds(c)),
+            None => p.corners(0.).into_iter().all(|c| inside(c) > EDGE),
+        };
+        within && (p.corners(0.).iter().chain([&p.at])).all(|&c| (site.dry)(c) > BANK)
+    }
+
+    /// The furthest corners of all that belongs to a lot here.
+    fn reach(&self, p: &Place) -> [[f32; 2]; 16] {
+        self.lots[p.lot].reach.map(|c| {
+            let [x, y] = turned(c.map(|v| v * self.site.scale), p.turn);
+            [p.at[0] + x, p.at[1] + y]
         })
     }
 
@@ -270,13 +311,15 @@ fn lane(from: f32, to: f32, long: f32, bend: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Set out the lots of a town. `large` lists them from the largest down.
+/// Set out the lots of a town. `chosen` lists them in any order.
 pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let middle = square(site.tile);
     let mut town = Mason {
         site,
+        lots,
         square: middle,
         ways: std::array::from_fn(|e| stretches(middle, e)),
+        walls: (site.walled).then(|| Walls::mark_out(site.tile, site.scale, site.dry)),
         places: Vec::new(),
     };
     let half = |lot: usize| lots[lot].half.map(|h| h * site.scale);
@@ -330,6 +373,7 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     };
     let land = Mason {
         places: Vec::new(),
+        walls: town.walls.clone(),
         ..town
     };
     let spot = |place: Place, n: usize| Spot {
@@ -433,13 +477,51 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
         town.places.extend(place);
         spots.push(place.into_iter().collect());
     }
-    // Those have another place in the gaps left, if there is one.
-    for own in &mut spots {
-        if let [only] = own[..] {
-            let second = other(&town, &only);
-            town.places.extend(second);
-            own.extend(second);
+    let mut blocks: Vec<(u8, Place)> = Vec::new();
+    if site.walled {
+        // Inside Walls room is dear, so no more of it is kept for later. The gaps fill with small houses, some of them alike.
+        for nth in 0..houses.len() {
+            let small = houses.len().div_ceil(2);
+            let lot = houses[houses.len() - 1 - nth % small];
+            let place = seek(&town, lot, 0, &ways(1.));
+            town.places.extend(place);
+            spots.push(place.into_iter().collect());
         }
+        // Where a road strikes a building out, a block of small houses takes what it leaves of that ground.
+        let small = &houses[houses.len() - houses.len().div_ceil(3)..];
+        let room = |k: usize| small.iter().map(|&l| half(l)[k]).fold(0., f32::max);
+        let cell = [room(0), room(1)].map(|h| 2. * h + APART);
+        for old in spots.iter().flatten() {
+            let [across, back] = [0, 1].map(|k| ((2. * old.half[k] + APART) / cell[k]) as usize);
+            for k in 0..across * back {
+                let at = |k: usize, of: usize, i: usize| {
+                    (k as f32 + 0.5 - 0.5 * of as f32) * 2. * old.half[i] / of as f32
+                };
+                let [x, y] = turned(
+                    [at(k % across, across, 0), at(k / across, back, 1)],
+                    old.turn,
+                );
+                let lot = small[(k + old.lot) % small.len()];
+                let place = Place::new(lot, [old.at[0] + x, old.at[1] + y], old.turn, half(lot));
+                if town.room(&place) {
+                    blocks.push((town.across(old), place));
+                }
+            }
+        }
+    } else {
+        // Those have another place in the gaps left, if there is one.
+        for own in &mut spots {
+            if let [only] = own[..] {
+                let second = other(&town, &only);
+                town.places.extend(second);
+                own.extend(second);
+            }
+        }
+    }
+    if let Some(walls) = town.walls.clone() {
+        let all = town.places.iter().chain(blocks.iter().map(|b| &b.1));
+        let all: Vec<_> = all.flat_map(|p| town.reach(p)).collect();
+        town.walls = Some(walls.round(&all));
     }
     // Trees stand behind the houses and in the gaps.
     let first: Vec<Place> = (spots.iter().filter_map(|own| own.first().copied())).collect();
@@ -469,11 +551,13 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let stands = |p: &&Place| town.across(p) & site.roads == 0;
     let left = spots.iter().filter_map(|own| own.iter().find(stands));
     let centre = town.places.iter().filter(|p| Some(p.lot) == square);
-    let places = centre.chain(left).copied().collect();
+    let new = blocks.iter().filter(|(way, _)| way & site.roads != 0);
+    let new = new.map(|(_, place)| place).filter(stands);
+    let places = centre.chain(left).chain(new).copied().collect();
     Plan {
         places,
         lanes,
-        court: site.court.unwrap_or(0.),
+        walls: town.walls,
     }
 }
 
@@ -490,12 +574,9 @@ impl Plan {
                 f32::MAX
             }
         });
-        let court = if self.court > 0. {
-            at[0].hypot(at[1]) - self.court
-        } else {
-            f32::MAX
-        };
-        houses.chain(lanes).fold(court, f32::min)
+        // Nothing grows close under the wall.
+        let foot = (self.walls.iter()).map(|w| w.outside(at).abs() - 1.4);
+        houses.chain(lanes).chain(foot).fold(f32::MAX, f32::min)
     }
 }
 
@@ -532,7 +613,7 @@ mod tests {
             tile,
             scale: towns::scale(people),
             roads,
-            court: None,
+            walled: false,
             dry,
         }
     }
@@ -577,13 +658,18 @@ mod tests {
             for look in LOOKS {
                 all.spawn(move || {
                     let lots = town(look.0);
+                    let long = lots
+                        .iter()
+                        .filter(|l| l.house)
+                        .map(|l| l.half[0].hypot(l.half[1]));
+                    let wide = 2. * towns::scale(look.2) * long.fold(0., f32::max);
                     for (tile, walled) in
                         [(2, false), (15, false), (6, true), (27, true), (101, true)]
                     {
                         let plans: Vec<Plan> = (0..64)
                             .map(|roads| {
                                 let site = Site {
-                                    court: walled.then_some(19.2 * towns::scale(look.2)),
+                                    walled,
                                     ..site(tile, look.2, roads, &dry)
                                 };
                                 of(&lots, look, &site)
@@ -600,8 +686,14 @@ mod tests {
                             }
                             // What is new was in the way itself.
                             for p in b.iter().filter(|p| !a.contains(p)) {
-                                let moved = a.iter().any(|q| q.lot == p.lot);
-                                assert!(moved, "{look:?} {tile} {walled} {roads:06b} {e}: {p:?}");
+                                let moved = a.iter().any(|q| q.lot == p.lot && !b.contains(q));
+                                // Or it stands on the ground of a building that was.
+                                let near = way.iter().map(|w| w.distance(p.at)).fold(99., f32::min);
+                                let block = walled && near < wide;
+                                assert!(
+                                    moved || block,
+                                    "{look:?} {tile} {walled} {roads:06b} {e}: {p:?}"
+                                );
                             }
                         }
                     }
@@ -639,24 +731,49 @@ mod tests {
     fn walls_keep_their_town_inside() {
         let dry = |_: [f32; 2]| f32::MAX;
         for look in LOOKS {
-            let lots = town(look.0);
-            let court = 19. * towns::scale(look.2);
-            let site = Site {
-                court: Some(court),
-                ..site(5, look.2, 0b10010, &dry)
-            };
-            let plan = of(&lots, look, &site);
-            let size = |l: usize| lots[l].half[0] * lots[l].half[1];
-            let houses = towns::chosen(&lots, look.1, look.2).into_iter();
-            let greatest = houses
-                .filter(|&l| lots[l].house)
-                .max_by(|&a, &b| size(a).total_cmp(&size(b)));
-            let quiet = of(&lots, look, &Site { roads: 0, ..site });
-            let stands = quiet.places.iter().any(|p| Some(p.lot) == greatest);
-            assert!(stands, "{look:?}");
-            let all = plan.places.iter().flat_map(|p| p.corners(0.));
-            assert!(all.into_iter().all(|[x, y]| x.hypot(y) <= court));
-            assert!(plan.distance([0.; 2]) <= 0. && plan.distance([court + 4., 0.]) > 2.);
+            let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
+            let lots = lots(&pack).unwrap();
+            for tile in 0..6 {
+                let site = Site {
+                    walled: true,
+                    ..site(tile, look.2, 0, &dry)
+                };
+                let quiet = of(&lots, look, &site);
+                let walls = quiet.walls.as_ref().unwrap();
+                let mut all = (quiet.places.iter()).flat_map(|p| {
+                    let model = &pack.models[&lots[p.lot].model];
+                    let own = &model.levels[0].corners;
+                    let own = &pack.corners[own.start as usize..own.end as usize];
+                    p.stand(own, site.scale)
+                });
+                assert!(all.all(|c| {
+                    let [x, y, _] = c.position;
+                    walls.outside([x, y]) < -site.scale
+                }));
+                // It is one mesh, whose corners are counted in 16 bits. Near, then far.
+                for (level, most) in [(0, 15_000), (1, 4300)] {
+                    let own = |p: &Place| {
+                        let levels = &pack.models[&lots[p.lot].model].levels;
+                        &levels[level.min(levels.len() - 1)]
+                    };
+                    let count = |of: fn(&pack::Level) -> usize| -> usize {
+                        quiet.places.iter().map(|p| of(own(p))).sum()
+                    };
+                    let triangles = count(|l| l.indices.len() / 3);
+                    assert!(triangles <= most, "{look:?} {tile} {level}: {triangles}");
+                    assert!(count(|l| l.corners.len()) < 50_000, "{look:?} {tile}");
+                }
+                let size = |l: usize| lots[l].half[0] * lots[l].half[1];
+                let houses = towns::chosen(&lots, look.1, look.2).into_iter();
+                let greatest = houses
+                    .filter(|&l| lots[l].house)
+                    .max_by(|&a, &b| size(a).total_cmp(&size(b)));
+                let stands = quiet.places.iter().any(|p| Some(p.lot) == greatest);
+                assert!(stands, "{look:?} {tile}");
+                // A road opens a gate and moves no wall.
+                let roads = of(&lots, look, &Site { roads: 63, ..site });
+                assert_eq!(roads.walls, quiet.walls);
+            }
         }
     }
 }

@@ -328,7 +328,11 @@ fn roaded(ground: vec3f, p: vec2f, at: vec2f, hex: vec4u, wonder: u32, scale: f3
     let on = select(1.,smoothstep(1.,16.,length(at)+4.*grain(p,.35,scale)),ends);
     // The gate is as large as its town.
     let town = f32(hex.x>>8u)/100.;
-    let gate = select(2.45,mix(1.15*town,2.45,smoothstep(2.5*town,5.5*town,abs(length(at)-21.*town))),(bits&WALLED) != 0u);
+    var gate = 2.45;
+    if (bits&WALLED) != 0u && (bits>>8u) != 0u {
+        let walls = 10.2*textureSampleLevel(yards,clamped,at/72.+.5,YARDS+(bits>>8u)-1u,0.).z;
+        gate = mix(1.15*town,2.45,smoothstep(2.5*town,5.5*town,walls));
+    }
     let half_ = max(gate*mix(.45,1.,on),1.7*pixel);
     let grass = brushed_on(p,vec2(.33,.944),vec2(2.7,.5),.9,41u,scale);
     var way = 0.;

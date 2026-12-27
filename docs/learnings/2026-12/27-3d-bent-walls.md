@@ -1,0 +1,16 @@
+## 2026-12-27 — Bending a round wall onto a straight-sided one
+
+`crates/render/src/board/walls.rs` lays the round ring's sides along any six-cornered line when a town is built into its mesh. No
+model had to be made again. What to know before changing it:
+
+- Turn a corner of the mesh into how far round the ring and how far out from it, then lay both along the straight side. Stretch
+  only what is beyond the gate, or its opening changes width.
+- The tower at the start of each side must turn as one piece onto the corner. Bent like the wall, it shears.
+- At a corner, shift each side along itself by its distance out times the tangent of half the turn, or the outer ring gapes.
+- A lot's `half` is its walls alone. Its bushes, fences and chimneys go up to 6 units further, and stuck out through the town wall.
+  `Lot::reach` holds the furthest points in 16 directions. A box round them is too loose: the Machine Age station then had no
+  place clear of a road.
+- Shrink-wrapping alone gives every full town the same regular hexagon, because houses fill whatever they are given. Draw an uneven
+  outline first, then place the houses, then draw it in.
+- Keeping second places for all houses left walled towns hollow. Letting small houses build on the ground of a struck one fills
+  them, and still changes nothing outside what the road ran through.

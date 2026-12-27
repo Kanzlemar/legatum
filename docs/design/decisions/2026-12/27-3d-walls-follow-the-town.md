@@ -1,0 +1,22 @@
+# On the 3D map a town's Walls follow the town (2026-12-27)
+
+**Decision (user).** The second half of issue #3443: "ground and layout together, then walls". The perfect ring goes, for the same
+reason as the disc under it: "this is not what cities or towns look like".
+
+**What it means (lead).**
+
+- **The line.** Six straight stretches with a tower on each corner. Every town has its own outline, wide in some directions and
+  narrow in others, and it stays off the river. It is drawn in round the buildings as closely as its gates allow.
+- **Gates** open where roads enter. A new road opens a gate and moves no wall.
+- **The ground inside** is the hex's own grass, sand or snow, worn only round the buildings, along the lanes and at the foot of the
+  wall. It is no longer brown all over.
+- **The same stone.** Every piece of the old ring stays, bent to the new line by the game. So the Walls being built, and the Walls
+  of Constantinople and their stages, follow the same line. Walls stay to scale (`23-3d-city-walls-are-modelled.md`).
+- **Fuller towns.** Inside Walls no room is kept for later, except a second place for the greatest building. Small houses fill the
+  gaps, some of them alike. Where a road strikes a building out, small houses take what it leaves of its own ground. So a new road
+  still changes only the ground of what it runs through.
+- **How full.** Over 16 dry hexes and 12 looks, counting houses against those the look has: with two roads a walled town shows from
+  85% up on average, by look, and the emptiest one 53% (62% and 46% with the ring). The greatest building stands in about 89% of
+  them (83% with the ring).
+
+**Replaces in part** `27-3d-towns-stand-in-the-land.md`: its price for full walled cities, and its ring.

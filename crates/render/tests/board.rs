@@ -1234,8 +1234,8 @@ fn remembered_land_is_not_mistaken_for_land_in_sight() {
     );
 }
 
-/// A square pole on a hex's middle, as the Walls of a town without houses. Returns the files of its pack.
-fn pole(wide: f32, high: f32) -> BTreeMap<String, Vec<u8>> {
+/// A square pole on a hex's middle, as a wonder, with the place a piece stands on it. Returns the files of its pack.
+fn pole(wide: f32, high: f32, place: serde_json::Value) -> BTreeMap<String, Vec<u8>> {
     let (mut corners, mut order) = (Vec::new(), Vec::new());
     for [x, y] in [[1., 0.], [0., 1.], [-1., 0.], [0f32, -1.]] {
         let first = corners.len() as u16 / 24;
@@ -1254,7 +1254,7 @@ fn pole(wide: f32, high: f32) -> BTreeMap<String, Vec<u8>> {
     }
     let level = serde_json::json!({"corners": [0, 16], "indices": [0, 24]});
     let model = serde_json::json!({"radius": wide, "high": high, "levels": [level]});
-    let list = serde_json::json!({"format": 1, "paint": {"size": [4, 4]}, "models": {"wall": model}, "lots": []});
+    let list = serde_json::json!({"format": 1, "paint": {"size": [4, 4]}, "models": {"land": model}, "place": place});
     BTreeMap::from([
         ("mesh.v".into(), corners),
         ("mesh.i".into(), order),
@@ -1277,7 +1277,7 @@ fn a_wonder_pack_without_its_place_stays_wanted() {
     let name = "landmark-fab18";
     let wanted = |board: &Board| board.packs_wanted().iter().any(|n| n == name);
     assert!(wanted(&board));
-    let files = pole(10., 20.);
+    let files = pole(10., 20., serde_json::Value::Null);
     let put = board.install_pack(&gpu.device, &gpu.queue, name, &files, &|_, _, _| Ok(()));
     assert!(put.is_err());
     assert!(wanted(&board));
@@ -1319,17 +1319,12 @@ fn a_thin_shadow_is_one_unbroken_line() {
                 .update_shores(&gpu.device, &gpu.queue, [450, 280], [0, 0, 450, 280], &far)
                 .unwrap();
             board
-                .update_cities(&format!("[0,[[{foot},0,0,1,\"Switzerland\",1,0]]]"))
+                .update_landmarks(&serde_json::json!([0, [[foot, "Fab18", 0]]]).to_string())
                 .unwrap();
-            for name in board
-                .packs_wanted()
-                .iter()
-                .filter(|n| n.starts_with("town-"))
-            {
-                board
-                    .install_pack(&gpu.device, &gpu.queue, name, &pole(wide, HIGH), &grey)
-                    .unwrap();
-            }
+            let files = pole(wide, HIGH, serde_json::json!([[0., 0.], 0.]));
+            board
+                .install_pack(&gpu.device, &gpu.queue, "landmark-fab18", &files, &grey)
+                .unwrap();
             let across = board
                 .set_view([x + 20., y - 10.], zoom, lean, 0., [720., 450.])
                 .unwrap();
