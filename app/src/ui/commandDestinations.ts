@@ -12,7 +12,8 @@ import { GUIDE_SECTIONS, useGuide } from './guideState';
 import { missionsOn } from '../missions/model';
 
 export type MenuPage = 'menu' | 'settings' | 'account' | 'earlier';
-export interface Destination { label: string; detail: string; aliases: string; go(): void }
+/** `stays`: the bar and any open screen stay up when it is chosen. */
+export interface Destination { label: string; detail: string; aliases: string; stays?: boolean; go(): void }
 const row = (label: string, detail: string, aliases: string, go: () => void): Destination => ({ label, detail, aliases, go });
 const normalize = (text: string) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').trim();
 
@@ -66,7 +67,7 @@ export function destinations(s: State, menu: (page: MenuPage) => void, sidebar: 
   rows.push(
     row('This Turn', 'Pending orders', 'decisions tasks', () => sidebar('turn')),
     row('Rivals', 'Victory race', 'standings leaderboard rankings', () => sidebar('race')),
-    row('Settings', 'Menu', 'options audio music sound graphics preferences', () => menu('settings')),
+    row('Settings', 'Menu', 'options audio music effects volume preferences', () => menu('settings')),
     row('Menu', 'Settings and files', 'game save file pause resume', () => menu('menu')),
     row('Map', 'Return to map', 'world', () => s.select(null)));
   if (accountsEnabled()) rows.push(row('Account', 'Menu', 'sign in', () => menu('account')));
