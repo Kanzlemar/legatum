@@ -731,6 +731,11 @@ impl Planner<'_> {
         oath_target: Option<TeamId>,
         explanation: Option<&mut AllianceExplanation>,
     ) -> Result<i32, crate::deals::TreatyVeto> {
+        // Without paid deals all peace offers are unconditional. With deals
+        // enabled the same decision runs after checking the actual terms.
+        if kind == TreatyKind::Peace && !self.deals_on() && self.rome_release_founder(other) {
+            return Ok(0);
+        }
         if (oath_target == Some(other) && kind == TreatyKind::Alliance)
             || (kind == TreatyKind::Peace && !self.wants_peace(other))
         {

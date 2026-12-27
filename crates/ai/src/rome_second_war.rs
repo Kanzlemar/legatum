@@ -335,6 +335,20 @@ impl Planner<'_> {
                 .is_some_and(|city| self.rome_second_reaches(city))
     }
 
+    /// A remembered target alone need not keep a founder in occupation.
+    /// Preserve the campaign if we can see the target or are within two
+    /// turns even at full speed, before accounting for terrain.
+    pub(crate) fn rome_second_push_near(&self, against: TeamId) -> bool {
+        self.rome_second_refuses_peace(against)
+            && self.rome_second_city().is_some_and(|city| {
+                city.visible
+                    || self.ctx.own_units.iter().any(|u| {
+                        self.rome_second_fit(u)
+                            && u.pos.distance(city.pos) <= 2 * u.max_moves.max(1)
+                    })
+            })
+    }
+
     pub(crate) fn rome_second_assault(&mut self, army: &[&UnitView]) {
         if !self.rome_second_on() {
             return;

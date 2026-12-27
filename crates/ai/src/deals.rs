@@ -760,6 +760,60 @@ impl Planner<'_> {
         Some(net)
     }
 
+    /// Peace restores production and releases a military founder. Only used
+    /// for incoming offers and their matching price quotes.
+    pub(crate) fn rome_release_founder(&self, other: TeamId) -> bool {
+        let v = self.view();
+        if !self.rome_found_now()
+            || v.turn > 100
+            || !self.rome_wants_more_cities()
+            || !v.teams_at_war(v.team, other)
+        {
+            return false;
+        }
+        let frees_founder = self.ctx.own_units.iter().any(|u| {
+            u.occupation_lock
+                .is_some_and(|from| v.team_of(from) == other)
+                && u.level > 0
+                && u.hp == legatum_core::data::UNIT_HP
+                && legatum_core::data::unit_class(u.kind) == Some(legatum_core::UnitClass::Melee)
+                && self.ctx.own_cities.iter().any(|c| {
+                    c.pos == u.pos
+                        && c.occupation_lock == u.occupation_lock
+                        && c.detail.as_ref().is_some_and(|d| d.resistance == 0)
+                })
+        });
+        if !frees_founder
+            || self.runaway_refuses_peace(other)
+            || crate::hold::rival_hold_of(v, other).is_some()
+            || self.vp_peace_cost(other) > 0
+            || self.leader_war(other)
+            || self.rome_finish_refuses_peace(other)
+            || self.rome_second_push_near(other)
+            || self.strike_against(other).is_some()
+            || self.operation_refuses_peace(other)
+        {
+            return false;
+        }
+        // The forecast may miss a final push during a one-turn rest at the
+        // walls. Keep that war too when a capturer is already in reach.
+        !self.ctx.enemy_cities.iter().any(|city| {
+            city.visible
+                && v.team_of(city.owner) == other
+                && ((city.hp < city.max_hp
+                    && self.ctx.own_units.iter().any(|u| {
+                        u.military
+                            && (u.kind != legatum_core::UnitKind::Scout || city.hp == 0)
+                            && u.occupation_lock.is_none()
+                            && crate::composition::charges(u.kind)
+                            && u.pos.distance(city.pos) <= u.max_moves.max(1)
+                    }))
+                    || self
+                        .campaign_siege_estimate(city, &self.campaign_force(city))
+                        .is_some_and(|(turns, _)| turns <= 2))
+        })
+    }
+
     /// An incoming offer's score once its Gold, discounted Gold-per-turn, and strategic resource
     /// lease terms are counted. `score` is the plain treaty's score (`None`: refused).
     pub(crate) fn deal_response_score(
@@ -839,6 +893,16 @@ impl Planner<'_> {
             TreatyKind::Peace => {
                 if gpt_pays_us < 0 && -gpt_pays_us > self.available_gpt() {
                     return Ok(-100);
+                }
+                if p.from == other
+                    && p.to == self.view().team
+                    && p.required_teams.len() == 2
+                    && p.gold >= 0
+                    && p.gold_per_turn >= 0
+                    && p.resources.iter().all(|r| r.amount >= 0)
+                    && self.rome_release_founder(other)
+                {
+                    return Ok(0);
                 }
                 let price = self.tribute(other);
                 let win_pad = if fresh_peace_reply {
@@ -1757,6 +1821,163 @@ mod tests {
             p.deal_response_score(&peace_from_enemy(200), enemy, None),
             None
         );
+    }
+
+    #[test]
+    fn hard_rome_answers_white_peace_to_release_a_locked_founder() {
+        use crate::fixture::ViewBuilder;
+        use legatum_core::AiDifficulty;
+        use legatum_core::diplomacy::DiplomaticAction;
+
+        let at = Hex::from_offset(12, 8);
+        let mut v = ViewBuilder {
+            view: war_view(200),
+        }
+        .faction(Faction::Rome)
+        .city(3, PlayerId(0), at, 3)
+        .unit(10, PlayerId(0), UnitKind::Spearman, at)
+        .city(4, PlayerId(1), Hex::from_offset(19, 8), 3)
+        .unit(11, PlayerId(0), UnitKind::Spearman, Hex::from_offset(18, 8))
+        .build();
+        v.turn = 51;
+        let locked = Some(PlayerId(1));
+        v.units[0].level = 1;
+        v.units[0].occupation_lock = locked;
+        let occupied = v.cities.iter().position(|c| c.pos == at).unwrap();
+        v.cities[occupied].occupation_lock = locked;
+        let proposal = peace_from_enemy(0);
+        v.diplomacy.actions = [true, false]
+            .map(|accept| DiplomaticAction {
+                order: Order::RespondToProposal {
+                    proposal: proposal.id,
+                    accept,
+                    explanation: None,
+                },
+                effective_turn: 52,
+                cost: 0,
+                upkeep: 0,
+                betrayal: false,
+                new_wars: vec![],
+                calls: vec![],
+                also_agree: vec![],
+                blocked_reason: None,
+            })
+            .to_vec();
+        v.diplomacy.proposals.push(proposal);
+        let accepts = |v: &PlayerView| {
+            let mut p = Planner::new(v, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.decisions.rome_found_now = 1;
+            assert!(p.winning_war(TeamId(1)));
+            let (_, responses, _) = p.prepare_and_answer_incoming(None);
+            let [Order::RespondToProposal { accept, .. }] = responses.as_slice() else {
+                panic!("expected one response: {responses:?}");
+            };
+            *accept
+        };
+        assert!(accepts(&v));
+        let mut quote = v.clone();
+        quote.diplomacy.proposals.clear();
+        quote.diplomacy.actions.truncate(1);
+        quote.diplomacy.actions[0].order = Order::ProposeTreaty {
+            to: TeamId(1),
+            kind: TreatyKind::Peace,
+            gold: 0,
+            gold_per_turn: 0,
+            resources: vec![],
+        };
+        for deals in [false, true] {
+            quote.diplomacy.deals = deals;
+            let mut offered = v.clone();
+            offered.diplomacy.deals = deals;
+            assert!(accepts(&offered));
+            offered.units[0].level = 0;
+            assert!(!accepts(&offered));
+            let mut p = Planner::new(&quote, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.decisions.rome_found_now = 1;
+            assert_eq!(
+                p.suggest_deal_gold(TeamId(1), TreatyKind::Peace, 0, 500, 500),
+                DealSuggestion::Accepted {
+                    gold: 0,
+                    affordable: true
+                }
+            );
+        }
+        let mut campaign = v.clone();
+        let target = campaign
+            .cities
+            .iter()
+            .position(|c| c.id == legatum_core::CityId(4))
+            .unwrap();
+        let releases = |view: &PlayerView| {
+            let mut p = Planner::new(view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            p.decisions.rome_found_now = 1;
+            p.campaigns.rome_second_enemy = Some(TeamId(1));
+            p.campaigns.rome_second_target = Some(legatum_core::CityId(4));
+            assert!(p.rome_second_refuses_peace(TeamId(1)));
+            p.rome_release_founder(TeamId(1))
+        };
+        for tile in &mut campaign.tiles {
+            tile.explored = true;
+            tile.terrain = Some(Terrain::Grassland);
+        }
+        campaign.units[1].pos = Hex::from_offset(19, 14);
+        campaign.cities[target].visible = true;
+        assert!(!releases(&campaign));
+        campaign.cities[target].visible = false;
+        assert!(releases(&campaign));
+        campaign.units[1].pos = Hex::from_offset(18, 8);
+        assert!(!releases(&campaign));
+        let mut gift = v.clone();
+        gift.diplomacy.proposals[0].gold = 1;
+        assert!(accepts(&gift));
+        let mut paid = v.clone();
+        paid.diplomacy.proposals[0].gold = -1;
+        assert!(!accepts(&paid));
+        paid.diplomacy.proposals[0].gold = 0;
+        paid.diplomacy.proposals[0].gold_per_turn = -1;
+        assert!(!accepts(&paid));
+        let mut recruit = v.clone();
+        recruit.units[0].level = 0;
+        assert!(!accepts(&recruit));
+        let mut free = v.clone();
+        free.units[0].occupation_lock = None;
+        assert!(!accepts(&free));
+        let mut wounded = v.clone();
+        wounded.units[0].hp -= 1;
+        assert!(!accepts(&wounded));
+        let mut resisting = v.clone();
+        resisting.cities[occupied]
+            .detail
+            .as_mut()
+            .unwrap()
+            .resistance = 1;
+        assert!(!accepts(&resisting));
+        let mut late = v.clone();
+        late.turn = 101;
+        assert!(!accepts(&late));
+        let mut holder = v.clone();
+        let enemy = holder
+            .standings
+            .iter_mut()
+            .find(|s| s.team == TeamId(1))
+            .unwrap();
+        enemy.vp = enemy.target;
+        enemy.victory_hold = Some(legatum_core::view::VictoryHold {
+            turns_held: 1,
+            turns_needed: 10,
+        });
+        assert!(!accepts(&holder));
+        v.units[1].pos = Hex::from_offset(18, 8);
+        let target = v
+            .cities
+            .iter_mut()
+            .find(|c| c.id == legatum_core::CityId(4))
+            .unwrap();
+        target.hp = 0;
+        assert!(!accepts(&v));
     }
 
     #[test]
