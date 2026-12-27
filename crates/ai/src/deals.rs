@@ -748,9 +748,14 @@ impl Planner<'_> {
         }) {
             return true;
         }
-        if self.diplomatic_target() == Some(other)
-            || self.strike_against(other).is_some()
-            || self.sparta_expedition_target() == Some(other)
+        if self.diplomatic_target() == Some(other) {
+            return true;
+        }
+        // `strike_against` and `sparta_expedition_target` do not open a second front on their own
+        // (`diplomacy.rs::plan_diplomacy`), so they only mark a prospective invasion target at peace.
+        if self.active_war_teams().is_empty()
+            && (self.strike_against(other).is_some()
+                || self.sparta_expedition_target() == Some(other))
         {
             return true;
         }
