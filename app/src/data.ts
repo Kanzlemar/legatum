@@ -291,7 +291,7 @@ export const BUILDING_STATS: Record<
   KennedySpaceCenter: { cost: 840, yields: { science: 3 }, cityStrength: 0, requires: 'GuidedMissiles', summary: 'World wonder: +3 Science and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +3 Science, and its builder scores +1 VP while holding it.' },
   Fab18: { cost: 900, yields: { production: 4 }, cityStrength: 0, requires: 'Robotics', summary: 'World wonder: +4 Production and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +4 Production, and its builder scores +1 VP while holding it.' },
   YamRelayStation: { cost: 600, yields: {}, cityStrength: 0, requires: null, summary: `Links cities by road; whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP`, blurb: `Each Mongol empire gets one. It lays roads to every city on the map, and whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP.` },
-  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Builds roads to cities within 8 tiles, or 12 once you know Railways, including cities founded later. Roads enable trade and let cities share surplus Food with a +10% bonus. Rivals can use them too.' },
+  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Roads link cities within 8 tiles (12 with Railways), enable trade and add 10% to shared Food. Rivals can use them.' },
 };
 
 const TECH_TABLE = RULES.techs as unknown as Record<TechId, { name: string; era: number; cost: number }>;
