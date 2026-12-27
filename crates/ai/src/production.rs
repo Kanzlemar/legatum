@@ -3713,6 +3713,26 @@ impl Planner<'_> {
                 })
     }
 
+    fn rome_needs_replacement(&self, city: &CityView, army: i32) -> bool {
+        let cities = self.ctx.own_cities.len() as i32;
+        let turn = self.view().turn;
+        if cities < 5 {
+            let target = if city.is_capital && turn <= 40 {
+                (cities + 3).clamp(4, 6)
+            } else {
+                (cities + 2).min(6)
+            };
+            return turn <= 65 && army < target;
+        }
+        // Cover a shortfall after expansion from the capital alone.
+        // Leave the new cities free to build their own infrastructure.
+        city.is_capital
+            && cities < 10
+            && turn <= 90
+            && army < cities
+            && self.planned_net_gold(1) >= 0
+    }
+
     fn choose_item_inner(&self, ci: usize, c: &CityView, tally: &Tally) -> Option<ProductionItem> {
         // Anticipatory defense precedes Settler quotas; Hard Rome keeps its capital melee stream.
         let rome_capital_melee_stream = self.faction == Faction::Rome
@@ -4072,14 +4092,7 @@ impl Planner<'_> {
         if self.faction == Faction::Rome
             && self.hard_defense()
             && (c.is_capital || c.population >= 3)
-            && self.ctx.own_cities.len() < 5
-            && self.view().turn <= 65
-            && tally.army
-                < if c.is_capital && self.view().turn <= 40 {
-                    (self.ctx.own_cities.len() as i32 + 3).clamp(4, 6)
-                } else {
-                    (self.ctx.own_cities.len() as i32 + 2).min(6)
-                }
+            && self.rome_needs_replacement(c, tally.army)
             && let Some(item) = c
                 .detail
                 .as_ref()?
@@ -10009,6 +10022,31 @@ mod ai_caps_tests {
             settler_pipeline: 0,
             relay_started: false,
             sites: 0,
+        }
+    }
+
+    #[test]
+    fn rome_covers_a_garrison_shortfall_only_from_a_solvent_capital() {
+        for (cities, turn, income, army, expected) in [
+            (5, 65, 10, 4, true),
+            (6, 90, 10, 5, true),
+            (6, 91, 10, 5, false),
+            (6, 75, -1, 5, false),
+            (6, 75, 10, 6, false),
+            (10, 75, 10, 9, false),
+        ] {
+            let mut b = ViewBuilder::new(48, 16).faction(Faction::Rome);
+            for i in 0..cities {
+                b = b.city(i + 1, ME, off(3 + 4 * i as i32, 6), 4);
+            }
+            let mut v = b.build();
+            v.turn = turn;
+            v.cities[0].is_capital = true;
+            v.cities[1].is_capital = false;
+            v.economy.gold_per_turn.total = income;
+            let p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+            assert_eq!(p.rome_needs_replacement(&v.cities[0], army), expected);
+            assert!(!p.rome_needs_replacement(&v.cities[1], army));
         }
     }
 
