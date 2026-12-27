@@ -279,36 +279,61 @@ impl Planner<'_> {
             })
             .take(2)
             .collect();
+        // A scout moves first. Prefer a different sector, but keep narrow
+        // frontiers usable when only the scout's corridor leads out.
+        let mut scouts = Vec::new();
+        if self.faction == Faction::Rome {
+            for order in &self.orders {
+                use legatum_core::Order;
+                if let Order::MoveUnit { unit, to } | Order::MoveUnitPath { unit, to, .. } = order
+                    && self
+                        .ctx
+                        .own_units
+                        .iter()
+                        .any(|u| u.id == *unit && u.kind == UnitKind::Scout)
+                {
+                    scouts.push(*to);
+                }
+            }
+        }
         let mut taken: Vec<Hex> = Vec::new();
         for u in searchers {
             if self.has_acted(u.id) {
                 continue;
             }
+            let travel =
+                (self.faction == Faction::Rome).then(|| self.ctx.distance_field(u.pos, true));
             let goal = land
                 .iter()
                 .copied()
                 .filter(|h| {
                     *h != u.pos
                         && taken.iter().all(|t| t.distance(*h) > 3)
+                        && !scouts.contains(h)
                         && self.free_tile_for(u, *h)
                         && self.ctx.reachable(u.pos, *h)
                 })
-                .min_by_key(|h| {
-                    let distance = u.pos.distance(*h);
+                .filter_map(|h| {
                     // The radius already limits Roman searches to the opening
                     // front. Prefer revealing new land over circling home.
-                    let score = if self.faction == Faction::Rome {
+                    let score = if let Some(field) = &travel {
+                        let distance = field[self.view().index(h)?];
+                        if distance == crate::analysis::UNREACHABLE {
+                            return None;
+                        }
                         crate::exploration::frontier_score(
                             &self.ctx,
-                            *h,
+                            h,
                             distance,
                             self.decisions.ruin_bonus,
                         )
                     } else {
-                        distance + h.distance(home)
+                        u.pos.distance(h) + h.distance(home)
                     };
-                    (score, *h)
-                });
+                    Some((scouts.iter().any(|t| t.distance(h) <= 3), score, h))
+                })
+                .min()
+                .map(|(_, _, h)| h);
             if let Some(goal) = goal {
                 taken.push(goal);
                 self.go_to(u, goal);
