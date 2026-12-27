@@ -5,6 +5,8 @@ Moved verbatim from `game-rules.md` on 2026-11-22, in the original order; the or
 
 ## Save compatibility
 
+**Rules 173 (#3375).** Strategic Industry adds Fertilizer Works and Haber–Bosch Plants. See `economy-and-purchases.md` for their commitments and supply resolution.
+
 **Rules 172 (2026-12-27).** Swiss Alpine Passes (#3353) change movement, attack resolution and road layout. The save shape stays the same.
 
 **Rules 171 (2026-12-26).** Industry (Beta) opt-in mode (`industry`, `GameSetup::industry`, `RuleExperiments::industry`, #3333; `setup.md`, `economy-and-purchases.md`, `factions.md`, `victory-and-scoring.md`): uneven borderland Coal/Oil fields, simplified building supply (`Forge`/`Factory` only), continuous `Steel`/`Machines` chain, working-Factory requirement for Armour & Aircraft (including air upgrades), independent `SupplyUser::Machines` shortage tracking, `Iron` foot infantry & artillery, World Age `Levy` counting working `Forge`/`Factory` buildings, Egypt stripped 0-Production Workshop/Forge/Factory utility, contestable road corridors (`roads::connected_unblocked`, fog-safe `roads::connected_unblocked_visible`, `industry::corridors_for_player`, `PlayerView::industry`), and `--industry` simulator flag + Hard AI support. `industry` defaults off and all new setup/save/view fields are omitted when off. Shared validation correction across all modes (`rules::validate_orders` / `rules::units::validate_unit_order`): unit disbands, upgrades, and Siege orders now project in list order onto a lazy state clone so validation matches `resolve_units` when an earlier `DisbandUnit`, `UpgradeUnit`, or `UpgradeSiege` frees strategic supply (e.g. disbanding an Iron-using unit before upgrading a Spearman in the same turn).
