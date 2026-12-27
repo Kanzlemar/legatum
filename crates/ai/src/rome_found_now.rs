@@ -402,6 +402,17 @@ impl Planner<'_> {
                 self.campaigns.rome_found_sites.remove(&u.id);
                 continue;
             };
+            // Keep the veteran in the field if even the first two upkeep payments
+            // would exhaust our treasury. Credit the soldier whose upkeep ends.
+            if !is_colonia && site == u.pos && v.added_city_upkeep > 0 {
+                let army = self.upkeep_unit_count();
+                let saved =
+                    self.engine_military_upkeep(army) - self.engine_military_upkeep(army - 1);
+                let net = self.planned_net_gold(0) + saved - v.added_city_upkeep;
+                if self.gold_left + 2 * net < 0 {
+                    continue;
+                }
+            }
             planned_cities += 1;
             military_left = military_left.saturating_sub(1);
             self.campaigns.rome_found_sites.insert(u.id, site);

@@ -460,6 +460,14 @@ impl Planner<'_> {
     /// dry and the engine take the costliest unit wherever it stands. Garrisons, committed
     /// campaign units and units at the front are never cut here.
     pub(crate) fn trim_unfunded_army(&mut self) {
+        // When this turn is already insolvent, let the final budget pass choose
+        // a complete rescue. Partial cuts still incur the engine's forced loss.
+        if self.faction == legatum_core::Faction::Rome
+            && self.difficulty == legatum_core::AiDifficulty::Hard
+            && self.planned_runway(0) == Some(0)
+        {
+            return;
+        }
         let floor = self.runway_floor();
         while self.planned_runway(0).is_some_and(|r| r < floor) {
             let units = self.upkeep_unit_count() + self.planned_military_purchases();
