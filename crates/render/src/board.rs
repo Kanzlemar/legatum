@@ -1635,8 +1635,15 @@ impl Board {
                         Wonder::GreatBarrierReef => land::SEA,
                         _ => land::OPEN,
                     };
-                    let trees = Stand::new([x, y, foot], 0., live(tile));
-                    stand(pack, model, trees, [1.8 * model.high, 0.], 1.);
+                    let flows = wonders::flows(wonder);
+                    let body = Stand {
+                        rows: [if flows { wonders::WATER } else { 0 }, 0],
+                        ..Stand::new([x, y, foot], 0., live(tile))
+                    };
+                    let visible = stand(pack, model, body, [1.8 * model.high, 0.], 1.);
+                    if flows && visible && live(tile) && self.drawn > 0. {
+                        self.ambient = 8;
+                    }
                 }
             }
         }
