@@ -1033,6 +1033,45 @@ mod tests {
     }
 
     #[test]
+    fn roman_administration_priority_requires_upkeep_and_siege_tech() {
+        use legatum_core::AiDifficulty;
+        for (faction, difficulty, turn, math, expected) in [
+            (Faction::Rome, AiDifficulty::Hard, 60, true, true),
+            (Faction::Rome, AiDifficulty::Normal, 60, true, false),
+            (Faction::Rome, AiDifficulty::Hard, 60, false, false),
+            (Faction::Rome, AiDifficulty::Hard, 101, true, false),
+            (Faction::Sparta, AiDifficulty::Hard, 60, true, false),
+        ] {
+            let value = |upkeep, tech| {
+                let mut known = vec![TechId::Writing, TechId::Irrigation];
+                if math {
+                    known.push(TechId::Mathematics);
+                }
+                if tech == TechId::CodeOfLaws {
+                    known.push(TechId::Currency);
+                }
+                let mut view = ViewBuilder::new(20, 20)
+                    .faction(faction)
+                    .known_techs(&known)
+                    .city(1, ME, off(5, 5), 3)
+                    .build();
+                view.turn = turn;
+                view.added_city_upkeep = upkeep;
+                let mut p = Planner::new(&view, Knobs::for_faction(faction), faction, 7);
+                p.difficulty = difficulty;
+                p.tech_value(tech)
+            };
+            for tech in [TechId::Currency, TechId::CodeOfLaws, TechId::Engineering] {
+                assert_eq!(
+                    value(6, tech) > value(0, tech),
+                    expected && tech != TechId::Engineering,
+                    "{faction:?} {difficulty:?} T{turn} {tech:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_era_queues_all_of_its_technologies_once_and_only_those() {
         for era in 0..eras::ERA_COUNT as u8 {
             let view = view_in_era(era);
