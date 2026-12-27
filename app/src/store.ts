@@ -348,7 +348,7 @@ export interface State {
    * Tile improvements on the map: the selected city's eligible tiles are marked while its panel is
    * open; `hover` is the tile whose picker row is hovered or focused, `pick` the one a map click chose.
    */
-  improve: { hover: Hex | null; pick: Hex | null };
+  improve: { hover: Hex | null; pick: Hex | null; fertilizer?: boolean };
   /**
    * Placing a tile-chosen build (the Yam Relay Station, a Great Work), as Civ places a district: the
    * city panel's Build, Queue or Buy opens it, the map lights every eligible tile, and a click on one
