@@ -2833,6 +2833,41 @@ impl Planner<'_> {
         (removed * future_share * contribution as i64 / 1_000_000) as i32
     }
 
+    /// A declaration opens the target's border before movement. Only consider
+    /// adjacent captures here: longer paths still use the peace-time map.
+    fn snipe_border_view(&self, s: &UnitView) -> Option<PlayerView> {
+        let v = self.view();
+        let tile = v.tile(s.pos)?;
+        let against = v.team_of(s.owner);
+        if !self.hard_defense()
+            || !tile.visible
+            || tile.owner != Some(s.owner)
+            || v.tile_move_cost_for(v.me, s.pos).is_none()
+            || v.units.iter().any(|u| u.pos == s.pos && u.military)
+            || !self
+                .ctx
+                .own_units
+                .iter()
+                .any(|u| u.military && u.pos.distance(s.pos) == 1)
+            || !v.diplomacy.actions.iter().any(|a| {
+                a.order
+                    == Order::DeclareWar {
+                        against,
+                        breach: false,
+                    }
+                    && a.blocked_reason.is_none()
+                    && a.effective_turn == v.turn
+                    && a.new_wars.is_empty()
+                    && !a.betrayal
+            })
+        {
+            return None;
+        }
+        let mut war = v.clone();
+        legatum_core::forecast::project_wars_on_view(&mut war, &[against]);
+        war.at_war(v.me, s.owner).then_some(war)
+    }
+
     /// An exposed rival Settler at plain Peace that one of our melee units can reach in at most
     /// two moves: no owner military beside it, not in a city, a legal surprise declaration.
     pub(crate) fn snipe_targets(&self) -> Vec<(&UnitView, &UnitView)> {
@@ -2853,11 +2888,34 @@ impl Planner<'_> {
                 || v.units.iter().any(|u| {
                     u.military && v.same_team(u.owner, s.owner) && u.pos.distance(s.pos) <= 1
                 })
-                || self.ctx.move_cost(s.pos).is_none()
             {
                 continue;
             }
+            let border = if self.ctx.move_cost(s.pos).is_none() {
+                let Some(war) = self.snipe_border_view(s) else {
+                    continue;
+                };
+                Some(war)
+            } else {
+                None
+            };
             for u in self.ctx.own_units.iter().copied().filter(|u| {
+                let adjacent = u.pos.distance(s.pos) == 1;
+                let contact = if let Some(war) = &border {
+                    if !adjacent
+                        || u.moves_left <= 0
+                        || u.occupation_lock.is_some()
+                        || self.unit_protected_by_allocation(u.id)
+                        || self.last_garrison_under_attack(u)
+                        || !war.passage_allowed(v.me, u.kind, war.tile(u.pos).and_then(|t| t.owner))
+                        || !war.passage_allowed(v.me, u.kind, Some(s.owner))
+                    {
+                        return false;
+                    }
+                    true
+                } else {
+                    adjacent && self.ctx.reachable(u.pos, s.pos)
+                };
                 let reach = if self.decisions.settler_raid_range == 0 {
                     1
                 } else {
@@ -2883,9 +2941,7 @@ impl Planner<'_> {
                 // (8.9.24: Hard in the Swiss seat declared at T41 in 48 of 48 runs with a
                 // Scout three hexes off and took nothing). Farther Settlers are stalked at
                 // Peace until one is adjacent, as the designer did.
-                let contact = !self.stalk_contact()
-                    || (u.pos.distance(s.pos) == 1 && self.ctx.reachable(u.pos, s.pos));
-                contact
+                (!self.stalk_contact() || contact)
                     && u.military
                     && crate::composition::charges(u.kind)
                     // An Sparta opening with Byzantium in the field is already exposed
@@ -2894,9 +2950,7 @@ impl Planner<'_> {
                     // Keep immediate non-Scout captures, as in the original snipe rule.
                     && (v.faction_of(s.owner) != Faction::Sparta
                         || !v.players.iter().any(|p| p.alive && p.faction == Faction::Byzantium)
-                        || (u.kind != UnitKind::Scout
-                            && u.pos.distance(s.pos) == 1
-                            && self.ctx.reachable(u.pos, s.pos)))
+                        || (u.kind != UnitKind::Scout && contact))
                     && u.hp >= 50
                     && u.max_moves > 0
                     && !self.has_acted(u.id)
@@ -4217,7 +4271,9 @@ impl Planner<'_> {
                             && u.pos.distance(unit.pos) <= 1
                     }) {
                         "Settler guarded by adjacent military"
-                    } else if self.ctx.move_cost(unit.pos).is_none() {
+                    } else if self.ctx.move_cost(unit.pos).is_none()
+                        && self.snipe_border_view(unit).is_none()
+                    {
                         "Settler tile has no move cost"
                     } else {
                         "no eligible raider reaches or contacts Settler"

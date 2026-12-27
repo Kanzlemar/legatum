@@ -986,3 +986,83 @@ fn economy_plan_lock_holds_during_rival_vp_hold() {
         "without a rival VP hold, Economy keeps its review_turn lock"
     );
 }
+
+#[test]
+fn closed_border_raid_requires_a_free_adjacent_unit_and_an_immediate_single_war() {
+    use legatum_core::{Terrain, view::PlayerView};
+    let mut state = early_game(711);
+    let (site, beside) = open_ground(&state);
+    state.map.get_mut(site).unwrap().owner = Some(RIVAL);
+    let target = spawn_unit(&mut state, RIVAL, UnitKind::Settler, site);
+    let soldier = spawn_unit(&mut state, ME, UnitKind::Spearman, beside);
+    let v = player_view(&state, ME);
+    let eligible = |view: &PlayerView, reserved: bool| {
+        let faction = view.faction_of(ME);
+        let mut p = crate::scripted::Planner::new(view, Knobs::for_faction(faction), faction, 711);
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions.settler_raid = 1;
+        if reserved {
+            p.allocation.protected_units.insert(soldier);
+        }
+        p.snipe_targets()
+            .iter()
+            .any(|(u, s)| u.id == soldier && s.id == target)
+    };
+    assert!(eligible(&v, false));
+    assert!(!eligible(&v, true));
+    let dest = v.index(site).unwrap();
+    let start = v.index(beside).unwrap();
+    let unit = v.units.iter().position(|u| u.id == soldier).unwrap();
+    let declaration = v
+        .diplomacy
+        .actions
+        .iter()
+        .position(|a| {
+            a.order
+                == Order::DeclareWar {
+                    against: v.team_of(RIVAL),
+                    breach: false,
+                }
+        })
+        .unwrap();
+    for case in [
+        "hidden",
+        "ocean",
+        "third party",
+        "trapped",
+        "locked",
+        "distant",
+        "blocked",
+        "delayed",
+        "betrayal",
+        "allies",
+    ] {
+        let mut x = v.clone();
+        let action = &mut x.diplomacy.actions[declaration];
+        match case {
+            "hidden" => x.tiles[dest].visible = false,
+            "ocean" => x.tiles[dest].terrain = Some(Terrain::Ocean),
+            "third party" => x.tiles[dest].owner = Some(PlayerId(2)),
+            "trapped" => x.tiles[start].owner = Some(PlayerId(2)),
+            "locked" => x.units[unit].occupation_lock = Some(RIVAL),
+            "distant" => {
+                x.units[unit].pos = beside
+                    .neighbors()
+                    .into_iter()
+                    .find(|h| h.distance(site) == 2 && v.index(*h).is_some())
+                    .unwrap()
+            }
+            "blocked" => action.blocked_reason = Some("guarantee".into()),
+            "delayed" => action.effective_turn += 1,
+            "betrayal" => action.betrayal = true,
+            "allies" => action.new_wars.push(legatum_core::diplomacy::NewWar {
+                team: v.team,
+                enemy: v.team_of(PlayerId(2)),
+            }),
+            _ => unreachable!(),
+        }
+        assert!(!eligible(&x, false), "{case}");
+    }
+    spawn_unit(&mut state, RIVAL, UnitKind::Spearman, site);
+    assert!(!eligible(&player_view(&state, ME), false));
+}
