@@ -53,8 +53,8 @@ const SPEED: f32 = 3.6;
 const FLAT: f32 = 0.72;
 /// The longest way out of a hex's middle that is surely in the hex.
 const INSIDE: f32 = 30.;
-/// How long a ripple lasts, in seconds, and how far out it goes.
-const RIPPLE: [f32; 2] = [3., 9.];
+/// How long a ripple lasts, in seconds.
+const RIPPLE: f32 = 3.;
 /// A fish shorter than this many device pixels is no longer a fish. Nor does it ask for frames.
 const LEAST: f32 = 7.;
 
@@ -143,13 +143,15 @@ impl Haunt {
         let every = 14. + 9. * luck(self.tile, 3);
         let since = seconds + every * luck(self.tile, 4);
         let age = since.rem_euclid(every);
-        if seconds > 0. && age < RIPPLE[0] {
-            let (at, turn) = self.at(self.come(seconds - age), 0.);
+        if seconds > 0. && age < RIPPLE {
+            let ([x, y], turn) = self.at(self.come(seconds - age), 0.);
+            // Halfway in from the school's way, so that all of it stays on this hex's open water.
+            let [a, b] = self.middle;
             rows.push(Row {
-                at: [at[0], at[1], SEA],
+                at: [(a + x) / 2., (b + y) / 2., SEA],
                 turn,
-                long: RIPPLE[1],
-                beat: age / RIPPLE[0],
+                long: 0.5 * self.wide + 2.,
+                beat: age / RIPPLE,
                 pale: 0.,
                 ripple: 1.,
             });
@@ -339,6 +341,13 @@ mod tests {
             .collect();
         let share = ripples.len() as f32 / (8. * 120.);
         assert!((0.08..0.25).contains(&share), "{share}");
+        for r in &ripples {
+            let from = (r.at[0] - HAUNT.middle[0]).hypot(r.at[1] - HAUNT.middle[1]);
+            assert!(
+                from + r.long < HAUNT.wide + 0.4 * BESIDE,
+                "{r:?} leaves the open water"
+            );
+        }
         for pair in ripples.windows(2).filter(|p| p[1].beat > p[0].beat) {
             let [a, b] = [pair[0].at, pair[1].at];
             assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.05, "{a:?} {b:?}");

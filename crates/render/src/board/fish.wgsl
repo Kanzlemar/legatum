@@ -32,12 +32,12 @@ struct Fish {
     if v.own.w > .5 {
         // Two low rings that spread and die away. The side toward the sun is a little paler and the other a little darker.
         let d = length(v.at);
-        let out = v.own.x*.82*sqrt(v.own.y);
+        let out = v.own.x*.85*pow(v.own.y,.7);
         let wave = exp(-pow((d-out)/.75,2.))+.6*exp(-pow((d-.6*out)/.6,2.));
         let side = dot(v.at,normalize(board.sun.xy))/max(d,.01);
-        let life = smoothstep(0.,.08,v.own.y)*pow(1.-v.own.y,1.5);
-        let color = mix(vec3(.10,.21,.24),vec3(.56,.72,.71),smoothstep(-.3,.3,side));
-        return vec4(color,.34*wave*life*clear*(.35+.65*abs(side))*(1.-smoothstep(.5,1.5,pixel)));
+        let life = smoothstep(0.,.08,v.own.y)*(1.-v.own.y);
+        let color = mix(vec3(.09,.22,.26),vec3(.62,.78,.77),smoothstep(-.3,.3,side));
+        return vec4(color,.85*wave*life*clear*(.35+.65*abs(side))*(1.-smoothstep(.5,1.5,pixel)));
     }
     // The water bends the light a little.
     let shake = .012*sin(vec2(1.9,1.4)*v.p.yx+vec2(1.1,.8)*board.seconds);
