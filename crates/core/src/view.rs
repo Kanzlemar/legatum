@@ -965,6 +965,12 @@ pub struct CityDetail {
     /// Every tile the city owns, its centre included. Those within `data::CITY_WORK_RADIUS`
     /// are worked (`yields.worked`, plus the centre); the rest only block rivals.
     pub territory: Vec<Hex>,
+    /// Tiles claimed by population growth, in claim order (purchased tiles and the founding ring
+    /// are excluded). Present only when `CityDetail` is populated in full views (the city's owner
+    /// in a seated player view, or every city in an omniscient observer view); empty in decision
+    /// and tactical views.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grown_tiles: Vec<Hex>,
     /// The tile the city claims when it next grows (`rules::cities::next_claim`), or None
     /// when no unowned tile touches its territory.
     pub next_claim: Option<ClaimPreview>,
@@ -1807,6 +1813,10 @@ pub struct PlayerView {
     pub turn_limit: Option<u32>,
     pub me: PlayerId,
     pub team: TeamId,
+    /// True for an omniscient spectator view (`observer_view` / `observer_view_for`), where
+    /// `me` and `team` stay anchored on a perspective seat rather than an active seated player.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observer: bool,
     pub width: i32,
     pub height: i32,
     /// Row-major, same indexing as the map.
@@ -2116,6 +2126,7 @@ impl PlayerView {
             turn_limit: self.turn_limit,
             me: self.me,
             team: self.team,
+            observer: self.observer,
             width: self.width,
             height: self.height,
             tiles: self.tiles.clone(),
@@ -3316,6 +3327,7 @@ fn tactical_city_detail(state: &GameState, c: &City) -> CityDetail {
         unavailable: Vec::new(),
         production_banked: Vec::new(),
         territory: Vec::new(),
+        grown_tiles: Vec::new(),
         next_claim: None,
         tile_base_price: 0,
         buyable_tiles: Vec::new(),
@@ -3889,6 +3901,7 @@ fn build_player_view(
             turn_limit: state.setup.turn_limit,
             me,
             team,
+            observer: false,
             width: state.map.width,
             height: state.map.height,
             tiles,
@@ -4134,6 +4147,7 @@ fn build_player_view(
         turn_limit: state.setup.turn_limit,
         me,
         team,
+        observer: false,
         width: state.map.width,
         height: state.map.height,
         tiles,
@@ -4400,6 +4414,7 @@ pub fn observer_view_for(state: &GameState, perspective: PlayerId) -> PlayerView
     let mut diplomacy = (*view.diplomacy).clone();
     diplomacy.met = teams.into_iter().filter(|&t| t != view.team).collect();
     view.diplomacy = diplomacy.into();
+    view.observer = true;
     view
 }
 
@@ -5163,6 +5178,11 @@ fn city_detail(
         unavailable,
         production_banked: c.production_banked.clone(),
         territory,
+        grown_tiles: if full {
+            c.grown_tiles.clone()
+        } else {
+            Vec::new()
+        },
         next_claim: claims
             .and_then(|claims| crate::rules::cities::next_claim_among(state, c, claims))
             .map(|tile| ClaimPreview {
