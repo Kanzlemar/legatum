@@ -1873,6 +1873,57 @@ mod tests {
     }
 
     #[test]
+    fn only_a_visible_breathing_figure_asks_for_another_frame() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let format = TextureFormat::Rgba8Unorm;
+        let mut board = Board::new(d, format);
+        let screen = gpu::Picture {
+            label: "standing figure",
+            size: [128, 128, 1],
+            mips: 1,
+            samples: 1,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+        }
+        .make(d)
+        .create_view(&Default::default());
+        for name in ["unit-foot", "unit-gun"] {
+            board
+                .install_pack(d, q, name, &pack::files(name), &|_, _, _| Ok(()))
+                .unwrap();
+        }
+        let [x, y] = geom::center(2, 4);
+        let mut draw = |kind: &str, visible: bool, aim, seconds| {
+            let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": [8, 8],
+                "tiles": vec![("Plains",visible,0);64], "wonders": []});
+            board.update(d, &land.to_string()).unwrap();
+            let units = serde_json::json!([0, [{"id": 1, "kind":kind, "color":[20,80,100,255]}]]);
+            board.update_units(&units.to_string()).unwrap();
+            board.pose_units(&[0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y]);
+            board.set_view(aim, 1., 90., 0., [128., 128.]).unwrap();
+            board.draw(d, q, &screen, [128, 128], seconds);
+            (
+                board.ambient(),
+                !board.crowds[0].is_empty(),
+                !board.crowds[1].is_empty(),
+            )
+        };
+        // Request, eye pass, shadow pass. Pan east so only the sun sees the figure.
+        assert_eq!(draw("Spearman", true, [x, y], 1.), (true, true, true));
+        assert_eq!(
+            draw("Spearman", true, [x + 122., y - 45.], 2.),
+            (false, false, true)
+        );
+        assert_eq!(draw("Spearman", true, [x, y], 0.), (false, true, true));
+        assert_eq!(draw("FieldCannon", true, [x, y], 3.), (false, true, true));
+        assert_eq!(draw("Spearman", false, [x, y], 4.), (false, false, false));
+    }
+
+    #[test]
     fn another_seat_that_knows_no_land_sees_no_bridge_of_the_last() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {

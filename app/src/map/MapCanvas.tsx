@@ -1480,7 +1480,9 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       const idleLife = !still;
       const spriteIdleActive = idleLife && spriteEnabled && spriteCfg.idle && spriteIdleInView;
       const tableIdle = onTable && (idleInView || cam.current.table!.board.ambient);
-      const idleTick = idleLife && (idleInView || tableIdle || spriteIdleActive) && t - lastIdle > 1000 / IDLE_FPS;
+      // Breathing alone needs fewer pictures. Water and sprites keep their usual rate on the same clock.
+      const idleRate = tableIdle && !idleInView && !spriteIdleActive ? 4 : IDLE_FPS;
+      const idleTick = idleLife && (idleInView || tableIdle || spriteIdleActive) && t - lastIdle > 1000 / idleRate;
       if (idleTick) lastIdle = t;
       // Damaged cities smoulder while Map animations are on (about 20 frames a second is enough for smoke).
       let smoulderTick = false;

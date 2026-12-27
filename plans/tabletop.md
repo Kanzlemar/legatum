@@ -80,3 +80,6 @@ The page combines those requests with water on its existing slow idle tick.
 Foot soldiers and riders breathe at slightly different rates. The renderer makes two variations of their standing pose
 when the pack loads. Both leave the legs and stone untouched. Guns, vehicles, ships and the rigid mounts stay still.
 A follow-up can give each class its own authored standing clip.
+
+Visible water keeps the shared 8 Hz cadence. On a dry board, a breathing figure requests only 4 Hz on that
+same clock. A page without a visible effect can rest.
