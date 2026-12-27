@@ -1756,7 +1756,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         placeInspector.current?.();
         // Once the camera rests, the hover card, route preview and hover mark follow what is now under a still mouse.
         clearTimeout(settled);
-        settled = setTimeout(() => setHover((h) => h && { hex: targetAtScreen(mouseAt.current.x, mouseAt.current.y) }), 120);
+        settled = setTimeout(() => setHover((h) => h && { hex: hoverAtScreen(mouseAt.current.x, mouseAt.current.y) }), 120);
       }
       // Terrain chunks still rendering, or fonts and icons arriving: keep drawing.
       // A clipped frame that finished a chunk, or settled on another zoom level, has shown it in its boxes only.
@@ -1866,6 +1866,18 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     if (pickerOpen()) return hexAtScreen(sx, sy);
     return badgeAt(sx, sy)?.hex ?? liftedHits.current.findLast(({ rect: r }) => sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h)?.hex
       ?? hexAtScreen(sx, sy);
+  };
+  // What a right-click there gives the selected unit an order for. A badge stands over the tiles behind its unit, so only one
+  // the unit could attack takes the order: its own and its friends' let it through to the tile the player points at.
+  const orderAtScreen = (sx: number, sy: number): Hex => {
+    const badge = badgeAt(sx, sy), v = useGame.getState().views?.[useGame.getState().seat];
+    const through = badge && v && !(selectedOwnUnit()?.military && (enemyAt(v, badge.hex) || peacefulAt(v, badge.hex)));
+    return through ? hexAtScreen(sx, sy) : targetAtScreen(sx, sy);
+  };
+  // What the mouse is over. Over the selected unit's own badge the map shows the order a right-click would give.
+  const hoverAtScreen = (sx: number, sy: number): Hex => {
+    const own = selectedOwnUnit();
+    return own && badgeAt(sx, sy)?.id === own.id ? orderAtScreen(sx, sy) : targetAtScreen(sx, sy);
   };
 
   const local = (e: { clientX: number; clientY: number }) => {
@@ -2117,7 +2129,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   // inside it: on a crowded late-game map that per-pixel work made hover and clicks lag.
   const updateMouseHover = (point: Point) => {
     mouseAt.current = point;
-    const h = targetAtScreen(point.x, point.y);
+    const h = hoverAtScreen(point.x, point.y);
     if (!hover || !hexEq(hover.hex, h)) setHover({ hex: h });
   };
 
@@ -2173,8 +2185,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     resetTouch();
     const p = local(e);
     // Shift+right-click adds a stop to the route; a plain right-click plans the whole route.
-    if (e.shiftKey) addWaypointSelected(targetAtScreen(p.x, p.y));
-    else moveSelected(targetAtScreen(p.x, p.y));
+    if (e.shiftKey) addWaypointSelected(orderAtScreen(p.x, p.y));
+    else moveSelected(orderAtScreen(p.x, p.y));
   };
 
   const lastPinchWheel = useRef(-Infinity);

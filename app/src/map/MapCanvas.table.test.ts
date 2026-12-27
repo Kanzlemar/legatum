@@ -203,6 +203,23 @@ it('a badge picks its own unit, whatever hex is behind it', () => {
   expect(useGame.getState().selection).toEqual({ kind: 'unit', id: own.id });
 });
 
+it.each(['its own', "a friend's", "an enemy's"])('a right-click through %s badge orders the selected unit to the tile behind, and only an attack stops at the badge', (whose) => {
+  const land = { q: 7, r: 9 }, p = hook().toScreen(land), unit = { 'its own': own, "a friend's": other, "an enemy's": enemy }[whose]!;
+  vi.mocked(draw).mockReturnValue({ ...drawn, unitHits: [{ id: unit.id, hex: unit.pos, rect: { x: p.x - 8, y: p.y - 8, w: 16, h: 16 } }] } as never);
+  const [view] = useGame.getState().views!, foe = view.players.find((p) => p.team !== view.team)!.id;
+  const armed = view.units.map((u) => u.id === own.id ? { ...u, kind: 'Spearman' as const, military: true } : u.id === enemy.id ? { ...u, owner: foe } : u);
+  act(() => { useGame.setState({ views: [{ ...view, units: armed }], selection: { kind: 'unit', id: own.id } }); hook().redraw(); });
+  frame();
+  press('pointermove', p.x, p.y);
+  frame();
+  // The route the map shows before the click is the one it gives. A friend's badge shows what a left click would pick.
+  expect(vi.mocked(draw).mock.lastCall![1].hover).toEqual(whose === 'its own' ? land : unit.pos);
+  press('pointerdown', p.x, p.y, { button: 2 }); press('pointerup', p.x, p.y, { button: 2 });
+  act(() => { map.dispatchEvent(new MouseEvent('contextmenu', { clientX: p.x, clientY: p.y, button: 2, bubbles: true, cancelable: true })); });
+  // An enemy at Peace asks for War first, so there is no order yet.
+  expect(useGame.getState().orders[0]).toEqual(whose === "an enemy's" ? [] : [{ type: 'MoveUnit', unit: own.id, to: land }]);
+});
+
 it.each([['Turn left', 50, 30], ['Turn right', 50, -30], ['View from above', 60, 0], ['View from the side', 40, 0]])('its %s button leans it to %i and turns it to %i', (name, lean, turn) => {
   act(() => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === name)!.click());
   expect(useStance.getState().stance).toEqual({ lean, turn });
