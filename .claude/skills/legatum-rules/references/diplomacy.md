@@ -338,7 +338,7 @@ says whether it is on.
     asymmetric `70%` incoming / `100%` outgoing GPT spread (`trade_gpt_value`: `21` vs `30` lump Gold per GPT) and
     applies `loan_allowed` to any lump-Gold outlay exceeding valued inbound goods. Active invasion targets
     (`deals.rs::is_active_invasion_target`, covering routed war plans, offensive `Operation` targets, active
-    `Campaign`s, `diplomatic_target`, live `strike_against`, and Sparta expedition targets; Refs #3463) are refused
+    `Campaign`s, `diplomatic_target`, and peacetime `strike_against` / Sparta expedition targets; Refs #3463) are refused
     lump-Gold loans (`loan_allowed`), outgoing-GPT standalone `Trade` deals (`deal_response_with_veto`, shared with
     `suggest_deal_gold` quotes), Hard coalition `GiveGold` gifts (`plan_coalition_gift`), and proactive trade buys
     (`plan_trade_offers`). Proactively (`plan_trade_offers`,

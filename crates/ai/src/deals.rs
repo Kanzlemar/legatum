@@ -729,10 +729,10 @@ impl Planner<'_> {
 
     /// Whether `other` is currently our active military / invasion target: our routed war plan
     /// (`Campaign`, `Contain`, or `Snipe`), running offensive `Operation` (`Strike` or `Pin` war
-    /// plan), active `Campaign`, `diplomatic_target`, live `strike_against`, or Sparta expedition
-    /// target. Used to prevent lending lump Gold, committing outgoing GPT in standalone trades,
-    /// sending proactive trade-buy offers, or gifting coalition Gold to a team we are preparing
-    /// to invade or contain.
+    /// plan), active `Campaign`, `diplomatic_target`, or (at peace) `strike_against` / Sparta
+    /// expedition target. Used to prevent lending lump Gold, committing outgoing GPT in standalone
+    /// trades, sending proactive trade-buy offers, or gifting coalition Gold to a team we are
+    /// preparing to invade or contain.
     pub(crate) fn is_active_invasion_target(&self, other: TeamId) -> bool {
         let v = self.view();
         if self.routed_plan().and_then(|p| p.kind.war_target()) == Some(other) {
