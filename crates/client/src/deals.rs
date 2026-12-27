@@ -208,7 +208,25 @@ pub fn promised_gpt(view: &PlayerView, orders: &[Order]) -> i32 {
 
 /// Gold a turn left to promise: the positive net income less what queued orders promise (TS `freeGpt`).
 pub fn free_gpt(view: &PlayerView, orders: &[Order]) -> i32 {
-    (view.economy.gold_per_turn.total - promised_gpt(view, orders)).max(0)
+    // Net income already includes connected payments. A suspended payment is
+    // still promised, even though it won't leave the treasury this turn.
+    let suspended = view
+        .diplomacy
+        .gpt_deals
+        .iter()
+        .filter(|g| {
+            g.from == view.me
+                && g.turns_left > 0
+                && !view.diplomacy.commercial_partners.contains(&g.to)
+        })
+        .map(|g| g.gold_per_turn)
+        .fold(0_i32, i32::saturating_add);
+    view.economy
+        .gold_per_turn
+        .total
+        .saturating_sub(suspended)
+        .saturating_sub(promised_gpt(view, orders))
+        .max(0)
 }
 
 /// A forecast line under a term of an offer we are making; `error` when it can't be sent so.
@@ -657,9 +675,8 @@ pub fn ai_deal_target_for_terms(
     resources: &[ResourceTerm],
 ) -> Option<PlayerId> {
     let base = ai_deal_target(view, team)?;
-    if resources.is_empty() {
-        return Some(base);
-    }
+    // Food and Gold also need a road. Prefer a connected responder even
+    // without resource leases, retaining the fallback for diplomacy alone.
     Some(
         eligible_team_recipients(view, team, resources)
             .iter()

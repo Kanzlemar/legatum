@@ -858,6 +858,10 @@ fn taken_on(state: &GameState, c: &City, turn: u32) -> bool {
 /// Full detail, only for this player's own cities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CityDetail {
+    /// Net Food change from the road network, included in yields. Tribute
+    /// uses the local balance because it suspends sharing.
+    #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
+    pub shared_food: i32,
     /// The owner took this city from another founder, so a Raze control is relevant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub captured: bool,
@@ -3122,6 +3126,7 @@ enum BuildMode {
 
 fn tactical_city_detail(state: &GameState, c: &City) -> CityDetail {
     CityDetail {
+        shared_food: 0,
         captured: c.founder != c.owner,
         original_capital: c.original_capital,
         former_owner: (c.founder != c.owner).then(|| crate::rules::cities::former_owner(state, c)),
@@ -3321,6 +3326,13 @@ fn build_player_view(
             let wonders = economy::map_wonders(state);
             return economy::player_income_with_exports(state, me, &wonders, &corridor_out);
         }
+        if state
+            .diplomacy
+            .as_ref()
+            .is_some_and(|d| !d.gpt_deals.is_empty())
+        {
+            return economy::player_income_visible(state, me);
+        }
         let cached = public
             .player_incomes
             .get(me.0 as usize)
@@ -3341,7 +3353,7 @@ fn build_player_view(
     let gold_per_turn = income.as_ref().map_or(0, |i| i.gold.total);
     // Counted against the forecast's unit total, like a build card's upkeep preview.
     let disband_saves = full.then(|| economy::disband_upkeep_saving(state, me, military_units));
-    let supply = (mode != BuildMode::Map).then(|| crate::resources::ViewSupply::new(state, me));
+    let supply = (mode != BuildMode::Map).then(|| crate::resources::ViewSupply::visible(state, me));
     let tile_count = state.map.tiles.len();
     let mut own_city_count: usize = 0;
     let blocked_hexes: Vec<bool> = if tactical {
@@ -4513,7 +4525,14 @@ fn city_detail(
     };
     let mut yields =
         economy::city_yields_for_item_with_export(state, c, c.producing, &base, full, corridor_out);
-    let apply_food = |y: &mut economy::CityYields| {
+    let apply_food = |y: &mut economy::CityYields, item: Option<ProductionItem>| {
+        // A switch away from Grow must not turn imports into build progress.
+        if item.is_some_and(|i| {
+            crate::rules::cities::egypt_building(state, c, i)
+                && economy::production_check::<economy::Blocked>(state, c, i, false).is_none()
+        }) {
+            return;
+        }
         if shared_food != 0 {
             y.total.food += shared_food;
             if full {
@@ -4533,11 +4552,11 @@ fn city_detail(
     if !full && corridor_out == 0 {
         item_yields_cache[slot_of(c.producing)] = Some((yields.total, yields.focus));
     }
-    apply_food(&mut yields);
+    apply_food(&mut yields, c.producing);
     let mut yields_for = |item: Option<ProductionItem>| -> economy::CityYields {
         if full {
             let mut y = economy::city_yields_for_item(state, c, item, &base, true);
-            apply_food(&mut y);
+            apply_food(&mut y, item);
             return y;
         }
         let (total, focus) = *item_yields_cache[slot_of(item)].get_or_insert_with(|| {
@@ -4551,7 +4570,7 @@ fn city_detail(
             focus,
             focus_reason: String::new(),
         };
-        apply_food(&mut y);
+        apply_food(&mut y, item);
         y
     };
     // Only a human's panel and map show tile prices and next-claim previews; the AI never buys
@@ -4842,6 +4861,7 @@ fn city_detail(
         }
     };
     CityDetail {
+        shared_food,
         captured: c.founder != c.owner,
         original_capital: crate::rules::cities::is_original_capital(state, c),
         former_owner: (c.founder != c.owner).then(|| crate::rules::cities::former_owner(state, c)),

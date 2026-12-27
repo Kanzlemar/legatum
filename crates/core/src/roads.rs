@@ -214,31 +214,46 @@ impl CommercialSight {
         a: PlayerId,
         b: PlayerId,
     ) -> Vec<Option<usize>> {
+        self.networks(state, Some((a, b)))
+    }
+
+    /// Roads remain physically linked while a war or a raider suspends deliveries.
+    pub(crate) fn physical_components(&self, state: &GameState) -> Vec<Option<usize>> {
+        self.networks(state, None)
+    }
+
+    fn networks(
+        &self,
+        state: &GameState,
+        parties: Option<(PlayerId, PlayerId)>,
+    ) -> Vec<Option<usize>> {
         let map = &state.map;
         let mut components = vec![None; map.len()];
-        if !map.has_roads() || state.at_war(a, b) {
+        if !map.has_roads() || parties.is_some_and(|(a, b)| state.at_war(a, b)) {
             return components;
         }
         let sight = self.0.as_ref().map(|(p, v)| (state.player(*p), v));
         let mut closed = crate::bitset::BitSet::new(map.len());
-        for u in state.units.values() {
-            if crate::rules::is_military(u.kind)
-                && let Some(i) = map.index(u.pos)
-                && map.tiles[i].is_road()
-                && (crate::rules::is_threat(state, a, u.owner)
-                    || crate::rules::is_threat(state, b, u.owner))
-                && sight.as_ref().is_none_or(|(p, visible)| {
-                    visible.get(i) || crate::visibility::attack_revealed_to(state, p.team, u)
-                })
-            {
-                closed.set(i);
+        if let Some((a, b)) = parties {
+            for u in state.units.values() {
+                if crate::rules::is_military(u.kind)
+                    && let Some(i) = map.index(u.pos)
+                    && map.tiles[i].is_road()
+                    && (crate::rules::is_threat(state, a, u.owner)
+                        || crate::rules::is_threat(state, b, u.owner))
+                    && sight.as_ref().is_none_or(|(p, visible)| {
+                        visible.get(i) || crate::visibility::attack_revealed_to(state, p.team, u)
+                    })
+                {
+                    closed.set(i);
+                }
             }
         }
         for (i, tile) in map.tiles.iter().enumerate() {
             if !tile.is_road()
-                || tile
-                    .owner
-                    .is_some_and(|o| state.at_war(a, o) || state.at_war(b, o))
+                || tile.owner.is_some_and(|o| {
+                    parties.is_some_and(|(a, b)| state.at_war(a, o) || state.at_war(b, o))
+                })
                 || sight.as_ref().is_some_and(|(p, visible)| {
                     !visible.get(i)
                         && !p.explored.get(i)
@@ -305,7 +320,7 @@ pub fn commercial_connected_visible(
     commercial_connected_inner(state, a, b, Some(viewer))
 }
 
-fn commercial_connected_inner(
+pub(crate) fn commercial_connected_inner(
     state: &GameState,
     a: PlayerId,
     b: PlayerId,
@@ -637,14 +652,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn peaceful_transit_needs_no_treaty_and_a_detour_restores_both_halves_of_trade() {
-        let mut s = trade_world();
-        let hub = at(3, 6);
-        let destination = at(15, 6);
-        let pass = at(9, 6);
-        s.map.get_mut(pass).unwrap().owner = Some(P2);
-        s.map.get_mut(hub).unwrap().resource = Some(Resource::Iron);
+    fn add_iron_sale(s: &mut GameState) {
+        s.player_mut(P1).gold = 20;
+        s.map.get_mut(at(3, 6)).unwrap().resource = Some(Resource::Iron);
         for p in [P0, P1] {
             s.player_mut(p)
                 .techs
@@ -664,6 +674,58 @@ mod tests {
             gold_per_turn: 4,
             turns_left: 10,
         });
+    }
+
+    #[test]
+    fn hidden_interdiction_stops_settlement_but_not_the_buyers_forecast() {
+        let mut s = trade_world();
+        connect(&mut s.map, at(3, 6), &[at(15, 6)]);
+        transit_war(&mut s);
+        add_iron_sale(&mut s);
+        for i in 0..s.map.len() {
+            s.player_mut(P1).explored.set(i);
+        }
+        let before = crate::player_view(&s, P1);
+        assert_eq!(
+            before.diplomacy.effective_resource_transfers,
+            vec![(P0, Resource::Iron, 1)]
+        );
+        crate::game::spawn_unit(&mut s, P2, UnitKind::Spearman, at(9, 6));
+        let fog = crate::player_view(&s, P1);
+        assert_eq!(fog.economy.gold_per_turn, before.economy.gold_per_turn);
+        assert_eq!(
+            fog.diplomacy.effective_resource_transfers,
+            before.diplomacy.effective_resource_transfers
+        );
+        assert_eq!(fog.supply, before.supply);
+        assert_eq!(crate::economy::effective_gpt_transfers(&s, |_| 20), vec![0]);
+        assert!(crate::resources::effective_resource_transfers(&s).is_empty());
+        crate::game::spawn_unit(&mut s, P1, UnitKind::Scout, at(10, 6));
+        let seen = crate::player_view(&s, P1);
+        assert!(seen.diplomacy.effective_resource_transfers.is_empty());
+        assert_eq!(
+            seen.economy.gold_per_turn,
+            crate::economy::player_income(&s, P1).gold
+        );
+        assert_eq!(
+            seen.supply
+                .iter()
+                .find(|s| s.resource == Resource::Iron)
+                .unwrap()
+                .supplied
+                .total,
+            0
+        );
+    }
+
+    #[test]
+    fn peaceful_transit_needs_no_treaty_and_a_detour_restores_both_halves_of_trade() {
+        let mut s = trade_world();
+        let hub = at(3, 6);
+        let destination = at(15, 6);
+        let pass = at(9, 6);
+        s.map.get_mut(pass).unwrap().owner = Some(P2);
+        add_iron_sale(&mut s);
         let check = |s: &GameState, open: bool| {
             for (a, b) in [(P0, P1), (P1, P0)] {
                 assert_eq!(commercial_connected(s, a, b), open);

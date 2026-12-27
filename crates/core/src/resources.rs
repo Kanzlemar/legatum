@@ -405,6 +405,20 @@ pub fn deposits(state: &GameState, p: PlayerId) -> Vec<Deposit> {
 pub fn effective_resource_transfers(
     state: &GameState,
 ) -> Vec<(PlayerId, PlayerId, Resource, i32, u32)> {
+    resource_transfers(state, None)
+}
+
+pub(crate) fn effective_resource_transfers_visible(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Vec<(PlayerId, PlayerId, Resource, i32, u32)> {
+    resource_transfers(state, Some(viewer))
+}
+
+fn resource_transfers(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> Vec<(PlayerId, PlayerId, Resource, i32, u32)> {
     let Some(d) = state.diplomacy.as_ref() else {
         return Vec::new();
     };
@@ -425,7 +439,7 @@ pub fn effective_resource_transfers(
             || !known_to(deal.resource, &from.techs)
             || !known_to(deal.resource, &to.techs)
             || levied(state, deal.from, deal.resource)
-            || !crate::roads::commercial_connected(state, deal.from, deal.to)
+            || !crate::roads::commercial_connected_inner(state, deal.from, deal.to, viewer)
         {
             continue;
         }
@@ -486,7 +500,16 @@ pub fn effective_resource_transfers(
 /// Net strategic supply gained (positive) or exported (negative) by `p` from active resource
 /// supply leases.
 pub fn net_resource_transfer(state: &GameState, p: PlayerId, resource: Resource) -> i32 {
-    effective_resource_transfers(state)
+    net_transfer(state, p, resource, None)
+}
+
+fn net_transfer(
+    state: &GameState,
+    p: PlayerId,
+    resource: Resource,
+    viewer: Option<PlayerId>,
+) -> i32 {
+    resource_transfers(state, viewer)
         .into_iter()
         .filter(|(_, _, r, _, _)| *r == resource)
         .fold(0, |acc, (from, to, _, amount, _)| {
@@ -513,11 +536,29 @@ pub fn remaining_deposit_supply(state: &GameState, p: PlayerId, resource: Resour
 /// Spare strategic supply `p` can commit to a new outgoing lease: must be both spare after own
 /// users/builds and backed by `p`'s own unexported deposits (imported supply cannot be re-exported).
 pub fn exportable_spare(state: &GameState, p: PlayerId, resource: Resource) -> i32 {
+    exportable_spare_inner(state, p, resource, None)
+}
+
+pub(crate) fn exportable_spare_visible(
+    state: &GameState,
+    p: PlayerId,
+    resource: Resource,
+    viewer: PlayerId,
+) -> i32 {
+    exportable_spare_inner(state, p, resource, Some(viewer))
+}
+
+fn exportable_spare_inner(
+    state: &GameState,
+    p: PlayerId,
+    resource: Resource,
+    viewer: Option<PlayerId>,
+) -> i32 {
     let own = remaining_deposit_supply(state, p, resource);
     if own == 0 {
         return 0;
     }
-    let imported: i32 = effective_resource_transfers(state)
+    let imported: i32 = resource_transfers(state, viewer)
         .into_iter()
         .filter(|(_, to, r, _, _)| *to == p && *r == resource)
         .map(|(_, _, _, amount, _)| amount)
@@ -659,7 +700,14 @@ pub(crate) fn exportable_spare_all(
                 - used[idx][r as usize]
                 - reserved_counts[idx][r as usize];
             counts[r as usize] = sp.clamp(0, rem_dep);
-            debug_assert_eq!(counts[r as usize], exportable_spare(state, p.id, r));
+            // A visible transfer snapshot may differ from omniscient settlement.
+            if state
+                .diplomacy
+                .as_ref()
+                .is_none_or(|d| d.resource_deals.is_empty())
+            {
+                debug_assert_eq!(counts[r as usize], exportable_spare(state, p.id, r));
+            }
         }
         out.insert(p.id, counts);
     }
@@ -692,7 +740,7 @@ pub fn public_spare_supply(
     let target_techs = &state.player(target).techs;
     for r in Resource::STRATEGIC {
         if known_to(r, viewer_techs) && known_to(r, target_techs) {
-            out.insert(r, exportable_spare(state, target, r));
+            out.insert(r, exportable_spare_visible(state, target, r, viewer));
         }
     }
     out
@@ -701,10 +749,19 @@ pub fn public_spare_supply(
 /// Total supply of `resource` this empire has (own deposits plus active trade leases): nothing
 /// while a Levy holds the resource (`objectives::Levy`).
 pub fn supplied(state: &GameState, p: PlayerId, resource: Resource) -> i32 {
+    supply_for(state, p, resource, None)
+}
+
+pub(crate) fn supply_for(
+    state: &GameState,
+    p: PlayerId,
+    resource: Resource,
+    viewer: Option<PlayerId>,
+) -> i32 {
     if levied(state, p, resource) {
         return 0;
     }
-    (supplied_ignoring_levy(state, p, resource) + net_resource_transfer(state, p, resource)).max(0)
+    (supplied_ignoring_levy(state, p, resource) + net_transfer(state, p, resource, viewer)).max(0)
 }
 
 /// Whether a Levy in force holds `resource` for this empire.
@@ -1053,6 +1110,14 @@ pub(crate) struct ViewSupply {
 
 impl ViewSupply {
     pub(crate) fn new(state: &GameState, player: PlayerId) -> Self {
+        Self::build(state, player, None)
+    }
+
+    pub(crate) fn visible(state: &GameState, player: PlayerId) -> Self {
+        Self::build(state, player, Some(player))
+    }
+
+    fn build(state: &GameState, player: PlayerId, viewer: Option<PlayerId>) -> Self {
         let mut supplied_counts = [0; Resource::ALL.len()];
         let mut used_counts = [0; Resource::ALL.len()];
         let mut reserved_counts = [0; Resource::ALL.len()];
@@ -1093,7 +1158,7 @@ impl ViewSupply {
             }
         }
         // Active strategic resource leases (exports capped at own deposit supply).
-        for (from, to, resource, amount, _) in effective_resource_transfers(state) {
+        for (from, to, resource, amount, _) in resource_transfers(state, viewer) {
             if to == player {
                 supplied_counts[resource as usize] += amount;
             }
@@ -1190,7 +1255,13 @@ impl ViewSupply {
             - self.in_use[resource as usize]
             - self.reserved[resource as usize]
             + returned;
-        debug_assert_eq!(cached, spare(state, player, resource, except));
+        if state
+            .diplomacy
+            .as_ref()
+            .is_none_or(|d| d.resource_deals.is_empty())
+        {
+            debug_assert_eq!(cached, spare(state, player, resource, except));
+        }
         cached
     }
 }
@@ -2149,7 +2220,7 @@ pub(crate) fn supply_views_detail(
                 vs
             }
             None => {
-                owned_supply = ViewSupply::new(state, p);
+                owned_supply = ViewSupply::visible(state, p);
                 &owned_supply
             }
         };
@@ -2196,7 +2267,7 @@ pub(crate) fn supply_views_detail(
         }
     };
     let users = current_users(state, p);
-    let transfers = effective_resource_transfers(state);
+    let transfers = effective_resource_transfers_visible(state, p);
     Resource::STRATEGIC
         .into_iter()
         .map(|resource| {

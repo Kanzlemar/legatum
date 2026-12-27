@@ -142,6 +142,14 @@ impl IndustrySupply {
 
 /// Compute continuous Steel and Machines supply for `player`.
 pub fn supply_summary(state: &GameState, player: PlayerId) -> IndustrySupply {
+    supply_summary_for(state, player, None)
+}
+
+fn supply_summary_for(
+    state: &GameState,
+    player: PlayerId,
+    viewer: Option<PlayerId>,
+) -> IndustrySupply {
     let mut factory_cities: Vec<CityId> = state
         .cities_of(player)
         .filter(|c| city_has_working_factory(state, c))
@@ -149,7 +157,7 @@ pub fn supply_summary(state: &GameState, player: PlayerId) -> IndustrySupply {
         .collect();
     factory_cities.sort();
     let steel_supply = factory_cities.len() as i32 * STEEL_PER_FACTORY;
-    let oil_supply = resources::supplied(state, player, Resource::Oil);
+    let oil_supply = resources::supply_for(state, player, Resource::Oil, viewer);
     let machines_supply = steel_supply.min(oil_supply);
 
     let ground_used = state
@@ -592,7 +600,7 @@ pub(crate) fn view_with_vision(
     visible: &crate::bitset::BitSet,
     wonders: Option<&[(usize, crate::wonders::Wonder)]>,
 ) -> IndustryView {
-    let summary = supply_summary(state, player);
+    let summary = supply_summary_for(state, player, Some(player));
     let active_corridors = if state.map.has_roads() && summary.steel_spare() > 0 {
         let owned_wonders;
         let wonders = match wonders {

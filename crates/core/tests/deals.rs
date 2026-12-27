@@ -1646,3 +1646,122 @@ fn war_with_a_transit_country_suspends_grain_until_the_route_reopens() {
     }
     assert_eq!(food::effective_food_transfers(&blocked), vec![transfer]);
 }
+
+#[test]
+fn separate_food_networks_can_promise_their_own_surplus() {
+    let mut s = game(3, true);
+    let seller = PlayerId(0);
+    let settler = spawn_unit(&mut s, seller, UnitKind::Settler, h(15, 11));
+    rules::cities::found_city(&mut s, settler, &mut vec![]).unwrap();
+    for tile in &mut s.map.tiles {
+        tile.road = 0;
+    }
+    roads::connect(&mut s.map, h(0, 11), &[h(5, 11)]);
+    roads::connect(&mut s.map, h(15, 11), &[h(10, 11)]);
+    for (i, t) in s.map.tiles.iter().enumerate() {
+        if t.is_road() {
+            s.players[0].explored.set(i);
+        }
+    }
+    let a = food::exportable(&s, seller, PlayerId(1));
+    let b = food::exportable(&s, seller, PlayerId(2));
+    assert!(a > 0 && b > 0);
+    assert!(errors(&s, 0, &[grain(1, a), grain(2, b)]).is_empty());
+    let (pending, _) = step(&s, &[(0, vec![grain(1, a)])]);
+    assert!(errors(&pending, 0, &[grain(2, b)]).is_empty());
+}
+
+#[test]
+fn transit_ally_joins_before_the_buyer_pays_for_trade() {
+    // 0 trades with 2 via 1. Declaring war on 3 brings its ally 1 into the war.
+    let (s, _) = deal(&game(4, true), 1, 3, TreatyKind::Alliance, 0);
+    let (before, _) = step(&s, &[(0, vec![propose(2, TreatyKind::Trade, 40)])]);
+    let accept_order = [accept(proposal_id(&before))];
+    let declaration = [war(3)];
+    let mut after = before.clone();
+    let mut events = Vec::new();
+    diplomacy::resolve_boundary(
+        &before,
+        &mut after,
+        &[
+            (PlayerId(0), declaration.as_slice()),
+            (PlayerId(2), accept_order.as_slice()),
+        ]
+        .into_iter()
+        .collect(),
+        None,
+        &mut events,
+    );
+    assert!(after.at_war(PlayerId(0), PlayerId(1)));
+    assert_eq!(
+        after.player(PlayerId(2)).gold,
+        before.player(PlayerId(2)).gold
+    );
+    assert!(events.iter().any(
+        |e| matches!(e,Event::ProposalInvalidated{reason,..} if reason==diplomacy::NO_TRADE_ROUTE)
+    ));
+}
+
+#[test]
+fn a_sale_cannot_supply_food_for_an_offer_accepted_on_that_boundary() {
+    let (before, _) = step(&game(2, true), &[(0, vec![grain(1, 1)])]);
+    let orders = [accept(proposal_id(&before))];
+    let mut after = before.clone();
+    let mut pre_sale = before.clone();
+    for city in pre_sale
+        .cities
+        .values_mut()
+        .filter(|c| c.owner == PlayerId(0))
+    {
+        city.population = 25;
+    }
+    assert_eq!(food::exportable(&pre_sale, PlayerId(0), PlayerId(1)), 0);
+    let mut events = Vec::new();
+    diplomacy::resolve_boundary(
+        &before,
+        &mut after,
+        &[(PlayerId(1), orders.as_slice())].into_iter().collect(),
+        Some(&pre_sale),
+        &mut events,
+    );
+    assert!(after.diplomacy.unwrap().food_deals.is_empty());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,Event::ProposalInvalidated{reason,..} if reason.contains("Food")))
+    );
+}
+
+#[test]
+fn accepting_an_alliance_can_close_an_earlier_trade_offer_before_payment() {
+    // 1 attacks 3. A defensive Alliance with 3 puts 0 at war with its transit country 1.
+    let (s, _) = step(&game(4, true), &[(1, vec![war(3)])]);
+    let (before, _) = step(
+        &s,
+        &[
+            (2, vec![propose(0, TreatyKind::Trade, 40)]),
+            (3, vec![propose(0, TreatyKind::Alliance, 0)]),
+        ],
+    );
+    let proposals = &before.diplomacy.as_ref().unwrap().proposals;
+    assert_eq!(proposals[0].kind, TreatyKind::Trade);
+    assert_eq!(proposals[1].kind, TreatyKind::Alliance);
+    let answers = [accept(proposals[0].id), accept(proposals[1].id)];
+    let mut after = before.clone();
+    let mut events = Vec::new();
+    diplomacy::resolve_boundary(
+        &before,
+        &mut after,
+        &[(PlayerId(0), answers.as_slice())].into_iter().collect(),
+        None,
+        &mut events,
+    );
+    assert!(after.at_war(PlayerId(0), PlayerId(1)));
+    assert_eq!(
+        after.player(PlayerId(2)).gold,
+        before.player(PlayerId(2)).gold
+    );
+    assert!(events.iter().any(
+        |e| matches!(e,Event::ProposalInvalidated{reason,..} if reason==diplomacy::NO_TRADE_ROUTE)
+    ));
+}

@@ -375,7 +375,7 @@ impl Planner<'_> {
     }
 
     /// Positive net Gold per turn available for new GPT deal commitments (excluding open outgoing
-    /// GPT offers on the table and GPT already committed this turn).
+    /// offers, suspended contracts that can resume and commitments made this turn).
     pub(crate) fn available_gpt(&self) -> i32 {
         let v = self.view();
         let pending: i32 = v
@@ -385,7 +385,26 @@ impl Planner<'_> {
             .filter(|p| p.proposer == v.me && p.gold_per_turn > 0)
             .map(|p| p.gold_per_turn)
             .sum();
-        (v.economy.gold_per_turn.total - pending - self.gpt_committed).max(0)
+        // The income forecast excludes payments on interrupted routes. Those
+        // promises still count against our budget when the route reopens.
+        let suspended = v
+            .diplomacy
+            .gpt_deals
+            .iter()
+            .filter(|g| {
+                g.from == v.me
+                    && g.turns_left > 0
+                    && !v.diplomacy.commercial_partners.contains(&g.to)
+            })
+            .map(|g| g.gold_per_turn)
+            .fold(0_i32, i32::saturating_add);
+        v.economy
+            .gold_per_turn
+            .total
+            .saturating_sub(suspended)
+            .saturating_sub(pending)
+            .saturating_sub(self.gpt_committed)
+            .max(0)
     }
 
     /// The Gold a losing AI's Peace offer carries: `TRUCE_OFFER_PERCENT` of its free Gold, at
@@ -702,9 +721,10 @@ impl Planner<'_> {
 
     /// Maximum outgoing GPT this AI will commit in a standalone `TreatyKind::Trade`.
     pub(crate) fn trade_gpt_cap(&self) -> i32 {
-        (self.available_gpt() * TRADE_GPT_PAY_PERCENT / 100)
+        let available = self.available_gpt();
+        (available * TRADE_GPT_PAY_PERCENT / 100)
             .min(TRADE_GPT_PAY_MAX)
-            .min(self.available_gpt())
+            .min(available)
     }
 
     /// Whether this AI is willing to lend lump-sum Gold for 30-turn GPT to `other`.
@@ -871,15 +891,17 @@ impl Planner<'_> {
         let Some(food_value) = self.food_terms_value(other, grain) else {
             return Ok(-100);
         };
-        let goods_net = food_value
-            + if p.resources.is_empty() {
-                0
-            } else {
-                let Some(val) = self.resource_terms_value_gold(p, other) else {
-                    return Ok(-100);
-                };
-                val
+        // Grain can stop arriving as soon as the seller loses its harvest or
+        // breaks the road. It can pay for recurring outflows only, never cash.
+        let grain_credit = |recurring: i32| food_value.min((-recurring).max(0));
+        let goods_net = if p.resources.is_empty() {
+            0
+        } else {
+            let Some(val) = self.resource_terms_value_gold(p, other) else {
+                return Ok(-100);
             };
+            val
+        };
         if p.kind == TreatyKind::Trade {
             if !self.deals_on() {
                 return Ok(-100);
@@ -905,14 +927,16 @@ impl Planner<'_> {
             {
                 return Ok(-100);
             }
-            let net_gold = lump_pays_us + trade_gpt_value(gpt_pays_us) + goods_net;
+            let recurring = trade_gpt_value(gpt_pays_us);
+            let net_gold = lump_pays_us + recurring + goods_net + grain_credit(recurring);
             return if net_gold >= 0 {
                 Ok(net_gold / GOLD_PER_POINT)
             } else {
                 Ok(-100)
             };
         }
-        let pays_us = lump_pays_us + gpt_lump_equivalent(gpt_pays_us) + goods_net;
+        let recurring = gpt_lump_equivalent(gpt_pays_us);
+        let pays_us = lump_pays_us + recurring + goods_net + grain_credit(recurring);
         let fresh_peace_reply = p.kind == TreatyKind::Peace
             && p.from == other
             && p.created_turn + 1 == self.view().turn;
@@ -1104,7 +1128,17 @@ impl Planner<'_> {
                 && !v.diplomacy.food_deals.iter().any(|d| d.to == v.me)
                 && let Some(&other) = teams
                     .iter()
-                    .find(|&&t| !self.no_gold_between(t) && !self.resource_sell_refused(t))
+                    .enumerate()
+                    .filter(|&(_, &t)| !self.no_gold_between(t) && !self.resource_sell_refused(t))
+                    // Favor nearby suppliers. Rotate equally good choices so the first
+                    // seat doesn't receive every request for an unknown harvest.
+                    .min_by_key(|&(i, &t)| {
+                        (
+                            nearest_known(v, t).unwrap_or(i32::MAX),
+                            (i + v.turn as usize + usize::from(v.me.0)) % teams.len(),
+                        )
+                    })
+                    .map(|(_, team)| team)
             {
                 out.push((
                     std::cmp::Reverse(25),
@@ -2691,12 +2725,7 @@ mod tests {
             let enemy = PlayerId(i as u8);
             // Each enemy has a stronger army so P0 is losing every war.
             for k in 0..4 {
-                spawn_unit(
-                    &mut s,
-                    enemy,
-                    UnitKind::Spearman,
-                    Hex::from_offset(i, k),
-                );
+                spawn_unit(&mut s, enemy, UnitKind::Spearman, Hex::from_offset(i, k));
             }
         }
         let teams = s.teams();
@@ -2843,6 +2872,50 @@ mod tests {
         assert_eq!(p.food_terms_value(TeamId(1), 1), Some(0));
         v.diplomacy.commercial_partners.clear();
         assert!(planner(&v).plan_trade_offers(&BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn only_recurring_payments_can_buy_grain_and_suspended_promises_stay_reserved() {
+        let mut s = peaceful_deals_game(3);
+        s.cities
+            .values_mut()
+            .find(|c| c.owner == PlayerId(0))
+            .unwrap()
+            .population = 15;
+        let mut v = player_view(&s, PlayerId(0));
+        v.economy.gold_per_turn.total = 8;
+        let other = TeamId(1);
+        let mut p = planner(&v);
+        assert!(p.food_need() >= 2);
+        for gpt in [0, -1, -2] {
+            let quote =
+                p.suggest_deal_gold_with_food(other, TreatyKind::Trade, gpt, &[], 2, 500, 500);
+            assert_eq!(
+                quote,
+                DealSuggestion::Accepted {
+                    gold: 0,
+                    affordable: true
+                }
+            );
+        }
+        v.diplomacy
+            .gpt_deals
+            .push(legatum_core::diplomacy::ActiveGptDeal {
+                from: PlayerId(0),
+                to: PlayerId(2),
+                gold_per_turn: 4,
+                turns_left: 10,
+            });
+        assert_eq!(planner(&v).available_gpt(), 8);
+        v.diplomacy
+            .commercial_partners
+            .retain(|&id| id != PlayerId(2));
+        let p = planner(&v);
+        assert_eq!(p.available_gpt(), 4);
+        assert_eq!(p.trade_gpt_cap(), 1);
+        assert!(p.plan_trade_offers(&BTreeSet::new()).iter().all(
+            |(_, _, _, o)| !matches!(o,Order::ProposeTreaty{food_per_turn,..} if *food_per_turn<0)
+        ));
     }
 
     #[test]

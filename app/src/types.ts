@@ -523,6 +523,8 @@ export interface UnavailableOption {
 }
 
 export interface CityDetail {
+  /** Net change from sharing and trade already included in this city's Food yield. */
+  shared_food?: number;
   /** This city's founder differs from its current owner. */
   captured?: boolean;
   original_capital?: boolean;

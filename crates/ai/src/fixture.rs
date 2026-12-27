@@ -669,6 +669,7 @@ impl ViewBuilder {
         items.sort();
         let production = 4;
         CityDetail {
+            shared_food: 0,
             captured: false,
             original_capital: false,
             former_owner: None,

@@ -1147,10 +1147,10 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
                 return Err(NOT_MET.into());
             }
             if !resources.is_empty() {
-                check_resource_terms_propose(state, d, player, other, resources)?;
+                check_resource_terms_propose(state, true, player, other, resources)?;
             }
             if requires_route(*kind, *gold, *gold_per_turn, *food_per_turn, resources) {
-                check_trade_route(state, player, other, *food_per_turn, true)?;
+                check_trade_route(state, player, other, *food_per_turn, true, &[])?;
             }
             if *kind == TreatyKind::Alliance {
                 check_alliance(d, state, team, other, state.turn, Some(team))?;
@@ -1231,7 +1231,7 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
                     return Err(NO_TRADE_ROUTE.into());
                 }
                 if p.food_per_turn < 0
-                    && available_food(&market, player, p.proposer, true) < -p.food_per_turn
+                    && available_food(&market, player, p.proposer, true, &[]) < -p.food_per_turn
                 {
                     return Err("Insufficient connected Food surplus to accept this offer".into());
                 }
@@ -1386,7 +1386,7 @@ fn validate_treaty_orders(
     orders: &[Order],
 ) -> Vec<OrderError> {
     let mut seen = BTreeSet::new();
-    let mut food_committed = 0_i32;
+    let mut food_committed = Vec::new();
     let mut gpt_committed = 0_i32;
     let gpt_cap = available_gpt(state, player);
     let mut resource_committed: BTreeMap<crate::resources::Resource, i32> = BTreeMap::new();
@@ -1465,25 +1465,31 @@ fn validate_treaty_orders(
                         ));
                     }
                 }
-                let food_offer = match o {
+                match o {
                     Order::ProposeTreaty { to, food_per_turn, .. } if *food_per_turn > 0 => {
-                        Some((*to, *food_per_turn))
+                        let buyer = check_trade_route(
+                            state, player, *to, *food_per_turn, true, &food_committed,
+                        )?;
+                        food_committed.push((buyer, *food_per_turn));
                     }
-                    Order::RespondToProposal { proposal, accept: true, .. } => state
-                        .diplomacy
-                        .as_ref()
-                        .and_then(|d| d.proposals.iter().find(|p| p.id == *proposal))
-                        .filter(|p| p.food_per_turn < 0)
-                        .map(|p| (p.from, -p.food_per_turn)),
-                    _ => None,
-                };
-                if let Some((other, amount)) = food_offer {
-                    let next = food_committed.saturating_add(amount);
-                    // The single-order validation above already covers the first offer.
-                    if food_committed > 0 {
-                        check_trade_route(state, player, other, next, true)?;
+                    Order::RespondToProposal { proposal, accept: true, .. } => {
+                        if let Some(p) = state.diplomacy.as_ref().and_then(|d| {
+                            d.proposals.iter().find(|p| p.id == *proposal && p.food_per_turn < 0)
+                        }) {
+                            // Only the actual proposer can receive the accepter's Food.
+                            let market = trade_market(state, p.from, p.to);
+                            let spare = available_food(
+                                &market, player, p.proposer, true, &food_committed,
+                            );
+                            if spare < -p.food_per_turn {
+                                return Err(
+                                    "Insufficient connected Food surplus to accept this offer".into(),
+                                );
+                            }
+                            food_committed.push((p.proposer, -p.food_per_turn));
+                        }
                     }
-                    food_committed = next;
+                    _ => {}
                 }
                 if out_gpt > 0 {
                     gpt_committed = gpt_committed.saturating_add(out_gpt);
@@ -1698,7 +1704,6 @@ pub(crate) struct PublicDiplomacy {
     coalition: Option<coalition::CoalitionView>,
     pact_target: Option<TeamId>,
     near_victory_teams: Vec<TeamId>,
-    effective_transfers: Vec<(PlayerId, PlayerId, crate::resources::Resource, i32, u32)>,
     exportable_spare: BTreeMap<PlayerId, [i32; crate::resources::Resource::ALL.len()]>,
 }
 
@@ -1709,7 +1714,6 @@ impl PublicDiplomacy {
                 coalition: None,
                 pact_target: None,
                 near_victory_teams: Vec::new(),
-                effective_transfers: Vec::new(),
                 exportable_spare: BTreeMap::new(),
             };
         };
@@ -1724,9 +1728,8 @@ impl PublicDiplomacy {
             .into_iter()
             .filter(|&t| crate::scoring::near_victory(state, t))
             .collect();
-        let effective_transfers = crate::resources::effective_resource_transfers(state);
-        let exportable_spare = if state.setup.deals {
-            crate::resources::exportable_spare_all(state, &effective_transfers)
+        let exportable_spare = if state.setup.deals && d.resource_deals.is_empty() {
+            crate::resources::exportable_spare_all(state, &[])
         } else {
             BTreeMap::new()
         };
@@ -1734,7 +1737,6 @@ impl PublicDiplomacy {
             coalition,
             pact_target,
             near_victory_teams,
-            effective_transfers,
             exportable_spare,
         }
     }
@@ -1931,40 +1933,33 @@ pub(crate) fn view_detail_with_public(
             .filter_map(|t| Some((t, upkeep_waived_by(state, team, t)?)))
             .collect(),
     };
-    let effective_resource_transfers = match public {
-        Some(pub_dip) => pub_dip
-            .effective_transfers
-            .iter()
-            .filter_map(|&(from, to, resource, delivered, _)| {
-                if delivered <= 0 {
-                    None
-                } else if to == me {
-                    Some((from, resource, delivered))
-                } else if from == me {
-                    Some((to, resource, -delivered))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        None => crate::resources::effective_resource_transfers(state)
-            .into_iter()
-            .filter_map(|(from, to, resource, delivered, _)| {
-                if delivered <= 0 {
-                    None
-                } else if to == me {
-                    Some((from, resource, delivered))
-                } else if from == me {
-                    Some((to, resource, -delivered))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-    };
+    // Once a lease exists, hidden blockers may affect its deliveries. Never
+    // share authoritative transfer counts across different viewers.
+    let transfers = crate::resources::effective_resource_transfers_visible(state, me);
+    let effective_resource_transfers = transfers
+        .iter()
+        .filter_map(|&(from, to, resource, delivered, _)| {
+            if delivered <= 0 {
+                None
+            } else if to == me {
+                Some((from, resource, delivered))
+            } else if from == me {
+                Some((to, resource, -delivered))
+            } else {
+                None
+            }
+        })
+        .collect();
     let spare_supply = if state.setup.deals {
         match public {
             Some(pub_dip) => {
+                let visible_spare;
+                let spare = if d.resource_deals.is_empty() {
+                    &pub_dip.exportable_spare
+                } else {
+                    visible_spare = crate::resources::exportable_spare_all(state, &transfers);
+                    &visible_spare
+                };
                 let viewer_techs = &state.player(me).techs;
                 state
                     .players
@@ -1976,7 +1971,7 @@ pub(crate) fn view_detail_with_public(
                         if p.team != team && !d.met(team, p.team) {
                             return None;
                         }
-                        let counts = pub_dip.exportable_spare.get(&p.id)?;
+                        let counts = spare.get(&p.id)?;
                         let mut s = BTreeMap::new();
                         for r in crate::resources::Resource::STRATEGIC {
                             if crate::resources::known_to(r, viewer_techs)
@@ -2015,7 +2010,7 @@ pub(crate) fn view_detail_with_public(
             let market = trade_market(state, team, q.team);
             if crate::roads::commercial_connected_visible(&market, me, q.id, me) {
                 commercial_partners.push(q.id);
-                exportable_food.push((q.id, available_food(&market, me, q.id, true)));
+                exportable_food.push((q.id, available_food(&market, me, q.id, true, &[])));
             }
         }
     }
@@ -2572,8 +2567,8 @@ pub fn resolve_boundary(
         }
     }
     end_dead_alliances(&mut d, after, effective_turn, events);
-    // Resolve Alliance acceptances last among replies, so check_alliance sees every
-    // signed Peace even when the Alliance offer has the lower ID.
+    // Peace and call responses precede Alliances. Only then can commercial
+    // replies see the final wars, including automatic defensive joins.
     valid.sort_by_key(|(player, _, _, o)| match o {
         Order::WithdrawProposal { proposal }
         | Order::RespondToProposal {
@@ -2587,13 +2582,19 @@ pub fn resolve_boundary(
             accept: true,
             ..
         } => {
-            let alliance = d
+            let phase = match d
                 .proposals
                 .iter()
-                .any(|p| p.id == *proposal && p.kind == TreatyKind::Alliance);
-            (if alliance { 3 } else { 2 }, proposal.0, *player)
+                .find(|p| p.id == *proposal)
+                .map(|p| p.kind)
+            {
+                Some(TreatyKind::Alliance) => 3,
+                Some(TreatyKind::Trade | TreatyKind::OpenBorders) => 4,
+                _ => 2,
+            };
+            (phase, proposal.0, *player)
         }
-        _ => (4, 0, *player),
+        _ => (5, 0, *player),
     });
     // Close proposals before deciding which peace acceptances can veto a call.
     let closing = valid.partition_point(|(_, _, _, order)| {
@@ -2645,7 +2646,7 @@ pub fn resolve_boundary(
             });
         }
     }
-    // Apply declaration effects once all orders have been processed.
+    // Apply declaration effects after treaty changes but before commerce.
     let mut began: Vec<(TeamId, TeamId)> = Vec::new();
     let mut declarations: BTreeMap<(TeamId, TeamId), Vec<TeamId>> = BTreeMap::new();
     for (_, team, other, o) in &valid {
@@ -2749,7 +2750,37 @@ pub fn resolve_boundary(
             });
         }
     }
-    for (player, team, other, order) in valid {
+    let commerce_start = valid.partition_point(|(_, _, _, o)| match o {
+        Order::ProposeTreaty { .. } => false,
+        Order::RespondToProposal { proposal, .. } => !d.proposals.iter().any(|p| {
+            p.id == *proposal && matches!(p.kind, TreatyKind::Trade | TreatyKind::OpenBorders)
+        }),
+        _ => true,
+    });
+    let commerce = valid.split_off(commerce_start);
+    // The separator also runs when there are no commercial orders.
+    for action in valid
+        .into_iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .chain(commerce.into_iter().map(Some))
+    {
+        let Some((player, team, other, order)) = action else {
+            // Defenders join at once and the aggressors' allies are called.
+            for (aggressor, victim) in began.drain(..) {
+                start_war_effects(
+                    &mut d,
+                    after,
+                    effective_turn,
+                    effective_turn,
+                    aggressor,
+                    victim,
+                    true,
+                    events,
+                );
+            }
+            continue;
+        };
         match order {
             Order::BreakTreaty {
                 agreement: Agreement::OpenBorders,
@@ -2917,62 +2948,10 @@ pub fn resolve_boundary(
                 let gpt_deal = deal_gpt_payment(&p, player);
                 let food_deal = food_payment(&p, player);
                 let reason = reason.or_else(|| {
-                    if !requires_route(
-                        p.kind,
-                        p.gold,
-                        p.gold_per_turn,
-                        p.food_per_turn,
-                        &p.resources,
-                    ) {
-                        return None;
-                    }
-                    after.diplomacy = Some(std::mem::replace(
-                        &mut d,
-                        DiplomacyState::new(std::iter::empty()),
-                    ));
-                    let market = trade_market(after, p.from, p.to);
-                    let error = if !crate::roads::commercial_connected(&market, p.proposer, player)
-                    {
-                        Some(NO_TRADE_ROUTE.to_owned())
-                    } else if food_deal.as_ref().is_some_and(|f| {
-                        crate::food::exportable(&market, f.from, f.to) < f.food_per_turn
-                    }) {
-                        Some("Insufficient connected Food surplus to complete the deal".to_owned())
-                    } else {
-                        None
-                    };
-                    drop(market);
-                    d = after.diplomacy.take().expect("diplomacy");
-                    error
-                });
-                let reason = reason.or_else(|| {
                     if p.kind == TreatyKind::Peace {
                         return None;
                     }
-                    let fund = funding.as_mut().unwrap_or(after);
-                    deal_short(fund, deal)
-                        .or_else(|| {
-                            gpt_deal?;
-                            fund.diplomacy = Some(std::mem::replace(
-                                &mut d,
-                                DiplomacyState::new(std::iter::empty()),
-                            ));
-                            let err = deal_gpt_short(fund, gpt_deal);
-                            d = fund.diplomacy.take().expect("diplomacy");
-                            err
-                        })
-                        .or_else(|| {
-                            if p.resources.is_empty() {
-                                return None;
-                            }
-                            fund.diplomacy = Some(std::mem::replace(
-                                &mut d,
-                                DiplomacyState::new(std::iter::empty()),
-                            ));
-                            let err = deal_resources_short(fund, &p, player);
-                            d = fund.diplomacy.take().expect("diplomacy");
-                            err
-                        })
+                    deal_short_at_boundary(funding.as_mut().unwrap_or(after), &mut d, &p, player)
                 });
                 if let Some(reason) = reason {
                     d.proposals.remove(i);
@@ -2994,32 +2973,12 @@ pub fn resolve_boundary(
                     }
                     d.proposals.remove(i);
                     p = proposal_for_event(&d, p);
-                    let short = {
-                        let fund = funding.as_mut().unwrap_or(after);
-                        deal_short(fund, deal)
-                            .or_else(|| {
-                                gpt_deal?;
-                                fund.diplomacy = Some(std::mem::replace(
-                                    &mut d,
-                                    DiplomacyState::new(std::iter::empty()),
-                                ));
-                                let err = deal_gpt_short(fund, gpt_deal);
-                                d = fund.diplomacy.take().expect("diplomacy");
-                                err
-                            })
-                            .or_else(|| {
-                                if p.resources.is_empty() {
-                                    return None;
-                                }
-                                fund.diplomacy = Some(std::mem::replace(
-                                    &mut d,
-                                    DiplomacyState::new(std::iter::empty()),
-                                ));
-                                let err = deal_resources_short(fund, &p, player);
-                                d = fund.diplomacy.take().expect("diplomacy");
-                                err
-                            })
-                    };
+                    let short = deal_short_at_boundary(
+                        funding.as_mut().unwrap_or(after),
+                        &mut d,
+                        &p,
+                        player,
+                    );
                     if let Some(reason) = short {
                         events.push(Event::ProposalInvalidated {
                             proposal: p,
@@ -3181,16 +3140,16 @@ pub fn resolve_boundary(
                 }
                 let version = r.version;
                 if requires_route(kind, gold, gold_per_turn, food_per_turn, &resources) {
-                    after.diplomacy = Some(std::mem::replace(
+                    let fund = funding.as_mut().unwrap_or(after);
+                    fund.diplomacy = Some(std::mem::replace(
                         &mut d,
                         DiplomacyState::new(std::iter::empty()),
                     ));
-                    let result = check_trade_route(after, player, other, food_per_turn, false)
-                        .and_then(|()| {
-                            let live_d = after.diplomacy.as_ref().expect("diplomacy");
-                            check_resource_terms_propose(after, live_d, player, other, &resources)
+                    let result = check_trade_route(fund, player, other, food_per_turn, false, &[])
+                        .and_then(|_| {
+                            check_resource_terms_propose(fund, false, player, other, &resources)
                         });
-                    d = after.diplomacy.take().expect("diplomacy");
+                    d = fund.diplomacy.take().expect("diplomacy");
                     if let Err(reason) = result {
                         events.push(Event::OrderFailed { player, reason });
                         continue;
@@ -3226,19 +3185,6 @@ pub fn resolve_boundary(
             }
             _ => unreachable!(),
         }
-    }
-    // Defenders join at once and the aggressors' allies are called.
-    for (aggressor, victim) in began {
-        start_war_effects(
-            &mut d,
-            after,
-            effective_turn,
-            effective_turn,
-            aggressor,
-            victim,
-            true,
-            events,
-        );
     }
     end_warring_alliances(&mut d, after, effective_turn, events);
     close_lapsed_borders(&mut d, after, effective_turn, events);
@@ -3352,6 +3298,9 @@ fn deal_gpt_payment(p: &PeaceProposal, accepter: PlayerId) -> Option<(PlayerId, 
 
 /// Available positive net Gold per turn an empire can commit to new GPT diplomatic deals.
 pub fn available_gpt(state: &GameState, player: PlayerId) -> i32 {
+    gpt_capacity(state, player, true)
+}
+fn gpt_capacity(state: &GameState, player: PlayerId, visible: bool) -> i32 {
     // A temporary interruption frees cash this turn but does not release the promise.
     let suspended = state.diplomacy.as_ref().map_or(0, |d| {
         d.gpt_deals
@@ -3359,16 +3308,21 @@ pub fn available_gpt(state: &GameState, player: PlayerId) -> i32 {
             .filter(|g| {
                 g.from == player
                     && g.turns_left > 0
-                    && !crate::roads::commercial_connected(state, g.from, g.to)
+                    && !(if visible {
+                        crate::roads::commercial_connected_visible(state, g.from, g.to, player)
+                    } else {
+                        crate::roads::commercial_connected(state, g.from, g.to)
+                    })
             })
             .map(|g| g.gold_per_turn)
             .fold(0_i32, i32::saturating_add)
     });
-    crate::economy::player_income(state, player)
-        .gold
-        .total
-        .saturating_sub(suspended)
-        .max(0)
+    let income = if visible {
+        crate::economy::player_income_visible(state, player)
+    } else {
+        crate::economy::player_income(state, player)
+    };
+    income.gold.total.saturating_sub(suspended).max(0)
 }
 
 /// Refuse a diplomatic GPT commitment exceeding the empire's positive net Gold per turn.
@@ -3414,7 +3368,7 @@ fn deal_short(state: &GameState, deal: Option<(PlayerId, PlayerId, i32)>) -> Opt
 fn deal_gpt_short(state: &GameState, deal: Option<(PlayerId, PlayerId, i32)>) -> Option<String> {
     let (payer, _, n) = deal?;
     let p = state.player(payer);
-    (!p.alive || available_gpt(state, payer) < n).then(|| {
+    (!p.alive || gpt_capacity(state, payer, false) < n).then(|| {
         format!(
             "{} could not commit {n} Gold/turn",
             crate::data::faction_name(p.faction)
@@ -3482,6 +3436,15 @@ pub fn available_resource_for_new_deal(
     player: PlayerId,
     resource: crate::resources::Resource,
 ) -> i32 {
+    resource_capacity(state, player, resource, true)
+}
+
+fn resource_capacity(
+    state: &GameState,
+    player: PlayerId,
+    resource: crate::resources::Resource,
+    visible: bool,
+) -> i32 {
     let pending: i32 = state.diplomacy.as_ref().map_or(0, |d| {
         d.proposals
             .iter()
@@ -3491,7 +3454,12 @@ pub fn available_resource_for_new_deal(
             .map(|t| t.amount)
             .sum()
     });
-    (crate::resources::exportable_spare(state, player, resource) - pending).max(0)
+    let capacity = if visible {
+        crate::resources::exportable_spare_visible(state, player, resource, player)
+    } else {
+        crate::resources::exportable_spare(state, player, resource)
+    };
+    (capacity - pending).max(0)
 }
 
 /// Enemies may only negotiate Peace. Evaluate the route that would exist if
@@ -3526,6 +3494,47 @@ pub fn requires_route(
         || !resources.is_empty()
 }
 
+/// A sale cannot finance a treaty or open a route on the same boundary.
+/// Check the same funding snapshot for all terms, after the last Peace consent.
+fn deal_short_at_boundary(
+    fund: &mut GameState,
+    d: &mut DiplomacyState,
+    p: &PeaceProposal,
+    player: PlayerId,
+) -> Option<String> {
+    let deal = deal_payment(p, player);
+    if let Some(error) = deal_short(fund, deal) {
+        return Some(error);
+    }
+    if !requires_route(
+        p.kind,
+        p.gold,
+        p.gold_per_turn,
+        p.food_per_turn,
+        &p.resources,
+    ) {
+        return None;
+    }
+    fund.diplomacy = Some(std::mem::replace(
+        d,
+        DiplomacyState::new(std::iter::empty()),
+    ));
+    let market = trade_market(fund, p.from, p.to);
+    let error = if !crate::roads::commercial_connected(&market, p.proposer, player) {
+        Some(NO_TRADE_ROUTE.to_owned())
+    } else if food_payment(p, player)
+        .is_some_and(|f| crate::food::exportable(&market, f.from, f.to) < f.food_per_turn)
+    {
+        Some("Insufficient connected Food surplus to complete the deal".to_owned())
+    } else {
+        deal_gpt_short(&market, deal_gpt_payment(p, player))
+            .or_else(|| deal_resources_short(&market, p, player))
+    };
+    drop(market);
+    *d = fund.diplomacy.take().expect("diplomacy");
+    error
+}
+
 fn food_payment(p: &PeaceProposal, accepter: PlayerId) -> Option<ActiveFoodDeal> {
     let (from, to) = match p.food_per_turn {
         0 => return None,
@@ -3540,20 +3549,44 @@ fn food_payment(p: &PeaceProposal, accepter: PlayerId) -> Option<ActiveFoodDeal>
     })
 }
 
-fn available_food(state: &GameState, from: PlayerId, to: PlayerId, visible: bool) -> i32 {
-    let pending = state.diplomacy.as_ref().map_or(0, |d| {
-        d.proposals
+fn available_food(
+    state: &GameState,
+    from: PlayerId,
+    to: PlayerId,
+    visible: bool,
+    committed: &[(PlayerId, i32)],
+) -> i32 {
+    // Pending sales reserve only the networks that can actually serve them.
+    // A team offer has no chosen accepter yet. Use its first reachable seat,
+    // then validate the exact buyer again at signing.
+    let mut reservations = Vec::new();
+    if let Some(d) = &state.diplomacy {
+        for p in d
+            .proposals
             .iter()
             .filter(|p| p.proposer == from && p.food_per_turn > 0)
-            .map(|p| p.food_per_turn)
-            .sum::<i32>()
-    });
-    let capacity = if visible {
-        crate::food::exportable_visible(state, from, to, from)
-    } else {
-        crate::food::exportable(state, from, to)
-    };
-    (capacity - pending).max(0)
+        {
+            if let Some(q) = state.players.iter().find(|q| {
+                q.team == p.to
+                    && q.alive
+                    && if visible {
+                        crate::roads::commercial_connected_visible(state, from, q.id, from)
+                    } else {
+                        crate::roads::commercial_connected(state, from, q.id)
+                    }
+            }) {
+                reservations.push((q.id, p.food_per_turn));
+            }
+        }
+    }
+    reservations.extend_from_slice(committed);
+    crate::food::exportable_with_reservations(
+        state,
+        from,
+        to,
+        visible.then_some(from),
+        &reservations,
+    )
 }
 
 fn check_trade_route(
@@ -3562,7 +3595,8 @@ fn check_trade_route(
     other: TeamId,
     food: i32,
     visible: bool,
-) -> Result<(), String> {
+    committed: &[(PlayerId, i32)],
+) -> Result<PlayerId, String> {
     let market = trade_market(state, state.team_of(player), other);
     let state = market.as_ref();
     let mut connected = false;
@@ -3574,8 +3608,8 @@ fn check_trade_route(
         };
         if route {
             connected = true;
-            if food <= 0 || available_food(state, player, q.id, visible) >= food {
-                return Ok(());
+            if food <= 0 || available_food(state, player, q.id, visible, committed) >= food {
+                return Ok(q.id);
             }
         }
     }
@@ -3589,13 +3623,20 @@ fn check_trade_route(
 
 fn check_resource_terms_propose(
     state: &GameState,
-    _d: &DiplomacyState,
+    visible: bool,
     player: PlayerId,
     other: TeamId,
     terms: &[ResourceTerm],
 ) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut requested = Vec::new();
+    let public_spare = |seller, resource| {
+        if visible {
+            crate::resources::exportable_spare_visible(state, seller, resource, player)
+        } else {
+            crate::resources::exportable_spare(state, seller, resource)
+        }
+    };
     let proposer_techs = &state.player(player).techs;
     for term in terms {
         if !crate::resources::is_strategic(term.resource) {
@@ -3632,7 +3673,7 @@ fn check_resource_terms_propose(
             ));
         }
         if term.amount > 0 {
-            let avail = available_resource_for_new_deal(state, player, term.resource);
+            let avail = resource_capacity(state, player, term.resource, visible);
             if avail < term.amount {
                 return Err(format!(
                     "This offer leases {} {rname}; you have {avail} spare {rname} to export",
@@ -3653,7 +3694,7 @@ fn check_resource_terms_propose(
                 .players
                 .iter()
                 .filter(|p| p.team == other && p.alive && crate::resources::known_to(res, &p.techs))
-                .map(|p| crate::resources::exportable_spare(state, p.id, res))
+                .map(|p| public_spare(p.id, res))
                 .max()
                 .unwrap_or(0);
             if best_public < need {
@@ -3670,9 +3711,9 @@ fn check_resource_terms_propose(
                 && terms
                     .iter()
                     .all(|t| crate::resources::known_to(t.resource, &p.techs))
-                && requested.iter().all(|&(res, need)| {
-                    crate::resources::exportable_spare(state, p.id, res) >= need
-                })
+                && requested
+                    .iter()
+                    .all(|&(res, need)| public_spare(p.id, res) >= need)
         });
         if !single_recipient_eligible {
             return Err(format!(

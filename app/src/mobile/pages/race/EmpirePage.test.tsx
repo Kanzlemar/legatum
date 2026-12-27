@@ -5,7 +5,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FixtureClient, meetAll } from '../../../test/fixtureEngine';
+import { FixtureClient, meetAll, connectForTrade } from '../../../test/fixtureEngine';
 import { useGame } from '../../../store';
 import type { PeaceProposal } from '../../../types';
 import { PeaceTalksLayer, RaceLayer } from './RaceLayer';
@@ -18,6 +18,7 @@ async function start(proposals: PeaceProposal[] = []) {
   await client.newGame(setup);
   const s = client.debugState();
   meetAll(s);
+  connectForTrade(s);
   s.diplomacy!.proposals = proposals;
   for (const p of s.players) p.gold = 120;
   const view = client.view(0);
@@ -149,6 +150,7 @@ it('peace talks: an incoming Peace offer opens once as the full-screen plate; Ac
   await client.newGame(setup);
   const s = client.debugState();
   meetAll(s);
+  connectForTrade(s);
   s.diplomacy!.relations = s.diplomacy!.relations.map((r) => ({ ...r, state: 'War', war_id: 1, declarers: [1], effective_turn: 1, guarantee_until: 0, version: 0 }));
   s.diplomacy!.next_war_id = 2;
   s.diplomacy!.proposals = [offer];

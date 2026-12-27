@@ -87,10 +87,10 @@ fn sales_draw_on_current_harvest_only_and_imports_cannot_be_resold() {
     contract(&mut s, B, C, 8);
     contract(&mut s, A, C, 1);
     let plan = Plan::new(&s, &y, None);
-    assert_eq!(plan.transfers, vec![(A, B, 11)]);
+    assert_eq!(plan.transfers, vec![(A, B, 10)]);
     let d = adjustments(&s, &y, None);
     assert_eq!(d[&CityId(1)], -10);
-    assert_eq!(d[&CityId(2)], 11);
+    assert_eq!(d[&CityId(2)], 10);
     assert!(!d.contains_key(&CityId(3)));
 }
 
@@ -99,11 +99,11 @@ fn sales_protect_domestic_shortfalls_and_cannot_teleport_from_a_disconnected_cit
     let (mut s, y) = fixture(&[A, A, B], &[20, -7, 0]);
     contract(&mut s, A, B, 30);
     let plan = Plan::new(&s, &y, None);
-    assert_eq!(plan.transfers, vec![(A, B, 15)]);
+    assert_eq!(plan.transfers, vec![(A, B, 14)]);
     let d = adjustments(&s, &y, None);
     assert_eq!(d[&CityId(1)], -20);
     assert_eq!(d[&CityId(2)], 7);
-    assert_eq!(d[&CityId(3)], 15);
+    assert_eq!(d[&CityId(3)], 14);
     s.cities.get_mut(&CityId(1)).unwrap().pos = Hex::from_offset(35, 5);
     assert!(Plan::new(&s, &y, None).transfers.is_empty());
     assert!(adjustments(&s, &y, None).is_empty());
@@ -125,7 +125,7 @@ fn tribute_and_tomb_cannot_pay_twice_with_the_same_harvest() {
 }
 
 #[test]
-fn interrupted_sale_reserves_food_until_expiry() {
+fn interrupted_sale_reserves_only_on_its_physical_network() {
     let (mut s, _) = fixture(&[A, B, C], &[0, 0, 0]);
     s.cities.get_mut(&CityId(1)).unwrap().population = 1;
     s.cities
@@ -133,11 +133,111 @@ fn interrupted_sale_reserves_food_until_expiry() {
         .unwrap()
         .buildings
         .insert(crate::types::BuildingKind::Granary);
+    let far = s.cities[&CityId(3)].pos;
     s.cities.get_mut(&CityId(3)).unwrap().pos = Hex::from_offset(35, 5);
     let available = exportable(&s, A, B);
     assert!(available > 0);
     contract(&mut s, A, C, 1);
+    assert_eq!(exportable(&s, A, B), available);
+    s.cities.get_mut(&CityId(3)).unwrap().pos = far;
+    transit_war(&mut s, B, C);
+    s.map.get_mut(Hex::from_offset(10, 5)).unwrap().owner = Some(B);
     assert_eq!(exportable(&s, A, B), available - 1);
     s.diplomacy.as_mut().unwrap().food_deals.clear();
     assert_eq!(exportable(&s, A, B), available);
+}
+
+fn transit_war(s: &mut GameState, a: PlayerId, b: PlayerId) {
+    let (x, y) = (s.team_of(a), s.team_of(b));
+    for r in &mut s.diplomacy.as_mut().unwrap().relations {
+        if (r.a, r.b) == (x, y) || (r.a, r.b) == (y, x) {
+            r.state = crate::diplomacy::RelationState::War;
+        }
+    }
+}
+
+#[test]
+fn a_sale_cannot_expand_domestic_sharing_or_multiply_reciprocal_transfers() {
+    let (mut s, y) = fixture(&[A, A, B], &[20, -18, 10]);
+    let base = adjustments(&s, &y, None);
+    contract(&mut s, A, B, 1);
+    let after = adjustments(&s, &y, None);
+    assert_eq!(after[&CityId(2)], base[&CityId(2)]);
+    assert_eq!(after[&CityId(1)], base[&CityId(1)] - 1);
+    contract(&mut s, B, A, 1);
+    assert_eq!(
+        adjustments(&s, &y, None).values().sum::<i32>(),
+        base.values().sum::<i32>()
+    );
+    let (mut s, y) = fixture(&[A, B], &[20, 20]);
+    contract(&mut s, A, B, 20);
+    contract(&mut s, B, A, 20);
+    assert!(adjustments(&s, &y, None).is_empty());
+}
+
+#[test]
+fn buyers_enemy_cuts_off_only_the_unsafe_source() {
+    let (mut s, y) = fixture(&[A, A, B], &[20, 2, 0]);
+    transit_war(&mut s, B, C);
+    s.map.get_mut(Hex::from_offset(5, 5)).unwrap().owner = Some(C);
+    contract(&mut s, A, B, 10);
+    assert_eq!(Plan::new(&s, &y, None).transfers, vec![(A, B, 2)]);
+    let mut y = y;
+    y.get_mut(&CityId(2)).unwrap().food = 12;
+    assert!(Plan::new(&s, &y, None).transfers.is_empty());
+}
+
+#[test]
+fn forecast_ignores_foreign_orders_harvest_and_third_party_deals() {
+    let (mut s, mut y) = fixture(&[A, B, C], &[20, 0, 0]);
+    for i in 0..s.map.len() {
+        s.player_mut(B).explored.set(i);
+    }
+    contract(&mut s, A, C, 19);
+    contract(&mut s, A, B, 8);
+    assert_eq!(effective_food_transfers_visible(&s, B), vec![(A, B, 8)]);
+    let before = adjustments(&s, &y, Some(B));
+    assert_eq!(before[&CityId(2)], 8);
+    y.get_mut(&CityId(1)).unwrap().food = 0;
+    s.player_mut(A).tomb_work = true;
+    s.diplomacy.as_mut().unwrap().food_deals.remove(0);
+    assert_eq!(adjustments(&s, &y, Some(B)), before);
+    assert_eq!(effective_food_transfers_visible(&s, B), vec![(A, B, 8)]);
+    assert!(adjustments(&s, &y, None).is_empty());
+}
+
+#[test]
+fn only_an_unblocked_egyptian_build_diverts_the_surplus() {
+    use crate::types::{BuildingKind, ProductionItem};
+    let (mut s, y) = fixture(&[A, A], &[20, -8]);
+    s.player_mut(A).faction = Faction::Egypt;
+    s.setup
+        .rule_experiments
+        .faction_rules_off
+        .insert(crate::experiments::FactionRule::EgyptNile);
+    s.cities.get_mut(&CityId(1)).unwrap().producing = Some(ProductionItem::Building {
+        building: BuildingKind::Granary,
+    });
+    assert!(adjustments(&s, &y, None).is_empty());
+    s.cities.get_mut(&CityId(1)).unwrap().producing = Some(ProductionItem::Building {
+        building: BuildingKind::Forge,
+    });
+    assert!(adjustments(&s, &y, None)[&CityId(2)] >= 8);
+}
+
+#[test]
+fn voluntary_sales_rotate_across_eligible_donors() {
+    let (mut s, y) = fixture(&[A, A, B], &[10, 10, 0]);
+    contract(&mut s, A, B, 1);
+    for turn in [2, 3] {
+        s.turn = turn;
+        let plan = Plan::new(&s, &y, None);
+        let net = plan
+            .networks
+            .values()
+            .find(|n| n.cities.len() == 2)
+            .unwrap();
+        assert_eq!(net.cities[(turn % 2) as usize].retained_sale, 1);
+        assert_eq!(net.cities[1 - (turn % 2) as usize].retained_sale, 0);
+    }
 }

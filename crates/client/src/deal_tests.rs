@@ -412,3 +412,60 @@ fn the_ledger_names_who_holds_a_goal_and_who_is_about_to_win() {
     v.diplomacy.met.retain(|t| *t != team);
     assert!(held(celts, &v).ends_with("held by an unknown empire"));
 }
+
+#[test]
+fn suspended_gold_stays_promised_and_food_quotes_use_a_connected_teammate() {
+    use crate::deals::{ai_deal_target_for_terms, free_gpt};
+    use legatum_core::diplomacy::ActiveGptDeal;
+    let mut v = view(&game());
+    v.players[2].team = TeamId(1);
+    v.diplomacy.commercial_partners = vec![PlayerId(2)];
+    assert_eq!(
+        ai_deal_target_for_terms(&v, TeamId(1), &[]),
+        Some(PlayerId(2))
+    );
+    v.economy.gold_per_turn.total = 12;
+    let outgoing = ActiveGptDeal {
+        from: v.me,
+        to: PlayerId(1),
+        gold_per_turn: 5,
+        turns_left: 2,
+    };
+    v.diplomacy.gpt_deals = vec![
+        ActiveGptDeal {
+            to: PlayerId(2),
+            ..outgoing.clone()
+        },
+        ActiveGptDeal {
+            from: PlayerId(1),
+            to: v.me,
+            ..outgoing.clone()
+        },
+        ActiveGptDeal {
+            turns_left: 0,
+            ..outgoing.clone()
+        },
+        outgoing,
+    ];
+    assert_eq!(free_gpt(&v, &[]), 7);
+    v.diplomacy.commercial_partners.push(PlayerId(1));
+    v.economy.gold_per_turn.total -= 5;
+    assert_eq!(free_gpt(&v, &[]), 7);
+}
+
+#[test]
+fn tribute_uses_local_surplus_before_imports_and_exports() {
+    use crate::tests::{city, hex};
+    let mut state = game();
+    city(&mut state, 0, hex(3, 3));
+    city(&mut state, 0, hex(8, 3));
+    let mut v = view(&state);
+    // Both cities eat six. One sends four of its five spare Food and the
+    // other imports five to cover a three-Food shortfall and grow.
+    for (city, (local, shared)) in v.cities.iter_mut().zip([(11, -4), (3, 5)]) {
+        let detail = city.detail.as_mut().unwrap();
+        detail.yields.total.food = local + shared;
+        detail.shared_food = shared;
+    }
+    assert_eq!(crate::age_cards::tribute_food_per_turn(&v), 5);
+}

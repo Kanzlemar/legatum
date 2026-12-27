@@ -104,7 +104,7 @@ export function dealPrice(client: Pick<GameClient, 'suggestDealGold'> | null | u
 
 /**
  * The living AI seat on `team` that satisfies core's single-recipient rule for `resources`.
- * Falls back to `aiDealTarget` when `resources` is empty or no member is eligible yet.
+ * Prefer a connected seat even for Food alone. Fall back for treaties that need no route.
  */
 export function aiDealTargetForTerms(
   view: PlayerView,
@@ -112,7 +112,7 @@ export function aiDealTargetForTerms(
   resources: readonly ResourceTerm[] = [],
 ): PlayerView['players'][number] | undefined {
   const base = aiDealTarget(view, team);
-  if (!base || resources.length === 0) return base;
+  if (!base) return undefined;
   const eligible = eligibleTeamRecipients(view, team, resources);
   return eligible.find((p) => !p.is_human) ?? base;
 }
