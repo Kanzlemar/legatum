@@ -143,10 +143,10 @@ class Model:
         rests = {"low": [(ends[0], 1)], "tip": [(ends[0], 1)], "most": [(ends[0], 0.6)], "ends": [(e, 0) for e in ends]}
         self.part(name, start, rests.get(by, [(None, 0)]), {"tip": ends[1:], "rope": ends}.get(by, []))
 
-    def block(self, t, n, z, patch, batter=(0, 0), shift=0, foot=0.75, by="low"):
+    def block(self, t, n, z, patch, batter=(0, 0), shift=0, foot=0.75, by="low", bottom=False, name="block"):
         """A box over three ranges. Its two long sides may lean in by `batter`, near and far."""
         ring = lambda a, b, h: [(t[0], a, h), (t[1], a, h), (t[1], b, h), (t[0], b, h)]
-        self.solid(ring(*n, z[0]), ring(n[0] + batter[0], n[1] - batter[1], z[1]), patch, shift, foot, by=by)
+        self.solid(ring(*n, z[0]), ring(n[0] + batter[0], n[1] - batter[1], z[1]), patch, shift, foot, bottom=bottom, by=by, name=name)
 
     def beam(self, a, b, wide, patch=DARK, high=None, shift=0, bottom=False, by="ends"):
         a, b = np.array(a, float), np.array(b, float)
@@ -156,7 +156,7 @@ class Model:
         up = np.cross(side, way)
         up *= (high or wide) / 2 / np.linalg.norm(up)
         ring = lambda c: [c - side - up, c + side - up, c + side + up, c - side + up]
-        self.solid(ring(a), ring(b), patch, shift, 1, bottom=bottom, by=by, name="beam")
+        self.solid(ring(a), ring(b), patch, shift, 1, bottom=bottom, by=by, name="rope" if by == "rope" else "beam")
 
     def post(self, t, n, top, wide, patch=DARK):
         """Upright, its foot in the ground."""
@@ -192,7 +192,13 @@ class Model:
         lump = 1 + 0.16 * np.sin(3 * a + seed) + 0.08 * np.sin(5 * a + 2 * seed)
         rings = [(1, 0), (0.55, 0.62)] if land else [(1, 0)]
         x, y = foot[0] + radius * lump * np.cos(a), foot[1] + radius * lump * np.sin(a)
-        base = foot[2] if foot[2] is not None else np.maximum(self.lies(x, y) - 0.05, LOW)
+        if foot[2] is None:
+            # Each corner lies as low as the ground along both edges that meet there, so no edge bridges a dip.
+            k = np.linspace(0, 1, 25)[:, None]
+            along = self.lies(span(x, np.roll(x, -1), k), span(y, np.roll(y, -1), k)).reshape(25, sides).min(0)
+            base = np.maximum(np.minimum(along, np.roll(along, 1)) - 0.05, LOW)
+        else:
+            base = foot[2]
         top = foot[2] if foot[2] is not None else self.lies(*foot[:2])[0]
         p = [np.stack([span(foot[0], x, r), span(foot[1], y, r), span(0 * a + base, top + high, h)], 1) for r, h in rings]
         p = np.concatenate([*p, [[foot[0], foot[1], top + high]]])
@@ -337,7 +343,7 @@ def crane(m, t, n, top, reach, load, wheel=0):
     root = np.array([t, n, top - 1.9])
     m.beam(root - (out - root) * 0.45, out, 1.2, WARM, by="any")
     m.beam(out - (0, 0, 0.2), (out[0], out[1], load + 1), 0.4, PALE, by="rope")
-    m.block((out[0] - 1.6, out[0] + 1.6), (out[1] - 1.1, out[1] + 1.1), (load - 1.2, load + 1.2), PALE, by="any")
+    m.block((out[0] - 1.6, out[0] + 1.6), (out[1] - 1.1, out[1] + 1.1), (load - 1.2, load + 1.2), PALE, by="any", bottom=True, name="load")
     if wheel:
         at = t - 5.2, n - 0.4
         foot = m.lies(*at)[0]
@@ -406,7 +412,7 @@ def lining(near):
         m.post(t, 15.0, 6.4, 1.0, WARM)
     m.block((5.0, 11.6), (15.3, 15.9), (LOW, 4.6), WARM, foot=0.8)
     m.plank_run((7.4, 7.6), (18.4, 17.6), 4.2, earth=True)
-    crane(m, -4.6, 18.8, 12.6, (9.4, -4.4), 7.2, 3.2)
+    crane(m, -4.6, 18.8, 12.6, (9.4, -4.4), 8.2, 3.2)
     # Stone waiting to be laid, and earth still to go.
     for t in (-22.4, -18.8):
         m.block((t, t + 3.2), (-5.0, -2.4), (0.38, 2.2), PALE, shift=t)
@@ -487,8 +493,8 @@ def contacts(name, corners, faces, model, slack=0.03):
 
     def face(ring):
         q = p[ring]
-        if len(ring) != 4:
-            return q
+        if len(ring) != 4:  # all along the edge, not only its corners
+            return np.concatenate([span(q, np.roll(q, -1, 0), u) for u in np.linspace(0, 1, 26)[:-1]])
         return np.array([span(span(q[0], q[1], u), span(q[3], q[2], u), v) for u in k for v in k])
 
     def within(at, i):
@@ -503,6 +509,10 @@ def contacts(name, corners, faces, model, slack=0.03):
         for at, share in rests:
             at = whole() if at is None else whole()[49 * 14 :] if at == "lip" else face(at)
             seats.append((i, at, share))
+        if what == "load":  # it hangs free of everything but its rope
+            hit = [o for o in range(len(hulls)) if o != i and "rope" not in model.parts[o][0] and within(whole(), o).any()]
+            hit += ["ground"] * bool((whole()[:, 2] <= heights(ground, whole())).any())
+            assert not hit, f"{name}: the load cuts into {hit}"
         for tip in touches:
             assert any(within(face(tip), o).any() for o in range(len(hulls)) if o != i), f"{name}: {what} {i} ends in the air"
     held = {o: [(i, at, share, at[:, 2] <= heights(ground, at) + slack) for i, at, share in seats if i == o] for o in range(len(hulls))}

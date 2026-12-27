@@ -15,3 +15,5 @@ The first waterworks sites looked right enlarged and failed a blind test on live
 - **Few large shapes beat many small ones.** A post 0.5 wide is under a pixel. Stakes, baskets and props turned into the clutter that read as a ruin.
 - **A gap in the middle of a wall reads as a ruin.** Put it off centre, step the courses down to it, and hang a block over it from a crane.
 - **Judge a preview shrunk to the live size**, not the enlarged model.
+- **Check an edge all along, not only at its corners.** Spoil heaps whose corners each touched an uneven bank still left gaps of up to 0.79 between them. Lower each corner to the lowest ground along its two edges.
+- **Give a hanging load an underside,** and check that it touches nothing but its rope. The camera can go low enough to look up at it.
