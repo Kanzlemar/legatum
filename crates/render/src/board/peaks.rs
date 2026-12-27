@@ -51,7 +51,12 @@ const REACH: [f32; 2] = [60., 38.];
 /// Slopes that meet run into each other over this height.
 const SOFT: f32 = 2.6;
 /// A gully's width and depth, then those of the runnels in it.
-const GULLIES: [[f32; 2]; 2] = [[12., 2.2], [5.5, 0.85]];
+const GULLIES: [[f32; 2]; 2] = [[15., 2.8], [5.5, 0.7]];
+/// How far apart the ledges on a face stand in height, and at the most how much of a ledge is level.
+const LEDGE: [f32; 2] = [14., 0.95];
+/// Under a gully's mouth its stone heaps up in a fan, this high against the gully's depth, up to these heights.
+const FAN: f32 = 0.7;
+const FANS: [f32; 2] = [9., 18.];
 
 fn smooth([a, b]: [f32; 2], v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0., 1.);
@@ -66,6 +71,18 @@ fn swell([x, y]: [f32; 2], size: f32, salt: i64) -> f32 {
     let (u, v) = (smooth([0., 1.], x - i), smooth([0., 1.], y - j));
     let row = |b| at(0, b) * (1. - u) + at(1, b) * u;
     row(0) * (1. - v) + row(1) * v
+}
+
+/// The sine of so many whole turns, to a thousandth, in a fraction of the time.
+fn wave(turns: f32) -> f32 {
+    let t = turns - (turns + 0.5).floor();
+    let s = t * (8. - 16. * t.abs());
+    s * (0.775 + 0.225 * s.abs())
+}
+
+/// How long a way is. `hypot` guards against numbers far beyond the map's, and takes much longer.
+fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
 }
 
 /// Ribs and gullies that run along `way`, from 1 on a rib to -1 in a gully, then how fast that changes across them.
@@ -85,11 +102,12 @@ fn stripes([x, y]: [f32; 2], way: [f32; 2], size: f32, salt: i32) -> [f32; 2] {
         if near <= 0. {
             continue;
         }
-        let (sin, cos) = (TAU * (dy * way[0] - dx * way[1])).sin_cos();
+        let turn = dy * way[0] - dx * way[1];
+        let (sin, cos) = (wave(turn), wave(turn + 0.25));
         let weight = near * near * near;
         sum = [sum[0] + weight * cos, sum[1] + weight * sin];
     }
-    let long = sum[0].hypot(sum[1]).max(0.12);
+    let long = length(sum[0], sum[1]).max(0.12);
     [sum[0] / long, -sum[1] / long]
 }
 
@@ -99,7 +117,7 @@ pub fn off([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> (f32, [f32; 2], f32) {
     let t = ((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / (dx * dx + dy * dy);
     let t = t.clamp(0., 1.);
     let (x, y) = (at[0] - a[0] - t * dx, at[1] - a[1] - t * dy);
-    let far = x.hypot(y);
+    let far = length(x, y);
     (far, [x, y].map(|v| v / far.max(0.001)), t)
 }
 
@@ -216,7 +234,7 @@ fn own(tile: usize, middle: [f32; 2]) -> Vec<Crest> {
 /// The crest from one summit to the next, dipping to a pass, with a spur to either side.
 fn joint(a: [f32; 3], b: [f32; 3], luck: impl Fn(i64) -> f32) -> Vec<Crest> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let long = dx.hypot(dy);
+    let long = length(dx, dy);
     // Some passes are deep and some are hardly a dip.
     let pass = 0.44 + 0.18 * luck(15);
     let point = |k: i64| {
@@ -356,7 +374,7 @@ impl Mountain {
         ];
         let mut rock = [-SOFT, 0., 0., 0.];
         for ([x, y], reach, set) in &self.crests {
-            let past = ((at[0] - x).hypot(at[1] - y) - reach).max(0.);
+            let past = (length(at[0] - x, at[1] - y) - reach).max(0.);
             let past = 0.6 * past * past;
             if past < 60. {
                 rock = set.iter().fold(rock, |lie, c| c.over(lie, bent, past));
@@ -373,22 +391,41 @@ impl Mountain {
         // mountains.
         let floor = [0.32 * inside, 0.32 * way[0], 0.32 * way[1], 0.];
         let mut lie = joined(joined(rock, floor, 5.), foot, -4.);
+        // Hard beds of rock stand out as ledges with a cliff under each, here strong and there worn away. They dip and
+        // wander, and one bed runs on from slope to slope.
+        let bed = (lie[0] + 9. * swell(at, 55., 760) + 1.8 * swell(at, 12., 761)) / LEDGE[0];
+        let level = bed - bed.floor();
+        let strong = smooth([-0.3, 0.2], swell(at, 27., 762))
+            * smooth([9., 16.], lie[0])
+            * smooth([3., 9.], lie[3]);
+        let strong = LEDGE[1] * strong * smooth([0.6, 1.1], length(lie[1], lie[2]));
+        let t = ((level - 0.42) / 0.42).clamp(0., 1.);
+        lie[0] += strong * LEDGE[0] * (t * t * (3. - 2. * t) - level);
+        let stand = 1. + strong * (6. * t * (1. - t) / 0.42 - 1.);
+        // Gullies follow the slope as it is without them.
+        let slope = length(lie[1], lie[2]);
         let mut carved = 0.;
+        let fan = smooth(FANS, lie[0]);
         let full = smooth([0.5, 9.], lie[0]) * smooth([0.5, 6.], lie[3]);
         for (k, [size, deep]) in GULLIES.into_iter().enumerate() {
             let [_, x, y, _] = lie;
-            let steep = x.hypot(y).max(0.001);
+            let steep = length(x, y).max(0.001);
             let way = [x / steep, y / steep];
             let [rib, change] = stripes(at, way, size, 750 + k as i32);
-            let deep = deep * full * (steep / 1.1).min(1.2);
+            // Some faces are smooth and some are cut deep.
+            let cut = 1. + 0.9 * swell(at, 26., 770 + k as i64);
+            let deep = deep * cut * (1. - 0.45 * strong) * full * (slope / 1.1).min(1.2);
+            let deep = deep * if k == 0 { fan - FAN * (1. - fan) } else { fan };
             carved += deep * rib;
             // The runnels turn down into the gully.
             let across = deep * change * TAU / size;
             lie[1] -= across * way[1];
             lie[2] += across * way[0];
         }
+        lie[1] *= stand;
+        lie[2] *= stand;
         let high = (lie[0] + carved).clamp(0., bank * (0.9 + 0.01 * bank * bank));
-        let steep = lie[1].hypot(lie[2]);
+        let steep = length(lie[1], lie[2]);
         let ragged = 0.6 * swell(at, 5., 746) + 0.4 * swell(at, 1.8, 747);
         Rise {
             high,
@@ -397,11 +434,11 @@ impl Mountain {
                 [4., 15.],
                 high + 5. * (steep - 0.8) + 2. * carved + 3. * ragged + 4. * swell(at, 15., 749),
             ),
-            // Snow lies in the gullies, and steep rock sheds it. The paint begins it at one height in cold country and at
-            // another elsewhere (`snow` in ground.wgsl).
+            // Snow lies in the gullies, and steep rock sheds it, ledges and all. The paint begins it at one height in cold
+            // country and at another elsewhere (`snow` in ground.wgsl).
             snow: ((high + 4. * (ragged + swell(at, 60., 748))
                 - 1.5 * carved
-                - 6. * (steep - 1.3)
+                - 6. * (slope - 1.3)
                 - 26.)
                 / 30.)
                 .clamp(0., 1.),

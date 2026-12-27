@@ -797,7 +797,8 @@ impl Board {
         if !sound || texels.iter().any(|t| !(1..=limit).contains(t)) {
             return Err("Invalid page");
         }
-        self.ground.mark(d, q, texels, copy);
+        self.ground
+            .mark(d, q, texels, width / texels[0] as f32, copy);
         self.marks = marks;
         Ok(())
     }
