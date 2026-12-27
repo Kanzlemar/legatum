@@ -252,19 +252,12 @@ jobs:
               out.write(f"base_config_hash={base_cfg_hash}\n")
           PY
 
-      - name: Restore cached binary
-        id: bin_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/ai-bench-cache/legatum-sim
-          key: ai-bench-bin-v4-${{ inputs.use_profile && 'pgo' || 'plain' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
-
       # ai-bench-profile.yml trains one speed profile per simulator commit on master. A profile fades
       # as the code moves on (half its gain within a day), so take the one from the commit this ref
-      # branched from, else the newest. The key must match the one in ai-bench-profile.yml.
+      # branched from, else the newest from the same toolchain. The key must match the one in ai-bench-profile.yml.
       - name: Find the speed profile
         id: profile
-        if: steps.bin_cache.outputs.cache-hit != 'true' && inputs.use_profile
+        if: inputs.use_profile && hashFiles('rust-toolchain.toml') != ''
         env:
           SHA: ${{ steps.ref.outputs.sha }}
         run: |
@@ -278,7 +271,7 @@ jobs:
             && timeout 60 git -C "$history" fetch -q origin "$SHA" \
             && fork=$(git -C "$history" merge-base "$SHA" master) \
             && entries=$(timeout 60 git -C "$history" ls-tree "$fork" -- \
-              crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis Cargo.toml Cargo.lock); then
+              crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis .cargo Cargo.toml Cargo.lock); then
             tree=$(sha256sum <<<"$entries" | cut -c1-24)
             echo "[profile] $SHA branched from master at $fork"
           fi
@@ -286,12 +279,22 @@ jobs:
           echo "key=$prefix$tree" >> "$GITHUB_OUTPUT"
 
       - name: Restore speed profile
+        id: pgo
         if: steps.profile.outputs.key != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/ai-bench-pgo/sim.profdata
           key: ${{ steps.profile.outputs.key }}
           restore-keys: ${{ steps.profile.outputs.prefix }}
+
+      # Keyed on the profile the build gets: "true" is the branch point's own, "false" an older one,
+      # "none" no profile. Once the exact profile exists, a build made without it is replaced.
+      - name: Restore cached binary
+        id: bin_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ai-bench-cache/legatum-sim
+          key: ai-bench-bin-v4-pgo-${{ steps.pgo.outputs.cache-hit || 'none' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.bin_cache.outputs.cache-hit != 'true'

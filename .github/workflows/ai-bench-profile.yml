@@ -13,6 +13,7 @@ on:
       - crates/wasm/**
       - crates/archive/**
       - crates/analysis/**
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -37,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           entries=$(git ls-tree HEAD -- \
-            crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis Cargo.toml Cargo.lock)
+            crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis .cargo Cargo.toml Cargo.lock)
           tree=$(sha256sum <<<"$entries" | cut -c1-24)
           echo "key=ai-bench-pgo-v1-$(sha256sum rust-toolchain.toml | cut -c1-12)-$tree" >> "$GITHUB_OUTPUT"
 
