@@ -163,21 +163,20 @@ connection (`tools/release/bundle-films.mjs`; without that step the app shows ea
   thread of its own (`EngineThread.swift`, which also runs the map's display link), never the main thread: the
   engine keeps its games per thread. Haptics follow `docs/design/haptics.md` (`Feel.swift`).
 
-Test builds are cut on GitHub, not here, by the **iPhone test build** workflow
-(`.github/workflows/ios-testflight.yml`): on a merge that changes this folder or `app/src/mobile/`, nightly when
-the game changed, or by hand from `master`. Setup and steps are in `docs/ops/releasing.md`.
+The **iPhone test build** workflow runs only on manual request in a separate iPhone session.
+Web pull requests and releases do not wait for it. A full build defaults to an unsigned archive.
+Only select **upload** on `master` for an explicitly requested TestFlight release.
+See [release instructions](../docs/ops/releasing.md#the-iphone-test-build-testflight).
 
 ## Screenshots of the native screens
 
 `mobile/ios/screens/run.sh` opens the native pages listed in `Pages.swift` and the page files beside it from a saved game in the iOS Simulator and saves one PNG per page at
-320x568 and 390x844 points (`mobile/ios/screens/out/`, not in Git). On a pull request labelled
-`screens` that changes a file in the workflow's `pull_request` paths (`mobile/` and the native Rust among them), the
-job "Screenshots of the native screens" does the same and keeps the PNGs for a week. It holds a Mac runner for most of an
-hour, so add the label just before the push a reviewer will look at, and take it off afterwards. A label added after the push
-counts from the next one; to photograph a pushed branch, run the workflow by hand with that branch as both `--ref` and
-`screens_of` (below):
+320x568 and 390x844 points (`mobile/ios/screens/out/`, not in Git). For a requested native review, use a non-master branch in this public repository.
+The `screens` PR label has no effect. Set both branch arguments to the reviewed branch.
+Verify the "Photographing" commit in both job logs before reviewing the pictures.
 
 ```sh
+gh workflow run ios-testflight.yml --ref <branch> -f screens_of=<branch>
 gh run list --workflow ios-testflight.yml --branch <branch> --limit 1   # the run's id
 gh run download <run id> --name native-screens --dir <folder>           # race-320.png, race-390.png, ...
 ```
