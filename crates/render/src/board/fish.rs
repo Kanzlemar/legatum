@@ -415,6 +415,7 @@ mod tests {
         const SIZE: [i32; 2] = [40, 6];
         let mut land = Land::default();
         land.see(Sight {
+            resources: vec![],
             format: 1,
             seat: PlayerId(0),
             size: SIZE,
