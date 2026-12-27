@@ -13,3 +13,6 @@
 - **A pack can be reworked without its first scripts** by reading the shipped files from a fixed commit and pointing new faces at paint
   already on the sheet. The paint file then doesn't change, so nothing is lost to encoding it again.
 - **A moved part leaves its shade behind.** The soft shadows are in the paint, so a roof that loses pipes needs a clean patch.
+- **Look at what lies on a roof before darkening it.** At 1.25x a fresh reader still saw one U-shaped building. The new roofs were dark, but
+  a pale roof unit covered most of each. With the units dark too, both roofs come out at about 70 to 95 of 255 in a preview, against about
+  155 for the yard and the link (before: 95 to 120). That changes paint coordinates only, so the shape and its clearances stand.

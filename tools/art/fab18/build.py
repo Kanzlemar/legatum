@@ -41,6 +41,8 @@ PAINT = {
     "ledge": ((95, 445, 170, 500), (1264, 218, 1316, 240)),
     # Darker than the yard, so the two roofs stand off it. Both models use the one clean piece there is.
     "roof": ((1138, 218, 1172, 238), (1138, 218, 1172, 238)),
+    # Darker again, for all that lies on top of the two upper storeys: at normal zoom they read as a pair of dark roofs.
+    "cap": ((8, 370, 112, 428), (1196, 172, 1274, 197)),
     "rim": ((957, 937, 961, 941), (1290, 484, 1310, 487)),
     "side": ((450, 715, 464, 729), (1190, 405, 1200, 411)),
     "top": ((847, 760, 863, 771), (1251, 363, 1286, 372)),
@@ -161,7 +163,7 @@ class Parts:
             self.quad([(*a, rim), (*b, rim), (*b, z), (*a, z)], n, self.patch("wall"))
             self.quad([(*a, rim), (*b, rim), (*c, rim), (*d, rim)], (0, 0, 1), self.patch("rim"))
             self.quad([(*d, rim), (*c, rim), (*c, UPPER), (*d, UPPER)], -n, self.patch("wall"))
-        u, v, U, V = self.patch("roof")
+        u, v, U, V = self.patch("cap")
         share = (inner - inner.min(0)) / np.ptp(inner, axis=0)
         self.add(
             np.c_[inner, np.full(len(inner), UPPER)],
@@ -172,9 +174,9 @@ class Parts:
         self.boxes.append(("upper storey", (*plan.min(0), z), (*plan.max(0), rim)))
         self.boxes.append(("upper roof", (*inner.min(0), UPPER - 0.2), (*inner.max(0), UPPER)))
 
-    def unit(self, name, x, y, X, Y, z, high):
+    def unit(self, name, x, y, X, Y, z, high, side="side", top="top"):
         """A large roof unit, with two fans in its top near by."""
-        self.box(name, (x, y, z), (X, Y, z + high), "nsewt", "side", "top")
+        self.box(name, (x, y, z), (X, Y, z + high), "nsewt", side, top)
         if self.far:
             return
         long = X - x > Y - y
@@ -226,10 +228,10 @@ def block(far):
     b.pipe("trunk", [(19.2, 0.36, 10.08), (19.2, 3.42, 10.08), (17.1, 3.42, 10.08), (17.1, 11.2, 10.08)], 0.65, cap=True)
     b.unit("roof unit", 20.1, 0.8, 22.5, 3.4, ROOF, 1.1)
     if far:
-        b.unit("upper unit", 14.3, 13.2, 20.2, 15.6, UPPER, 1.35)
+        b.unit("upper unit", 14.3, 13.2, 20.2, 15.6, UPPER, 1.35, "cap", "cap")
     else:
-        b.unit("upper unit", 14.3, 13.2, 16.7, 15.6, UPPER, 1.35)
-        b.unit("upper unit", 17.8, 13.2, 20.2, 15.6, UPPER, 1.35)
+        b.unit("upper unit", 14.3, 13.2, 16.7, 15.6, UPPER, 1.35, "cap", "cap")
+        b.unit("upper unit", 17.8, 13.2, 20.2, 15.6, UPPER, 1.35, "cap", "cap")
         b.pipe("upper pipe", [(16.5, 14.4, 12.98), (18.0, 14.4, 12.98)], 0.5)
     return b
 
