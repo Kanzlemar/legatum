@@ -657,8 +657,9 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let shade = facing+.24*grain(q,.27,scale)+.12*grain(q,.8,scale);
     if rock > 0. {
         let s = crag(p,q,lie,shade,b.z,scale);
-        // Little snow falls on a desert's mountains.
-        let snow = smoothstep(.52,.66,lie.w-.3*b.z+.05*over.shade);
+        // Only the highest peaks carry snow, but in cold country it lies low, and in a desert there is next to none.
+        let line = .84+.12*b.z-.28*b.w;
+        let snow = smoothstep(line-.03,line+.04,lie.w+.03*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
         // Rocks at a river's source on a hill take the stone of its own ground, and carry no snow.
