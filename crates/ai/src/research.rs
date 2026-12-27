@@ -618,6 +618,16 @@ impl Planner<'_> {
                 200
             }
             TechId::Irrigation => d.irrigation_bias,
+            TechId::Currency | TechId::CodeOfLaws
+                if self.faction == Faction::Rome
+                    && self.hard_defense()
+                    && self.view().turn <= 100
+                    && self.view().added_city_upkeep > 0
+                    && self.view().research.known.contains(&TechId::Mathematics)
+                    && !self.view().research.known.contains(&TechId::CodeOfLaws) =>
+            {
+                450
+            }
             TechId::Currency => {
                 if self.mongol_iron_push() {
                     0
