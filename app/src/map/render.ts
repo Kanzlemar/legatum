@@ -62,7 +62,7 @@ import { drawStationBadge, drawStationLand, stationBadgeAt, stationSites } from 
 import { drawBehindTowns, drawWonderArt, drawWonderBadges, builtBoxes, wonderBoxes } from './wonderArt';
 import { deathPos, hpAt, type CombatPlan, type FxDeath, type FxGhost, type FxUnitMotion } from './combatFx';
 import { aircraftPassProgress, drawCombatFx, drawSiegeAmbient, drawTownFires, siegeAmbientBox, townFiresBox, type FxView } from './combatFxDraw';
-import { drawTableFx, markGrowth } from './combatFxTable';
+import { drawTableFx, groundUnder } from './combatFxTable';
 import { smoulderVisible } from './smoulder';
 import type { March, MomentHold, MomentPlan } from './momentFx';
 import { drawWaterGlints, embarkedSwellOffset, hasIdleWater, idleBoxes, type IdleView } from './idleLife';
@@ -1571,13 +1571,13 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
         const posed = s.shooter === null ? undefined : inp.modeledUnits?.get(s.shooter), u = table && posed && view.units.find((x) => x.id === s.shooter);
         // Engines and drones are not in the unit's own hands.
         if (!u || s.kind === 'stone' || s.kind === 'drone' || s.kind === 'bombs') return null;
-        const at = table.board.stand(cam, w, h, posed), { reach, high } = shotStart(view, u, factionOf.get(u.owner), markGrowth(hexPx)), far = Math.hypot(s.to.x - at.x, s.to.y - at.y) || 1;
-        return worldToScreen(cam, w, h, at.x + (s.to.x - at.x) / far * reach, at.y + (s.to.y - at.y) / far * reach, high);
+        const at = table.board.stand(cam, w, h, posed), { reach, high, tail } = shotStart(view, u, factionOf.get(u.owner)), far = Math.hypot(s.to.x - at.x, s.to.y - at.y) || 1;
+        return { ...worldToScreen(cam, w, h, at.x + (s.to.x - at.x) / far * reach, at.y + (s.to.y - at.y) / far * reach, high), tail };
       },
     };
     const fell = (d: FxDeath) => deathPos(inp.fx!.plan, d);
     if (table) drawTableFx(ctx, inp.fx.plan, inp.fx.t, { ...fxView, plates: bannerCovers, up: (p, rise) => worldToScreen(cam, w, h, p.x, p.y, rise),
-      wet: (p) => { const land = view.tiles[tileIndex(pixelToHex(p.x, p.y, HEX_SIZE), view.width, view.height)]?.terrain; return land === 'Coast' || land === 'Ocean'; } }, fell);
+      ground: (p) => groundUnder(view.tiles[tileIndex(pixelToHex(p.x, p.y, HEX_SIZE), view.width, view.height)]?.terrain) }, fell);
     else drawCombatFx(ctx, inp.fx.plan, inp.fx.t, fxView, fell);
     const fms = performance.now() - f0;
     perf.fxFrames++;

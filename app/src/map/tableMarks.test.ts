@@ -80,14 +80,12 @@ describe('a unit\'s badge', () => {
   });
 
   it('lets a Keshig shoot over his horse\'s head, and from the deck afloat like everyone else', () => {
-    const v = view([{ pos: { q: 1, r: 1 }, kind: 'Cataphract' }]), at = v.units[0], usual = { reach: 14, high: pieceHeight(v, at, 'Rome') * 0.6 };
-    expect(shotStart(v, at, 'Mongols', 1)).toEqual({ reach: 25, high: 52.5 });
-    // Drawn larger, they start as much further along the same line.
-    expect(shotStart(v, at, 'Mongols', 1.3)).toEqual({ reach: 28, high: 56.7 });
-    expect(shotStart(v, at, 'Rome', 1)).toEqual(usual);
-    expect(shotStart(v, { ...at, kind: 'CompositeArcher' }, 'Mongols', 1)).toEqual(usual);
+    const v = view([{ pos: { q: 1, r: 1 }, kind: 'Cataphract' }]), at = v.units[0], usual = { reach: 14, high: pieceHeight(v, at, 'Rome') * 0.6, tail: false };
+    expect(shotStart(v, at, 'Mongols')).toEqual({ reach: 15, high: 38.5, tail: true });
+    expect(shotStart(v, at, 'Rome')).toEqual(usual);
+    expect(shotStart(v, { ...at, kind: 'CompositeArcher' }, 'Mongols')).toEqual(usual);
     v.tiles[21].terrain = 'Coast';
-    expect(shotStart(v, at, 'Mongols', 1)).toEqual(shotStart(v, at, 'Rome', 1));
+    expect(shotStart(v, at, 'Mongols')).toEqual(shotStart(v, at, 'Rome'));
   });
 
   it('stands clear of an aircraft, which reaches as far back as up', () => {

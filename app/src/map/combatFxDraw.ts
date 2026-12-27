@@ -91,8 +91,8 @@ export interface FxView {
   h: number;
   colorOf(owner: number): string;
   cityGround?(id: number): Pt | null;
-  /** Where a shot leaves a modelled unit's weapon, on screen. A painted unit has none: its shot leaves its token. */
-  muzzle?(s: FxShot): Pt | null;
+  /** Where a shot leaves a modelled unit's weapon, on screen: its point, or its feathers where `tail` says so (3D only). A painted unit has none: its shot leaves its token. */
+  muzzle?(s: FxShot): (Pt & { tail?: boolean }) | null;
 }
 
 export const easeOut = (k: number) => 1 - (1 - k) * (1 - k);
