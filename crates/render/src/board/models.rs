@@ -253,11 +253,8 @@ impl Models {
             .bend
             .as_ref()
             .map_or(1, |b| b.poses.len() as u32 / (b.bones * 12));
-        if clips
-            .values()
-            .any(|c| c.count == 0 || u32::from(c.first) + u32::from(c.count) > rows)
-        {
-            return Err(format!("{name}: a clip without its poses"));
+        if !apart(&clips, rows) {
+            return Err(format!("{name}: a clip without poses of its own"));
         }
         if let (Some(bend), Some(clip)) = (&mut pack.bend, clips.get("march")) {
             if clip.stride <= 0.
@@ -391,9 +388,47 @@ impl Models {
     }
 }
 
+/// Whether every clip has poses, all of them in the pack and none in another clip.
+fn apart(clips: &BTreeMap<String, Clip>, rows: u32) -> bool {
+    let mut spans: Vec<_> = clips
+        .values()
+        .map(|c| (u32::from(c.first), u32::from(c.first) + u32::from(c.count)))
+        .collect();
+    spans.sort_unstable();
+    spans.iter().all(|s| s.0 < s.1 && s.1 <= rows) && spans.windows(2).all(|s| s[0].1 <= s[1].0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_that_shares_the_poses_of_another_is_refused() {
+        let clip = |first, count| Clip {
+            first,
+            count,
+            stride: 0.,
+            round: true,
+            seconds: 7.,
+        };
+        // The Spearman's pack, whose last clip is his fall.
+        let with = |idle| {
+            let clips = [
+                ("march", clip(1, 48)),
+                ("strike", clip(49, 61)),
+                ("fall", clip(110, 40)),
+                ("idle", idle),
+            ];
+            clips.map(|(name, clip)| (name.to_owned(), clip)).into()
+        };
+        assert!(apart(&with(clip(150, 24)), 174));
+        // It ends where the shader looks for it, but in the fall.
+        assert!(Idle::own(clip(126, 24), 150).is_some());
+        assert!(!apart(&with(clip(126, 24)), 150));
+        assert!(!apart(&with(clip(149, 25)), 174));
+        assert!(!apart(&with(clip(150, 24)), 173));
+        assert!(!apart(&with(clip(150, 0)), 174));
+    }
 
     #[test]
     fn a_march_goes_round_and_a_blow_ends() {

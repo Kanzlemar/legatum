@@ -898,7 +898,6 @@ fn a_ruin_gleams_only_in_sight() {
     assert!(remembered.iter().all(|&n| n == 0), "{remembered:?}");
 }
 
-/// What the page marks on a hex shows all over it, also where a wood stands, and on no other hex.
 /// One unit in the middle of a small board, `clip` and `share` as in a pose's row.
 fn figure(gpu: &Gpu, kind: &str) -> impl FnMut(f32, f32, f32) -> image::RgbaImage {
     let tiles = vec![("Plains", true, 0); (SIZE[0] * SIZE[1]) as usize];
@@ -937,7 +936,7 @@ fn people_stand_still_on_a_stopped_clock_and_never_jump() {
         let mut draw = figure(&gpu, kind);
         let still = draw(0., 0., 0.);
         // A movement that starts or ends on a stopped clock does so from the same pose.
-        for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (4., 0.)] {
+        for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (2., 1.), (4., 0.)] {
             let other = apart(&still, &draw(0., clip, share));
             assert!(other < 2000, "{kind} {clip} {share}: {other}");
         }
@@ -947,7 +946,7 @@ fn people_stand_still_on_a_stopped_clock_and_never_jump() {
             apart(&standing[0].1, &standing[1].1).max(apart(&standing[1].1, &standing[2].1));
         assert!(moved > 20_000, "{kind} moved {moved}");
         for (t, alone) in &standing {
-            for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (4., 0.)] {
+            for (clip, share) in [(1., 0.), (1., 1.), (2., 0.), (2., 1.), (4., 0.)] {
                 let jump = apart(alone, &draw(*t, clip, share));
                 assert!(
                     jump * 8 < moved,
@@ -958,6 +957,36 @@ fn people_stand_still_on_a_stopped_clock_and_never_jump() {
     }
 }
 
+/// The Spearman's pack from before he had a clip, listing part of his fall as one: he would drop off his stone, over and over.
+#[test]
+fn a_pack_whose_idle_runs_into_its_fall_is_refused() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/tabletop/unit-foot");
+    let mut files: BTreeMap<_, _> = ["mesh.v", "mesh.i", "skin.v", "poses.f32", "manifest.json"]
+        .map(|f| (f.to_owned(), std::fs::read(folder.join(f)).unwrap()))
+        .into();
+    let mut list: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    let mut install = |first: u32, poses: u32| {
+        list["clips"]["idle"]["first"] = first.into();
+        list["poses"] = poses.into();
+        files.insert("manifest.json".into(), list.to_string().into_bytes());
+        let row = list["bones"].as_u64().unwrap() as usize * 48;
+        files
+            .get_mut("poses.f32")
+            .unwrap()
+            .truncate(poses as usize * row);
+        let mut board = Board::new(&gpu.device, TextureFormat::Rgba8Unorm);
+        board.install_pack(&gpu.device, &gpu.queue, "unit-foot", &files, &|_, _, _| {
+            Ok(())
+        })
+    };
+    assert_eq!(install(150, 174), Ok(()));
+    assert!(install(126, 150).is_err());
+}
+
+/// What the page marks on a hex shows all over it, also where a wood stands, and on no other hex.
 #[test]
 fn a_wood_shows_the_marks_on_its_ground() {
     let Some(gpu) = gpu() else {

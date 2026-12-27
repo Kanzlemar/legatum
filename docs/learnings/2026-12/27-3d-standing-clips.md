@@ -14,3 +14,5 @@
   line of aim if the chest turns about his own shoulder line rather than the board's axes.
 - **Nearly straight legs can't follow a swaying hip.** Lower the whole stance by the little that the farthest sway needs.
 - A dry board redraws four times a second, so judge a standing clip at that rate and not at 60.
+- **Poses that exist can still be someone else's.** A clip list whose idle ended at the last row passed every check while pointing into
+  the fall, so the soldier kept dropping off his stone. The loader now refuses clips that share a row (`models.rs::apart`).
