@@ -24,6 +24,7 @@ pub mod peaks;
 mod plan;
 mod relief;
 pub mod scatter;
+mod spray;
 pub mod towns;
 mod wonders;
 pub mod works;
@@ -84,6 +85,9 @@ pub struct Board {
     models: Models,
     finish: finish::Finish,
     fish: fish::Fish,
+    spray: spray::Spray,
+    /// The waterfalls in view, for their spray.
+    falls: Vec<spray::Falls>,
     light: Light,
     view: Option<View>,
     /// Left, top, width and height of the page's marks.
@@ -268,6 +272,8 @@ impl Board {
             fish: fish::Fish::new(d, &lit, &ground.layouts),
             ground,
             finish: finish::Finish::new(d, &lit, format),
+            spray: spray::Spray::new(d, &lit),
+            falls: vec![],
             light: Light {
                 lit: gpu::bind(d, &lit, &resources),
                 blind: gpu::bind(d, &blind, &[whole]),
@@ -1275,6 +1281,7 @@ impl Board {
         if self.fish.swim(d, q, seconds, &sees, scale(&view, 1.)) && seconds > 0. {
             self.ambient = 8;
         }
+        self.spray.rise(d, q, &self.falls, seconds);
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
             view: view.matrix().to_cols_array(),
@@ -1345,6 +1352,7 @@ impl Board {
                 .draw(&mut pass, &self.shown[usize::from(sun)], sun);
             if !sun {
                 self.fish.draw(&mut pass, groups);
+                self.spray.draw(&mut pass);
             }
             drop(pass);
             if sun {
@@ -1460,6 +1468,7 @@ impl Board {
         sunlit: &impl Fn([f32; 3], f32) -> bool,
     ) {
         self.ambient = 0;
+        self.falls.clear();
         self.crowds.iter_mut().for_each(Crowd::clear);
         let pieces: Vec<_> = (self.poses.iter())
             .map(|p| (self.piece(p), self.stand(p.at)))
@@ -1645,8 +1654,20 @@ impl Board {
                         Wonder::GreatBarrierReef => land::SEA,
                         _ => land::OPEN,
                     };
-                    let trees = Stand::new([x, y, foot], 0., live(tile));
-                    stand(pack, model, trees, [1.8 * model.high, 0.], 1.);
+                    let flows = wonders::flows(wonder);
+                    let body = Stand {
+                        rows: [if flows { wonders::WATER } else { 0 }, 0],
+                        ..Stand::new([x, y, foot], 0., live(tile))
+                    };
+                    stand(pack, model, body, [1.8 * model.high, 0.], 1.);
+                    let (middle, radius) = spray::bound([x, y, foot]);
+                    if flows && live(tile) && sees(middle, radius) {
+                        let pixels = near([x, y, foot]);
+                        self.falls.push((wonder, [x, y, foot], pixels));
+                        if self.drawn > 0. && spray::stirs(pixels) {
+                            self.ambient = 8;
+                        }
+                    }
                 }
             }
         }
@@ -1931,6 +1952,7 @@ mod tests {
             ("PILLAGED", works::PILLAGED),
             ("PLOT", landmarks::PLOT),
             ("PROP", scatter::PROP),
+            ("WATER", wonders::WATER),
         ];
         let numbers: std::collections::BTreeSet<_> = marks.iter().map(|m| m.1).collect();
         assert_eq!(numbers.len(), marks.len());
