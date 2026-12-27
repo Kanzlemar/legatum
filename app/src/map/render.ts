@@ -1750,10 +1750,10 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   // idle: whether idle life has anything in view to move (the loop stops ticking for it when not).
   return { pending, platesSlide, labelRects, bannerRects: banners.map((b) => b.cover),
     bannerHits: banners.map((b) => {
-      const rect = b.far ? b.cover : bannerRect(look, b.spec, b.x, b.y, b.fs, dpr);
+      const at = { x: b.x + (b.off?.x ?? 0), y: b.y + (b.off?.y ?? 0) }, rect = b.far ? b.cover : bannerRect(look, b.spec, at.x, at.y, b.fs, dpr);
       // What is drawn: the plate, then the strip under it (meters, siege bar or HP bar), centred and no wider than they are.
       const under = Math.max(b.meters.length ? bannerMetersSize(look, b.meters, dpr).w : 0, siege.has(b.c.id) ? Math.min(Math.max(rect.w - 8, 64), 128) : 0, barHurt(b.c, cityHp(b.c)) ? Math.min(rect.w - 16, 72) : 0);
-      const parts = b.far ? [b.cover] : [rect, { x: b.x - under / 2, y: rect.y + rect.h, w: under, h: b.cover.h - rect.h }];
+      const parts = b.far ? [b.cover] : [rect, { x: at.x - under / 2, y: rect.y + rect.h, w: under, h: b.cover.h - rect.h }];
       return { city: b.c, rect, cover: b.cover, parts, far: !!b.far };
     }),
     liftedHits, unitHits,

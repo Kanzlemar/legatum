@@ -64,7 +64,7 @@ import { IDLE_FPS } from './idleLife';
 import { resolveUnitSpriteConfig } from '../unitAnim';
 import { hasVisibleSmoulder } from './smoulder';
 import { holdAt, marchOf, momentTime, momentsLive, type March } from './momentFx';
-import { atWar, queuedWarTeams, warQueuedLater, withQueuedWars } from '../diplomacy';
+import { atWar, queuedWarTeams, relationKindOf, warQueuedLater, withQueuedWars } from '../diplomacy';
 import { withDeclaredWars } from '../empires';
 
 import { clampCamera, emptyGesture, fitWorldCamera, gestureStep, isDoubleTap, LONG_PRESS_MS, MIN_ZOOM, MAX_ZOOM, INSPECTION_ZOOM, zoomCamera, type GestureEvent, type Point, type Tap } from './gestures';
@@ -1870,15 +1870,23 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   // What a right-click there gives the selected unit an order for. A badge stands over the tiles behind its unit, so only one
   // the unit could attack takes the order: its own and its friends' let it through to the tile the player points at.
   const orderAtScreen = (sx: number, sy: number): Hex => {
-    const badge = badgeAt(sx, sy), v = useGame.getState().views?.[useGame.getState().seat];
-    const through = badge && v && !(selectedOwnUnit()?.military && (enemyAt(v, badge.hex) || peacefulAt(v, badge.hex)));
-    return through ? hexAtScreen(sx, sy) : targetAtScreen(sx, sy);
+    const badge = badgeAt(sx, sy), s = useGame.getState(), v = s.views?.[s.seat], unit = badge && v?.units.find((u) => u.id === badge.id);
+    // The badge's own unit counts, not who else stands on its hex.
+    const relation = unit && v && relationKindOf(v, unit.owner), foe = relation === 'War' || relation === 'Peace';
+    return badge && !(foe && selectedOwnUnit()?.military) ? hexAtScreen(sx, sy) : targetAtScreen(sx, sy);
   };
-  // What the mouse is over. Over the selected unit's own badge the map shows the order a right-click would give.
+  // What the mouse is over. While a unit can be ordered, the card and the route are those of the order a right-click would give.
   const hoverAtScreen = (sx: number, sy: number): Hex => {
-    const own = selectedOwnUnit();
-    return own && badgeAt(sx, sy)?.id === own.id ? orderAtScreen(sx, sy) : targetAtScreen(sx, sy);
+    const s = useGame.getState();
+    return selectedOwnUnit() && s.mode !== 'ranged' && !s.pingMode ? orderAtScreen(sx, sy) : targetAtScreen(sx, sy);
   };
+  // Another unit selected under a mouse that lies still may get another order there.
+  useEffect(() => {
+    if (cam.current.table) setHover((h) => {
+      const hex = h && hoverAtScreen(mouseAt.current.x, mouseAt.current.y);
+      return hex && !hexEq(h.hex, hex) ? { hex } : h;
+    });
+  }, [selection?.kind, selection?.id, mode, pingMode]);
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -2063,7 +2071,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       setDragTarget(null);
       moveSelected(hexAtScreen(intent.point.x, intent.point.y));
     } else if (intent.kind === 'mouse') {
-      const hex = targetAtScreen(intent.point.x, intent.point.y);
+      const hex = (mode === 'move' && ownSel ? orderAtScreen : targetAtScreen)(intent.point.x, intent.point.y);
       if (mode === 'normal' && lens === 'settle' && siteAt(hex)) {
         setTouch({ hex, context: false, placement: phone || intent.point.y <= size.current.h / 2 ? 'bottom' : 'top' });
       } else {
