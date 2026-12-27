@@ -1413,7 +1413,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         fogRevealsRef.current = fogBuf.filter((r) => t - r.at < FOG_REVEAL_MS);
       }
       const activeFogs = fogRevealsRef.current;
-      const fogRevealLive = !still && activeFogs.length > 0;
+      const fogRevealLive = !still && !cam.current.table && activeFogs.length > 0;
       const fogRevealClean = lastFogBoxes.length > 0 && !fogRevealLive;
       const plan = !still ? f.anim?.plan ?? null : null;
       const fxT = plan && f.anim ? animT : -1;
@@ -1491,7 +1491,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       const viewMoves = onTable && t - movedAt < VIEW_RESTS_MS;
       if (platesWait && !viewMoves) dirty.current = true;
       // A mark that lies on the leaned table has no box of its own to repaint.
-      if (onTable && (hoverDirty.current || orderConfirmLive || confirmClean || fogRevealLive || fogRevealClean)) dirty.current = true;
+      if (onTable && (hoverDirty.current || orderConfirmLive || confirmClean)) dirty.current = true;
       const hoverMoved = hoverDirty.current && !dirty.current;
       if (!dirty.current && !hoverMoved && !animating && !motionEnding && !pulse && !cueLive && !arrowLive && !pingLive && !ribbonLive && !celebrating && !orderConfirmLive && !confirmClean && !fogRevealLive && !fogRevealClean && !siegePulse && !smoulderTick && !idleTick) {
         // Only the terrain wants this frame: paint a stage of it and draw the map once a chunk is whole. Redrawing

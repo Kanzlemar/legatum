@@ -154,5 +154,14 @@ fn firelight(fires: u32, at: vec3f, n: vec3f, paint: vec3f, black: f32) -> vec3f
     let shade = lit(c,n,v.p,v.clip.xy,mix(.86,.32,v.extra.y),mix(.03,.05,v.extra.y),max(v.n.w,0.));
     // A wood hides the marks on its ground, so its crowns take them, each where the eye would find it below.
     let mark = marks_at(mix(v.p.xy,board.eye.xy,(v.p.z-v.foot.z)/(v.p.z-board.eye.z)))*f32(v.fires == TREE);
-    return vec4(mark.rgb+(shade+fire*(1.-shade))*(1.-mark.a),1.);
+    // The fog's edge takes trees too, or a wood seen from above would end in the outline of its hexes. Seen from the side
+    // their crowns stand out of it: pale ones would show against the wood behind them.
+    var veil = 0.;
+    if v.fires == TREE {
+        let steep = smoothstep(.4,.75,normalize(board.eye-v.p).z);
+        veil = fog_on(v.p.xy,near(v.p.xy))*mix(1.-smoothstep(1.,7.,v.p.z-v.foot.z),1.,steep);
+    }
+    let color = mark.rgb+(shade+fire*(1.-shade))*(1.-mark.a);
+    if veil == 0. { return vec4(color,1.); }
+    return vec4(mix(color,fog(v.p),veil),1.-veil);
 }

@@ -887,13 +887,14 @@ fn unseen_land_changes_no_pixel() {
         assert!(board.update(&gpu.device, &told.to_string()).is_err());
         assert!(board.packs_wanted().is_empty(), "a pack is missing");
     }
-    for view in VIEWS {
+    // Far off and near by, too: at its lowest the view looks in under whatever stands up.
+    let more = [[380., 240., 0.4, 20., 120.], [150., 300., 2.4, 20., 250.]];
+    for view in VIEWS.into_iter().chain(more) {
         let [first, rest @ ..] = boards.each_mut().map(|b| see(&gpu, b, view));
-        let bare = first.pixels().filter(|p| p[0] < 70 && p[2] < 40).count();
-        assert!(
-            bare > 20_000,
-            "{view:?} hardly shows the table, {bare} pixels"
-        );
+        // Vellum, from the fog's darkest to its lightest.
+        let fog = |p: &&image::Rgba<u8>| p[0] > 180 && (4..48).contains(&(p[0] - p[2].min(p[0])));
+        let fog = first.pixels().filter(fog).count();
+        assert!(fog > 20_000, "{view:?} hardly shows the fog, {fog} pixels");
         for (k, other) in rest.iter().enumerate() {
             let differ: Vec<_> = (first.enumerate_pixels().zip(other.pixels()))
                 .filter(|((_, _, a), b)| a != b)
@@ -1116,6 +1117,55 @@ fn remembered_land_is_not_mistaken_for_land_in_sight() {
         vivid / n,
         faded / n
     );
+}
+
+/// The fog over a hole in the known land and off the map is the one that lies where nothing is known at all, so it tells
+/// nothing of the land round it. Known land goes into it softly, all the way by its edge.
+#[test]
+fn known_land_fades_into_the_same_fog_everywhere() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let (packet, known) = land(|_| true);
+    let mut none: serde_json::Value = serde_json::from_str(&packet).unwrap();
+    none["tiles"] = vec![(); known.len()].into();
+    let mut boards =
+        [packet, none.to_string()].map(|p| small_board(&gpu, &p, shores(&known, 1e9, [0; 4])));
+    let [land, fog] = boards.each_mut().map(|b| see(&gpu, b, VIEWS[0]));
+    let apart = |[x, y]: [f32; 2]| {
+        let at = [720. + (x - 380.) * 2.5, 450. + (y - 240.) * 2.5].map(|v| v as i32);
+        let on = (20..1420).contains(&at[0]) && (20..880).contains(&at[1]);
+        on.then(|| {
+            let [a, b] = [&land, &fog].map(|p| p.get_pixel(at[0] as u32, at[1] as u32).0);
+            (0..3).map(|i| f32::from(a[i].abs_diff(b[i]))).sum::<f32>() / 3.
+        })
+    };
+    let holes = (0..known.len()).filter(|&t| !known[t]);
+    let worst = holes
+        .filter_map(|t| apart(middle(t as i32)))
+        .fold(0., f32::max);
+    assert!(worst < 2.5, "the fog over a hole is {worst} off");
+    // Past the top of the map.
+    let worst = (100..700)
+        .filter_map(|x| apart([x as f32, -80.]))
+        .fold(0., f32::max);
+    assert!(worst < 2.5, "the fog off the map is {worst} off");
+    // Along the sides of known hexes to the east that face a hole: how far from fog, so many units in from the edge.
+    let inside = |deep: f32| {
+        let row = |t: usize| t as i32 / SIZE[0];
+        let sides = (0..known.len() - 1)
+            .filter(|&t| known[t] && !known[t + 1] && row(t) == row(t + 1))
+            .flat_map(|t| (-14..=14).map(move |s| (middle(t as i32), s as f32)));
+        let all: Vec<_> = sides
+            .filter_map(|([x, y], s)| apart([x + 31.18 - deep, y + s]))
+            .collect();
+        assert!(all.len() > 200, "{} places", all.len());
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    let steps = [0.5, 6., 11., 22.].map(inside);
+    assert!(steps[0] < 6., "{steps:?}");
+    assert!(steps[3] > 40., "{steps:?}");
+    assert!(steps.is_sorted_by(|a, b| a + 5. < *b), "{steps:?}");
 }
 
 /// A square pole on a hex's middle, as a town's pack. Returns its files.

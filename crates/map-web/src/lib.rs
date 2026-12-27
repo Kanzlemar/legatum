@@ -424,11 +424,6 @@ mod wasm {
             self.board.painting()
         }
 
-        /// Whether the lamp is still on its way to newly known land, so that another frame should follow though nothing moves.
-        pub fn gliding(&self) -> bool {
-            self.board.gliding()
-        }
-
         /// A pending turn can use the second slot for the next seat-visible view.
         pub fn has_pending_frame(&self) -> bool {
             self.pending.has_pending()

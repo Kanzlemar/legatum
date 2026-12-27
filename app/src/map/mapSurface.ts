@@ -48,7 +48,6 @@ interface WebMap extends TableRenderer, PageHost {
   get_ready(): boolean;
   draw_view(width: number, height: number, seconds: number): boolean;
   painting(): boolean;
-  gliding(): boolean;
   busy(): boolean;
   /** The GPU still works on a frame. */
   has_pending_frame(): boolean;
@@ -390,7 +389,7 @@ export async function createMapSurface(
       board.look(cam, input.width, input.height);
       if (!map.draw_view(canvas.width, canvas.height, input.reducedMotion ? 0 : input.time / 1000)) return 'defer';
       shown = true;
-      if (settling || map.painting() || map.gliding()) redraw();
+      if (settling || map.painting()) redraw();
       if (whole || !map.painting() && map.packs_wanted().every((name) => fails.has(name))) whole++;
       input.modeledCities = towns;
       input.modeledImprovements = works;
