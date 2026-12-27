@@ -4,11 +4,12 @@ name: CI
 # - One 2-core job used to take ~75m; splitting Rust tests into groups cut that to ~12-16m, but
 #   the 9-crate `platform` group, 5m+ `wasm-opt`, serial `map-3d` (10.5m + macOS queue), uncached
 #   WebP builds, slow scrub, and full-history `changes` checkouts still left PR CI at 27-43m.
-# - Now: blobless `changes` checkout, `ubuntu-24.04-arm` + `lld` + `ci-test` profile across 8 balanced
-#   Rust groups, parallel `wasm-engine` + `wasm-map` jobs (`wasm-ci`, `lto = "off"`, no `wasm-opt`,
-#   master-saved pruned exact-input WASM cache; production `deploy-web.yml` still ships full
-#   `wasm-release` + `wasm-opt`), 4 arm64 Vitest shards, master-saved pruned WebP cache, and parallel
-#   Playwright workers (`--workers=4` for `e2e-smoke`, 2 shards x `LEGATUM_HOSTED_WORKERS=2` for `map-3d`).
+# - Now: blobless `changes` checkout, `ubuntu-24.04-arm` + `lld` + `ci-test` (`opt-level = 1`, 128 CGU)
+#   across 8 balanced Rust groups, parallel `wasm-engine` + `wasm-map` jobs (`wasm-ci`, `lto = "off"`,
+#   no `wasm-opt`, master-saved pruned exact-input WASM cache; production `deploy-web.yml` still ships
+#   full `wasm-release` + `wasm-opt`), 4 snake-balanced arm64 Vitest shards, master-saved pruned WebP
+#   cache, and parallel Playwright workers (`--workers=4` + `mode: 'parallel'` for `e2e-smoke`;
+#   dedicated 1-worker `match` shard + 4 x 2-worker shards for `map-3d`).
 on:
   push:
     branches: [master]
@@ -421,8 +422,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: map-3d (${{ matrix.shard }} of 2)
+        include:
+          - id: match
+            label: match
+            workers: 1
+            args: --grep @long-match
+          - id: shard-1
+            label: 1 of 4
+            workers: 2
+            args: --grep-invert @long-match --shard=1/4
+          - id: shard-2
+            label: 2 of 4
+            workers: 2
+            args: --grep-invert @long-match --shard=2/4
+          - id: shard-3
+            label: 3 of 4
+            workers: 2
+            args: --grep-invert @long-match --shard=3/4
+          - id: shard-4
+            label: 4 of 4
+            workers: 2
+            args: --grep-invert @long-match --shard=4/4
+    name: map-3d (${{ matrix.label }})
     env:
       LEGATUM_WEB_MAP: 1
     steps:
@@ -465,15 +486,15 @@ jobs:
         env:
           LEGATUM_RELAY_URL: none
           LEGATUM_WEBP_CACHE_DIR: ${{ github.workspace }}/app/.webp-cache
-      - name: 3D map tests (shard ${{ matrix.shard }} of 2)
-        run: npm run e2e:hosted -- mapSurface --shard=${{ matrix.shard }}/2 --reporter=list
+      - name: 3D map tests (${{ matrix.label }})
+        run: npm run e2e:hosted -- mapSurface ${{ matrix.args }} --reporter=list
         working-directory: app
         env:
-          LEGATUM_HOSTED_WORKERS: 2
+          LEGATUM_HOSTED_WORKERS: ${{ matrix.workers }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: map-3d-results-${{ matrix.shard }}
+          name: map-3d-results-${{ matrix.id }}
           path: app/test-results
           retention-days: 7
 
