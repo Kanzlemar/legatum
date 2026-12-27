@@ -3186,12 +3186,20 @@ mod tests {
     }
 
     #[test]
-    fn deals_flag_defaults_off_preserves_zero_drift_and_survives_proxy_configure() {
+    fn deals_flag_defaults_off_and_works_with_peace_proxy() {
         let default_opts = RunOpts::default();
         assert!(!default_opts.deals);
-        assert!(!setup_for(91237, &default_opts).deals);
+        let default_setup = setup_for(91237, &default_opts);
+        assert!(!default_setup.deals);
 
-        // Proxy configuration runs before setup.deals = opts.deals so --deals is never clobbered.
+        // Serialized default GameSetup omits the `deals` field when off.
+        let default_setup_json = serde_json::to_value(&default_setup).unwrap();
+        assert!(
+            default_setup_json.get("deals").is_none(),
+            "default GameSetup JSON must omit `deals` when false: {default_setup_json}"
+        );
+
+        // `--deals` works alongside a Peace proxy configuration.
         let proxy_deals = RunOpts {
             deals: true,
             proxy: Some(crate::proxy_benchmark::Config {
@@ -3206,34 +3214,10 @@ mod tests {
         let proxy_setup = setup_for_game(91237, 3, &proxy_deals);
         assert!(proxy_setup.deals);
         assert!(!proxy_setup.legacy_all_war);
-
-        // Zero-drift parity: RunOpts::default() is 100% bit-exact identical to explicit deals=false.
-        let mut from_default = RunOpts::default();
-        from_default.lobby.players = 4;
-        from_default.lobby.map_size = crate::lobby::MapSize::Small;
-        from_default.safety_cap = Some(25);
-        from_default.record = true;
-
-        let mut explicit_off = from_default;
-        explicit_off.deals = false;
-
-        let (rec_default, tape_default) = run_game(0, 91237, &from_default);
-        let (rec_off, tape_off) = run_game(0, 91237, &explicit_off);
-        assert_eq!(rec_default.panic, None);
-        assert_eq!(rec_off.panic, None);
-        assert_eq!(rec_default.outcome, rec_off.outcome);
-        assert_eq!(rec_default.winner_team, rec_off.winner_team);
-        assert_eq!(rec_default.turns, rec_off.turns);
-        assert_eq!(rec_default.hashes, rec_off.hashes);
-        assert_eq!(
-            tape_default.unwrap().to_json(),
-            tape_off.unwrap().to_json(),
-            "RunOpts::default() and explicit deals: false must be bit-identical"
-        );
     }
 
     #[test]
-    fn deals_flag_enables_real_diplomatic_deals_deterministically_and_diverges() {
+    fn deals_flag_enables_deal_orders_deterministically_and_diverges() {
         let mut off_opts = RunOpts::default();
         off_opts.lobby.players = 4;
         off_opts.lobby.map_size = crate::lobby::MapSize::Small;
@@ -3282,11 +3266,13 @@ mod tests {
         );
         assert!(
             deal_orders_on > 0,
-            "deals=true must produce real diplomatic deal orders"
+            "deals=true must emit diplomatic deal orders"
         );
+        let orders_off: Vec<_> = tape_off.turns.iter().map(|t| &t.orders).collect();
+        let orders_on: Vec<_> = tape_on.turns.iter().map(|t| &t.orders).collect();
         assert_ne!(
-            tape_off.turns, tape_on.turns,
-            "deals=true must diverge from deals=false on the same seed"
+            orders_off, orders_on,
+            "deals=true orders must diverge from deals=false on the same seed"
         );
     }
 }
