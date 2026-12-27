@@ -1,5 +1,5 @@
-//! Now and then a few birds soar over a wood or a coast in sight (birds.wgsl). They sail slowly, at about the true speed for
-//! their size, so that the page's slow clock carries them without a jump.
+//! Now and then a few birds soar over a wood or a coast in sight (birds.wgsl). They are larger than life beside the trees, or no
+//! one would see them, and sail slowly, so that the page's slow clock carries them without a jump.
 use super::gpu::{self, Draw, Into, Rows};
 use super::packets::Sight;
 use super::relief::smooth;
@@ -25,11 +25,11 @@ const FADE: f32 = 3.;
 /// Seconds in which one makes off that has to.
 const FLEES: f32 = 5.;
 /// Map units a second.
-const SPEED: f32 = 3.4;
+const SPEED: f32 = 4.5;
 /// How high over its land it sails.
 const HIGH: f32 = 20.;
-/// From wing tip to wing tip.
-const WIDE: f32 = 1.4;
+/// From wing tip to wing tip, about as wide as a house.
+const WIDE: f32 = 5.;
 /// No flock comes this near to a town or a unit, whose signs stand over them.
 const CLEAR: f32 = 125.;
 /// A frame rate that moves no bird by more than two device pixels, close up.
@@ -44,7 +44,6 @@ struct Bird {
     wide: f32,
     beat: f32,
     bank: f32,
-    pale: f32,
 }
 
 pub struct Birds {
@@ -117,10 +116,6 @@ impl Flock {
     fn birds(&self, air: &Air, [there, goes]: [f32; 2], size: f32, out: &mut Vec<Bird>) {
         let [col, row] = self.home;
         let luck = |k: i32, salt| hash3(col * 4096 + row + k * 7919, self.round, salt) as f32;
-        let coast = matches!(
-            air.sight.tile((row * air.sight.size[0] + col) as u32),
-            Some((Terrain::Coast, ..))
-        );
         let [x, y] = geom::center(col, row);
         let floor = (air.ground)([x, y]);
         let way = if luck(0, 20) < 0.5 { -1. } else { 1. };
@@ -156,7 +151,6 @@ impl Flock {
                 wide: WIDE * (0.88 + 0.24 * luck(k, 32)) * size,
                 beat: 0.42 * beat,
                 bank: 0.3 * way * (1. - climb).max(0.),
-                pale: f32::from(coast),
             });
         }
     }
@@ -202,7 +196,7 @@ impl Sky {
             };
             let age = flock.since;
             let life = smooth(0., FADE, age) * (1. - smooth(STAY - FADE, STAY, age));
-            let size = smooth(0., 0.6, there) * life * smooth(1.2, 2.2, WIDE * near(middle));
+            let size = smooth(0., 0.6, there) * life * smooth(1.5, 2.5, WIDE * near(middle));
             if size > 0.02 {
                 flock.birds(air, [there, goes], size, &mut out);
             }
@@ -215,7 +209,7 @@ impl Birds {
     pub fn new(d: &Device, light: &BindGroupLayout) -> Self {
         let parts = [include_str!("light.wgsl"), include_str!("birds.wgsl")];
         let module = gpu::module(d, "birds", &parts);
-        let attributes = vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32];
+        let attributes = vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32];
         let draw = Draw {
             module: &module,
             groups: &[light],
@@ -306,8 +300,8 @@ mod tests {
                     .map(|i| (a.at[i] - b.at[i]).powi(2))
                     .sum::<f32>()
                     .sqrt();
-                assert!(far < 1.3, "{far}");
-                assert!((a.wide - b.wide).abs() < 0.2);
+                assert!(far < 1.6, "{far}");
+                assert!((a.wide - b.wide).abs() < 0.8);
             }
         }
         // No round is like the one before it.
@@ -320,13 +314,7 @@ mod tests {
 
     #[test]
     fn birds_keep_to_woods_and_coasts_in_sight_away_from_signs() {
-        assert!(
-            flown("Coast", true, &[])
-                .0
-                .iter()
-                .flatten()
-                .all(|b| b.pale == 1.)
-        );
+        assert!(!flown("Coast", true, &[]).0.concat().is_empty());
         for (terrain, live) in [("Forest", false), ("Grassland", true), ("Mountains", true)] {
             let birds = flown(terrain, live, &[]).0.concat();
             assert!(birds.is_empty(), "{terrain} {live}");

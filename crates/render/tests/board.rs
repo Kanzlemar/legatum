@@ -965,6 +965,42 @@ fn a_wood_sways_only_in_sight() {
     }
 }
 
+/// Birds fly over a wood in sight and ask for the slow clock while they do. None fly over a remembered one, nor on a
+/// stopped clock.
+#[test]
+fn birds_fly_only_in_sight() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let count = SIZE[0] * SIZE[1];
+    let known: Vec<bool> = (0..count).map(|i| i > 0).collect();
+    let (size, _) = shores(&known, 4., [0; 4]);
+    let inland = [255, 0, 90, 58].repeat((size[0] * size[1]) as usize);
+    let [seen, remembered] = [true, false].map(|live| {
+        let tiles = vec![("Forest", live, 0); count as usize];
+        let packet = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+        // Without the trees, which sway.
+        let mut board = bare_board(&gpu, &packet.to_string(), (size, inland.clone()));
+        board.set_view([110., 80.], 1.25, 50., 0., [240., 160.]).unwrap();
+        let still = gpu.picture(&mut board, [480, 320]);
+        assert_eq!(board.ambient(), 0, "a stopped clock");
+        // At 20 seconds this part of the map has no flock, and at 80 it has one.
+        [20., 80., 84.].map(|seconds| {
+            let then = gpu.picture_at(&mut board, [480, 320], seconds);
+            let changed = still.pixels().zip(then.pixels()).filter(|(a, b)| a != b);
+            (changed.count(), board.ambient())
+        })
+    });
+    println!("{seen:?} {remembered:?}");
+    assert_eq!(remembered, [(0, 0); 3]);
+    assert_eq!(seen[0], (0, 0));
+    assert!(
+        seen[1..]
+            .iter()
+            .all(|&(n, asked)| (30..1500).contains(&n) && asked == 8)
+    );
+}
+
 /// One unit in the middle of a small board, `clip` and `share` as in a pose's row.
 fn figure(gpu: &Gpu, kind: &str) -> impl FnMut(f32, f32, f32) -> image::RgbaImage {
     let tiles = vec![("Plains", true, 0); (SIZE[0] * SIZE[1]) as usize];

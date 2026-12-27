@@ -7,8 +7,6 @@ struct Bird {
     // How far its wings are raised, and how far it leans into its turn.
     @location(3) beat: f32,
     @location(4) bank: f32,
-    // 0 for a dark bird, 1 for a white one.
-    @location(5) pale: f32,
 }
 struct Wing { @builtin(position) clip: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) @interpolate(flat) color: vec3f }
 // Forward and to the side. A wing, then half the body with its tail; the other half is their mirror.
@@ -32,8 +30,8 @@ const HALF = array<vec2f,15>(
     let p = b.at+vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);
     let tilt = -bend+b.bank;
     let n = normalize(vec3(-s*tilt,c*tilt,1.));
-    let tip = f32(out > .4);
-    let color = mix(mix(vec3(.050,.040,.032),vec3(.022,.019,.017),tip),mix(vec3(.62,.62,.60),vec3(.16,.16,.17),tip),b.pale);
+    // White with dark tips, which show over a dark wood and pale water alike.
+    let color = mix(vec3(.74,.73,.69),vec3(.05,.047,.045),f32(out > .4));
     return Wing(board.view*vec4(p,1.),p,n,color);
 }
 @fragment fn bird_color(v: Wing) -> @location(0) vec4f {

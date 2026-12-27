@@ -99,7 +99,8 @@ its top to move about half a device pixel. Anything else the wind carries should
 Birds (`board/birds.rs`) soar now and then over a wood or a coast. Each part of the map, 9 by 8 hexes, may have one flock of two to
 five in a round of 55 seconds. The clock alone decides where and when, so the same moment always gives the same birds. A flock
 needs its hex and all six neighbours in the seat's current sight, and no town or unit near enough for its sign to be crossed.
-When one comes near, the flock flies off downwind, as it does at the end of its stay. They sail at about the true speed for their size, so 8 Hz carries them smoothly.
+When one comes near, the flock flies off downwind, as it does at the end of its stay. They are larger than life, or no one would
+see them, and sail slowly enough for 8 Hz.
 
 ## Walking on the 3D map
 
