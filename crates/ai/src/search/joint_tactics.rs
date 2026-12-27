@@ -3433,9 +3433,15 @@ fn unit_portfolio(
         threats.sort_unstable_by_key(|e| (e.hp, e.id));
         for e in threats {
             let to = arena.to_real(e.pos);
-            if real_view
-                .tile(to)
-                .is_some_and(|t| t.visible && real_view.passage_allowed(u.owner, u.kind, t.owner))
+            // The arena masks neutral territory as ocean even with open borders.
+            if arena
+                .state
+                .map
+                .get(e.pos)
+                .is_some_and(|t| t.terrain != Terrain::Ocean)
+                && real_view.tile(to).is_some_and(|t| {
+                    t.visible && real_view.passage_allowed(u.owner, u.kind, t.owner)
+                })
                 && (real_view.tile_move_cost_for(u.owner, to).is_some()
                     || real_view.can_attack_peak(u.owner, u.kind, to))
                 && forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee).is_some()
@@ -7360,6 +7366,11 @@ mod tests {
             .into_iter()
             .find(|h| h.distance(foe) == 1)
             .unwrap();
+        let second = city
+            .ring(1)
+            .into_iter()
+            .find(|h| *h != foe && h.distance(side) == 1)
+            .unwrap();
         use legatum_core::TeamId;
         use legatum_core::diplomacy::{Relation, RelationState};
         for (faction, depth, pinned, resistance, terrain, owner, expected) in [
@@ -7385,9 +7396,11 @@ mod tests {
                 .unit(1, ME, UnitKind::Spearman, city)
                 .unit(2, ME, UnitKind::Spearman, side)
                 .unit(10, ENEMY, UnitKind::Knight, foe)
+                .unit(11, ENEMY, UnitKind::Knight, second)
                 .terrain(foe, terrain)
                 .owner(foe, owner)
                 .build();
+            v.units.iter_mut().find(|u| u.id == UnitId(11)).unwrap().hp = 95;
             v.diplomacy.legacy = false;
             v.diplomacy.relations.push(Relation {
                 a: TeamId(0),
@@ -7409,21 +7422,39 @@ mod tests {
                 enemy: ENEMY,
                 units: vec![unit],
             };
-            let arena = Arena::from_view(&v, &theater, 7, 6);
-            let av = legatum_core::player_view(&arena.state, ME);
+            let mut arena = Arena::from_view(&v, &theater, 7, 6);
+
             let to = arena.to_arena(foe).unwrap();
-            let opts = unit_portfolio(
-                &arena,
-                &av,
-                &v,
-                unit,
-                &theater,
-                &Order::SkipUnit { unit },
-                pinned,
-                PreservationWeights::from_decisions(&crate::DecisionParams::default()),
-                TacticsProfile::from_depth(depth),
-                &BTreeSet::new(),
-            );
+            let options = |arena: &Arena| {
+                let av = legatum_core::player_view(&arena.state, ME);
+                unit_portfolio(
+                    arena,
+                    &av,
+                    &v,
+                    unit,
+                    &theater,
+                    &Order::SkipUnit { unit },
+                    pinned,
+                    PreservationWeights::from_decisions(&crate::DecisionParams::default()),
+                    TacticsProfile::from_depth(depth),
+                    &BTreeSet::new(),
+                )
+            };
+            let opts = options(&arena);
+            if expected {
+                assert!(
+                    opts.ends_with(&[
+                        Order::MoveUnit {
+                            unit,
+                            to: arena.to_arena(second).unwrap()
+                        },
+                        Order::MoveUnit { unit, to }
+                    ]),
+                    "{opts:?}"
+                );
+                arena.state.map.get_mut(to).unwrap().terrain = Terrain::Ocean;
+                assert!(!options(&arena).contains(&Order::MoveUnit { unit, to }));
+            }
             assert_eq!(
                 opts.contains(&Order::MoveUnit { unit, to }),
                 expected,
