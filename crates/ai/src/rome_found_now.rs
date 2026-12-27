@@ -107,38 +107,16 @@ impl Planner<'_> {
 
     /// A wounded veteran is a city waiting on its health: whether `u` (wounded, level 1 or
     /// higher) fights on this turn instead of resting or stepping out of reach. A siege keeps
-    /// it only above `SIEGE_MIN_HP`; a fallen city with a lethal garrison can still force a retreat.
+    /// it only above `SIEGE_MIN_HP`; a fallen enemy city within its move is still entered.
     pub(crate) fn rome_wounded_fights_on(&self, u: &UnitView) -> bool {
         let v = self.view();
-        // A fallen city still fights through its garrison. Keep immediate
-        // captures, but let a wounded founder escape a likely fatal charge.
-        let mut lethal = false;
-        for c in &self.ctx.enemy_cities {
-            if !c.visible
-                || c.hp > 0
-                || !v.at_war(v.me, c.owner)
-                || c.pos.distance(u.pos) > u.max_moves.max(1)
-            {
-                continue;
-            }
-            if self.rome_wants_more_cities()
-                && u.hp < self.recover_hp_for(u)
-                && self
-                    .ctx
-                    .enemy_units
-                    .iter()
-                    .any(|e| e.military && e.pos == c.pos)
-                && self
-                    .melee_forecast(u, c.pos)
-                    .is_none_or(|f| f.loss_chance > 50)
-            {
-                lethal = true;
-            } else {
-                return true;
-            }
-        }
-        if lethal {
-            return false;
+        if self.ctx.enemy_cities.iter().any(|c| {
+            c.visible
+                && c.hp <= 0
+                && v.at_war(v.me, c.owner)
+                && c.pos.distance(u.pos) <= u.max_moves.max(1)
+        }) {
+            return true;
         }
         if self.decisions.rome_colonia_holdback > 0
             && u.level >= 2

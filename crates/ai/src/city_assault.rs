@@ -251,8 +251,26 @@ impl Planner<'_> {
             if arrivals.is_empty() {
                 continue;
             }
-            if self.city_assault_turn(&arrivals, target.pos).is_none() {
+            let Some((turn, casualty)) = self.assault_outcome(&arrivals, target.pos) else {
                 continue;
+            };
+            // Only spare a Roman founder if the *group* would lose it and the
+            // remaining force still takes the city this turn. A solo forecast
+            // misses shared retaliation and the last few points of guard HP.
+            if turn == 0
+                && let Some(id) = casualty
+            {
+                let rest: Vec<_> = arrivals
+                    .iter()
+                    .copied()
+                    .filter(|(u, _)| u.id != id)
+                    .collect();
+                if self.city_assault_turn(&rest, target.pos) == Some(0)
+                    && self.assault_traffic_conflict(&rest, target.pos).is_none()
+                    && self.unit_order(id, Order::SkipUnit { unit: id })
+                {
+                    arrivals = rest;
+                }
             }
             // Moving participants enter together. A traffic conflict must not leave a
             // lone front rank exposed while its supporting army stays behind.
@@ -292,6 +310,14 @@ impl Planner<'_> {
 
     /// The turn (0: this one) the bounded capture forecast takes the city, if it does.
     fn city_assault_turn(&self, arrivals: &[(&UnitView, Hex)], target: Hex) -> Option<i32> {
+        self.assault_outcome(arrivals, target).map(|(turn, _)| turn)
+    }
+
+    fn assault_outcome(
+        &self,
+        arrivals: &[(&UnitView, Hex)],
+        target: Hex,
+    ) -> Option<(i32, Option<UnitId>)> {
         let mut projected = self.attack_view().into_owned();
         let ids: Vec<_> = arrivals.iter().map(|(u, _)| u.id).collect();
         // A Keshig in the Mongol bow siege keeps shooting until the city reaches zero HP.
@@ -583,7 +609,25 @@ impl Planner<'_> {
                         e.pos == target && e.military && projected.at_war(projected.me, e.owner)
                     })
                 {
-                    return Some(turn);
+                    let casualty =
+                        (turn == 0 && self.rome_found_now() && self.rome_wants_more_cities())
+                            .then(|| {
+                                arrivals
+                                    .iter()
+                                    .filter(|(u, to)| {
+                                        *to == target
+                                            && u.level > 0
+                                            && data::unit_class(u.kind)
+                                                == Some(legatum_core::UnitClass::Melee)
+                                            && u.hp < self.recover_hp_for(u)
+                                            && u.occupation_lock.is_none()
+                                            && !projected.units.iter().any(|a| a.id == u.id)
+                                    })
+                                    .min_by_key(|(u, _)| (u.hp, u.id))
+                                    .map(|(u, _)| u.id)
+                            })
+                            .flatten();
+                    return Some((turn, casualty));
                 }
             }
             if !projected
@@ -761,6 +805,50 @@ mod tests {
             "{:?}",
             p.orders
         );
+    }
+
+    #[test]
+    fn rome_spares_a_doomed_founder_only_when_the_other_soldier_can_capture() {
+        for (guard_hp, spare) in [(1, true), (40, false)] {
+            let mut view = ViewBuilder::new(26, 18)
+                .faction(Faction::Rome)
+                .city(1, ME, Hex::new(4, 8), 3)
+                .city(9, ENEMY, CITY, 3)
+                .unit_hp(1, ME, UnitKind::Spearman, Hex::new(9, 8), 1)
+                .unit(2, ME, UnitKind::Spearman, Hex::new(10, 7))
+                .unit_hp(50, ENEMY, UnitKind::Spearman, CITY, guard_hp)
+                .build();
+            view.cities[1].hp = 0;
+            view.units[0].level = 1;
+            let mut p = planner(&view);
+            p.difficulty = legatum_core::AiDifficulty::Hard;
+            p.decisions.rome_found_now = 1;
+            p.decisions.recover_hp = 55;
+            let army = p.ctx.own_units.clone();
+            let arrivals: Vec<_> = army.iter().map(|&u| (u, CITY)).collect();
+            assert_eq!(
+                p.assault_outcome(&arrivals, CITY),
+                Some((0, Some(UnitId(1))))
+            );
+            p.coordinate_city_assaults(&army);
+            assert_eq!(
+                p.orders.contains(&Order::SkipUnit { unit: UnitId(1) }),
+                spare,
+                "{:?}",
+                p.orders
+            );
+            assert_eq!(
+                p.orders.contains(&Order::MoveUnit {
+                    unit: UnitId(1),
+                    to: CITY
+                }),
+                !spare
+            );
+            assert!(p.orders.contains(&Order::MoveUnit {
+                unit: UnitId(2),
+                to: CITY
+            }));
+        }
     }
 
     #[test]
