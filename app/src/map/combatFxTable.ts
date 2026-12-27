@@ -133,9 +133,11 @@ function shareOf(plan: CombatPlan): Map<FxShot | FxClash, number> {
   return out;
 }
 
+/** From the usual height of the view the marks are a third larger for their hex than close up, so that they still read. */
+export const markGrowth = (hexPx: number) => Math.max(1, Math.min(1.35, 1.6 - hexPx / 180));
+
 export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: number, v: TableView, deathAt: (d: FxDeath) => Pt) {
-  // From the usual height of the view the marks are a third larger for their hex than close up, so that they still read.
-  const hp = v.hexPx, more = Math.max(1, Math.min(1.35, 1.6 - hp / 180)), mark = hp * more, share = shareOf(plan);
+  const hp = v.hexPx, more = markGrowth(hp), mark = hp * more, share = shareOf(plan);
   const shades = new Path2D(), wakes = new Path2D(), plumes = [new Path2D(), new Path2D()];
 
   /** How much of a puff of this size may show here: none of it over a town's plate. */

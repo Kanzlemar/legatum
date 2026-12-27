@@ -4,7 +4,7 @@ import { hexToPixel, tileIndex } from '../hex';
 import type { Faction, Hex, PlayerView, UnitView } from '../types';
 import { CITY_TIERS, cityTier } from './cityArt';
 import { HEX_SIZE } from './grid';
-import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shotHeight, slidePlate, TOWN_SCALE, townBox, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shotStart, slidePlate, TOWN_SCALE, townBox, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
@@ -79,13 +79,15 @@ describe('a unit\'s badge', () => {
     expect(pieceHeight(v, at, 'Rome')).toBeLessThan(afoot);
   });
 
-  it('lets a Keshig shoot from the saddle, and from the deck afloat like everyone else', () => {
-    const v = view([{ pos: { q: 1, r: 1 }, kind: 'Cataphract' }]), at = v.units[0];
-    expect(shotHeight(v, at, 'Mongols')).toBe(38);
-    expect(shotHeight(v, at, 'Rome')).toBeCloseTo(27.6);
-    expect(shotHeight(v, { ...at, kind: 'CompositeArcher' }, 'Mongols')).toBeCloseTo(27.6);
+  it('lets a Keshig shoot over his horse\'s head, and from the deck afloat like everyone else', () => {
+    const v = view([{ pos: { q: 1, r: 1 }, kind: 'Cataphract' }]), at = v.units[0], usual = { reach: 14, high: pieceHeight(v, at, 'Rome') * 0.6 };
+    expect(shotStart(v, at, 'Mongols', 1)).toEqual({ reach: 25, high: 52.5 });
+    // Drawn larger, they start as much further along the same line.
+    expect(shotStart(v, at, 'Mongols', 1.3)).toEqual({ reach: 28, high: 56.7 });
+    expect(shotStart(v, at, 'Rome', 1)).toEqual(usual);
+    expect(shotStart(v, { ...at, kind: 'CompositeArcher' }, 'Mongols', 1)).toEqual(usual);
     v.tiles[21].terrain = 'Coast';
-    expect(shotHeight(v, at, 'Mongols')).toBe(shotHeight(v, at, 'Rome'));
+    expect(shotStart(v, at, 'Mongols', 1)).toEqual(shotStart(v, at, 'Rome', 1));
   });
 
   it('stands clear of an aircraft, which reaches as far back as up', () => {

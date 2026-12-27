@@ -24,10 +24,12 @@ export function pieceHeight(view: PlayerView, u: UnitView, faction: Faction | un
   // An aircraft on its stand reaches as far back as up.
   return unitClass(kind) === 'Air' ? 41 : isRigid(kind, faction) ? 27 : 46;
 }
-/** How high over the ground a unit's shot leaves its piece, in world units. The Keshig (the Mongols' Cataphract) draws his bow in the saddle, well over the horse's head. */
-export function shotHeight(view: PlayerView, u: UnitView, faction: Faction | undefined): number {
-  const tall = pieceHeight(view, u, faction);
-  return u.kind === 'Cataphract' && faction === 'Mongols' && tall === 46 ? 38 : tall * 0.6;
+/** Where the point of a unit's shot starts, in world units: ahead of its piece's own middle, and over the ground. The Keshig (the Mongols' Cataphract)
+ *  shoots over his horse's head: his arrows start one length up their climb from his bow hand, so that their feathers clear the mane.
+ *  `growth` is how much larger than close up arrows are drawn (`markGrowth`). */
+export function shotStart(view: PlayerView, u: UnitView, faction: Faction | undefined, growth: number): { reach: number; high: number } {
+  const afloat = view.tiles[tileIndex(u.pos, view.width, view.height)]?.terrain === 'Coast';
+  return u.kind === 'Cataphract' && faction === 'Mongols' && !afloat ? { reach: 15 + 10 * growth, high: 38.5 + 14 * growth } : { reach: 14, high: pieceHeight(view, u, faction) * 0.6 };
 }
 /** Half the width of a piece's base, in world units. */
 const PIECE_BASE = 12;
