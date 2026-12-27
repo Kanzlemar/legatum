@@ -879,16 +879,16 @@ fn marks_at(p: vec2f) -> vec4f {
     return select(m,vec4(0.),board.marks.z == 0. || any(uv < vec2(0.)) || any(uv > vec2(1.)));
 }
 // A line of the page's that this ground hides from the eye, such as a border behind a ridge: it shows through, fainter.
-// What lies behind is where the line of sight comes out of the ground again and next meets it.
+// What lies behind is where the line of sight comes out of the ground again and next meets it, or beyond that ridge too.
 fn hidden_line(p: vec3f) -> vec4f {
     let down = p.z-3.;
     if board.marks.z == 0. || down < 8. { return vec4(0.); }
     let way = normalize(p-board.eye);
-    let step_ = way*min(down/max(-way.z,.05),110.)/14.;
+    let step_ = way*min(down/max(-way.z,.05),110.)/20.;
     var at = p;
     var over = 0.;
     var out = false;
-    for (var i = 0; i < 14; i++) {
+    for (var i = 0; i < 20; i++) {
         at += step_;
         let next = at.z-height_at(at.xy);
         if out && next <= 0. {
@@ -896,9 +896,9 @@ fn hidden_line(p: vec3f) -> vec4f {
             let uv = (q-board.marks.xy)/board.marks.zw;
             if any(uv < vec2(0.)) || any(uv > vec2(1.)) { return vec4(0.); }
             let m = textureSampleLevel(marks,clamped,uv,0.);
-            return .6*m*smoothstep(.5,.85,m.a);
+            if m.a > .5 { return .7*m*smoothstep(.5,.85,m.a); }
         }
-        out = out || next > .4;
+        out = next > select(.25,0.,out);
         over = next;
     }
     return vec4(0.);
