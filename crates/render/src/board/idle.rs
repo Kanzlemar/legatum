@@ -225,14 +225,16 @@ mod tests {
                 for (at, corner) in pack.corners.iter().enumerate() {
                     let off = place(row, at).distance(corner.position.into());
                     farthest = farthest.max(off);
-                    // The stone's top is at 2.77. The sole may give a quarter of a pixel at the closest zoom.
+                    // The stone's top is at 2.77. The foot's bone never moves, but the Spearman's soles hang partly
+                    // on his shins, and give 0.275 at the strength chosen for the clips: under 0.7 pixels at the
+                    // closest zoom, 2.4. The other two give nothing.
                     let sole = matches!(b.holds[at].bones[0], 12 | 18) && corner.position[2] < 3.6;
-                    assert!(!sole || off < 0.12, "{piece} row {row}: {off}");
+                    assert!(!sole || off < 0.28, "{piece} row {row}: {off}");
                     assert!(b.holds[at].bones[0] != 0 || off < 1e-3);
                 }
             }
-            // Enough to see, and never a bounce.
-            assert!((0.5..1.6).contains(&farthest), "{piece}: {farthest}");
+            // Enough to see at the usual zoom, and never a bounce: the three go 2.0 to 2.65 at the chosen strength.
+            assert!((1.9..2.7).contains(&farthest), "{piece}: {farthest}");
         }
     }
 

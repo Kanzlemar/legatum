@@ -20,7 +20,7 @@ BONES = ['base', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'
 TRUNK = BONES[1:7]
 PARENT = dict(zip(TRUNK[1:], TRUNK)) | {f'{b}_{s}': a if a in BONES else f'{a}_{s}' for s in 'lr' for a, b in (
     ('spine_03', 'upperarm'), ('upperarm', 'lowerarm'), ('lowerarm', 'hand'), ('pelvis', 'thigh'), ('thigh', 'calf'), ('calf', 'foot'))}
-TURN, SHIFT = 1.2, np.array([3., 1., .5])  # How much of the library's own turns and of its hips' shift to take.
+TURN, SHIFT = 3., np.array([9., 3., 1.5])  # How much of the library's own turns and of its hips' shift to take.
 
 # What each unit holds: the hands on it, its bones after the body's, and how much of the chest's movement it follows. The rest
 # is taken up by the elbows. One that stands on the ground only leans about its foot. Then the bones that hang on the chest.
