@@ -64,7 +64,7 @@ STAYING = [[(2015, 2046), (2071, 2994)], [(705, 736), (761, 872)]]
 # The timber barrier at the south end of the canal, as its corners, and how its heights change: down to the bank behind it,
 # which it closes, and no further. Its posts and top rail end up just over that.
 BARRIER = [(2793, 3036), (858, 997)]
-BARRIER_CUT = [(0, 4.4, 5.8), (0, 3.4, 3.75)]
+BARRIER_CUT = [(0, 4.4, 5.8), (0, 3.4, 3.75)]  # points to go between, not the highest corners
 # The boat that hid the water south of the bridge, as triangles. The two on the open water stay.
 BOAT = [[(1607, 1644), (1903, 1916)], [(535, 556), (667, 672)]]
 PAGODA = (-19.7, 4.1)
