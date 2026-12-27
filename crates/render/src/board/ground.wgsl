@@ -23,6 +23,8 @@
 // Where a page lies in the store, one square a page and one block of them a fineness.
 @group(2) @binding(1) var ready: texture_2d<u32>;
 @group(2) @binding(2) var marks: texture_2d<f32>;
+// Which blocks of the marks have a line in them or half a block away.
+@group(2) @binding(3) var lines: texture_2d<f32>;
 
 const ACROSS = 62.35383;
 const DOWN = 54.;
@@ -888,6 +890,16 @@ fn hidden_line(p: vec3f) -> vec4f {
     let way = normalize(p-board.eye);
     // Low ground hides little: from a Hill the search is two or three steps long.
     let long = min(down/max(-way.z,.05),110.);
+    // Most ground has no line behind it, and a look at each block along the way tells.
+    let blocks = vec2f(textureDimensions(lines));
+    let begin = (p.xy-board.marks.xy)/board.marks.zw*blocks;
+    let along = way.xy*(long+4.)/board.marks.zw*blocks;
+    let looks = ceil(max(abs(along.x),abs(along.y)));
+    var some = 0.;
+    for (var i = .5; i < looks; i += 1.) {
+        some += textureLoad(lines,vec2i(clamp(begin+along*i/looks,vec2(0.),blocks-1.)),0).x;
+    }
+    if some == 0. { return vec4(0.); }
     let step_ = way*max(4.,long/20.);
     let steps = min(i32(ceil(long/4.)),20);
     var at = p;
