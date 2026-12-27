@@ -263,7 +263,7 @@ impl Planner<'_> {
         // A defender on the turn-start map may already have marched out.
         // Require an actual hold before sending another recruit away.
         if spare && !self.ctx.own_units.iter().any(|u| {
-            u.military && u.pos == home && self.orders.iter().any(|o| matches!(o,
+            u.military && u.kind != UnitKind::Scout && u.pos == home && self.orders.iter().any(|o| matches!(o,
                 Order::SkipUnit { unit } | Order::UpgradeUnit { unit } | Order::RangedAttack { unit, .. }
                     if *unit == u.id))
         }) {
@@ -664,18 +664,65 @@ mod tests {
         assert!(!planner.rome_opening_ready(city));
     }
 
-    #[test]
-    fn roman_spare_search_preserves_the_garrison_and_first_two_destinations() {
+    fn roman_search_party(guard: UnitKind) -> ViewBuilder {
         let home = off(8, 10);
-        let mut view = ViewBuilder::new(24, 22)
+        ViewBuilder::new(24, 22)
             .faction(Faction::Rome)
             .unexplored_from_col(15)
             .city(1, ME, home, 4)
-            .unit(1, ME, UnitKind::Spearman, home)
+            .unit(1, ME, guard, home)
             .unit(2, ME, UnitKind::Spearman, off(10, 5))
             .unit(3, ME, UnitKind::Spearman, off(10, 15))
             .unit(4, ME, UnitKind::Spearman, off(9, 10))
-            .build();
+    }
+
+    #[test]
+    fn roman_spare_search_needs_a_real_guard_and_uses_only_one_reachable_recruit() {
+        for (guard, blocked, expected) in [
+            (UnitKind::Scout, false, None),
+            (UnitKind::Spearman, false, Some(UnitId(4))),
+            (UnitKind::Spearman, true, Some(UnitId(5))),
+        ] {
+            let view = roman_search_party(guard)
+                .unit(5, ME, UnitKind::Spearman, off(7, 10))
+                .build();
+            let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+            p.difficulty = AiDifficulty::Hard;
+            if guard == UnitKind::Scout {
+                p.unit_order(UnitId(1), Order::SkipUnit { unit: UnitId(1) });
+            }
+            if blocked {
+                let mut safe = vec![Some(true); view.tiles.len()];
+                for h in view.units[3].pos.neighbors() {
+                    safe[view.index(h).unwrap()] = Some(false);
+                }
+                *p.safe_memo.borrow_mut() = safe;
+            }
+            p.plan_military();
+            for id in [UnitId(4), UnitId(5)] {
+                if Some(id) == expected {
+                    assert!(
+                        p.orders
+                            .iter()
+                            .any(|o| matches!(o, Order::MoveUnit {unit, ..} if *unit == id)),
+                        "{:?}",
+                        p.orders
+                    );
+                } else {
+                    assert!(
+                        p.orders.contains(&Order::SkipUnit { unit: id }),
+                        "{:?}",
+                        p.orders
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn roman_spare_search_preserves_the_garrison_and_first_two_destinations() {
+        let home = off(8, 10);
+        let mut view = roman_search_party(UnitKind::Spearman).build();
         let mut original = None;
         for hp in [80, data::UNIT_HP] {
             view.units[3].hp = hp;
