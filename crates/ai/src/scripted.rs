@@ -2201,6 +2201,8 @@ pub(crate) struct Planner<'a> {
     pub escort_sites: Vec<Hex>,
     /// The Roman veteran sent to found a city this turn.
     pub(crate) roman_founder: Option<UnitId>,
+    /// Veterans ordered to recover for founding this turn.
+    pub(crate) rome_resting_veterans: BTreeSet<UnitId>,
     /// Gene `rome_found_now`: the Roman veterans founding or walking to their site this turn.
     pub(crate) rome_founders_now: BTreeSet<UnitId>,
     /// Gold not yet committed this turn.
@@ -2540,6 +2542,7 @@ impl<'a> Planner<'a> {
             settle_targets: Vec::new(),
             escort_sites: Vec::new(),
             roman_founder: None,
+            rome_resting_veterans: BTreeSet::new(),
             rome_founders_now: BTreeSet::new(),
             gold_left: view.economy.gold,
             gpt_committed: 0,

@@ -331,18 +331,7 @@ impl Planner<'_> {
                 })
                 .filter(|u| Some(u.id) != assigned && !staging.contains(&u.id))
                 // Let a resting Roman veteran heal before staging extra support at peace.
-                .filter(|u| {
-                    !(self.faction == legatum_core::Faction::Rome
-                        && self.rome_wants_more_cities()
-                        && u.level > 0
-                        && u.hp < legatum_core::data::UNIT_HP
-                        && legatum_core::data::unit_class(u.kind)
-                            == Some(legatum_core::UnitClass::Melee)
-                        && self
-                            .orders
-                            .iter()
-                            .any(|o| matches!(o, Order::SkipUnit { unit } if *unit == u.id)))
-                })
+                .filter(|u| !self.rome_resting_veterans.contains(&u.id))
                 .filter(|u| Some(u.id) != self.roman_founder)
                 .filter(|u| !self.rome_founders_now.contains(&u.id))
                 .filter(|u| !self.ctx.own_cities.iter().any(|c| c.pos == u.pos))
@@ -2181,17 +2170,10 @@ mod tests {
 
     #[test]
     fn roman_extra_support_respects_veteran_rest_but_still_fills_empty_garrison() {
-        use legatum_core::Faction;
-        for (faction, level, hp, staffed, rests) in [
-            (Faction::Rome, 1, 95, true, true),
-            (Faction::Rome, 0, 95, true, false),
-            (Faction::Rome, 1, 100, true, false),
-            (Faction::Rome, 1, 95, false, false),
-            (Faction::Egypt, 1, 95, true, false),
-        ] {
-            let home = Hex::new(6, 8);
+        let home = Hex::new(6, 8);
+        for (staffed, prior_hold) in [(true, false), (true, true), (false, false)] {
             let mut v = ViewBuilder::new(28, 16)
-                .faction(faction)
+                .faction(legatum_core::Faction::Rome)
                 .city(1, ME, home, 3)
                 .unit(1, ME, UnitKind::Spearman, Hex::new(8, 8))
                 .unit(
@@ -2201,20 +2183,61 @@ mod tests {
                     if staffed { home } else { Hex::new(20, 8) },
                 )
                 .unit(3, ENEMY, UnitKind::Spearman, Hex::new(4, 8))
+                .unit(4, ME, UnitKind::Spearman, Hex::new(10, 8))
                 .build();
-            v.units[0].level = level;
-            v.units[0].hp = hp;
+            v.units[0].level = 1;
+            v.units[0].hp = 95;
+            v.diplomacy.legacy = false;
+            let enemy_team = v.team_of(ENEMY);
+            v.diplomacy.actions.push(DiplomaticAction {
+                new_wars: Vec::new(),
+                calls: Vec::new(),
+                also_agree: Vec::new(),
+                order: Order::DeclareWar {
+                    against: enemy_team,
+                    breach: false,
+                },
+                effective_turn: v.turn,
+                cost: 0,
+                blocked_reason: None,
+                upkeep: 0,
+                betrayal: false,
+            });
+
             let mut p = planner(&v);
             p.decisions.rome_opening_finish = 0;
+            p.decisions.supported_defence = 1;
             let rest = Order::SkipUnit { unit: UnitId(1) };
-            p.unit_order(UnitId(1), rest.clone());
-            p.stage_supported_defence(&v.cities[0], &[&v.units[2]]);
-            assert_eq!(
-                p.orders.contains(&rest),
-                rests,
-                "{faction:?} {level} {hp} {staffed} {:?}",
-                p.orders
-            );
+            if prior_hold {
+                p.unit_order(UnitId(1), rest.clone());
+            }
+            p.plan_settlers();
+            assert!(p.orders.contains(&rest), "{:?}", p.orders);
+            assert_eq!(p.rome_resting_veterans.contains(&UnitId(1)), !prior_hold);
+            p.supported_defence_orders();
+            if !staffed {
+                assert!(
+                    p.orders.contains(&Order::MoveUnit {
+                        unit: UnitId(1),
+                        to: home
+                    }),
+                    "{:?}",
+                    p.orders
+                );
+            } else {
+                assert_eq!(p.orders.contains(&rest), !prior_hold, "{:?}", p.orders);
+                assert!(
+                    p.orders.iter().any(|o| matches!(
+                        o,
+                        Order::MoveUnit {
+                            unit: UnitId(4),
+                            ..
+                        }
+                    )),
+                    "{:?}",
+                    p.orders
+                );
+            }
         }
     }
 

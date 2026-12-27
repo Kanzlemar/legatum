@@ -556,7 +556,9 @@ impl Planner<'_> {
                 })
                 .collect();
             for u in healing {
-                self.unit_order(u.id, Order::SkipUnit { unit: u.id });
+                if self.unit_order(u.id, Order::SkipUnit { unit: u.id }) {
+                    self.rome_resting_veterans.insert(u.id);
+                }
             }
             // A wounded veteran is a city waiting on its health.
             // Under threat it steps out of reach rather than fighting on at low HP, unless it
