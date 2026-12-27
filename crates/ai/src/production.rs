@@ -1178,6 +1178,28 @@ impl Planner<'_> {
                 && d.turns_to_complete.is_some_and(|n| {
                     n >= 0 && n as u32 <= deadline.saturating_sub(self.view().turn)
                 });
+            // A distant treasury deadline need not stop an almost finished Roman
+            // recruit. The final funding pass still checks all spending together.
+            if finishing_troop
+                && self.rome_found_now()
+                && c.is_capital
+                && d.turns_to_complete.is_some_and(|t| (1..=2).contains(&t))
+                && matches!(
+                    d.producing,
+                    Some(ProductionItem::Unit {
+                        unit: UnitKind::Spearman | UnitKind::Phalangite
+                    })
+                )
+                && self
+                    .planned_runway(i32::from(d.turns_to_complete != Some(1)))
+                    .is_none_or(|r| {
+                        r >= self
+                            .runway_floor()
+                            .max(self.decisions.troop_runway.max(0) as u32)
+                    })
+            {
+                continue;
+            }
             let best = d
                 .options
                 .iter()
@@ -9037,6 +9059,56 @@ mod insolvency_tests {
         p.disband_insolvent_unit();
         assert_eq!(p.orders.len(), 5);
         assert_eq!(p.upkeep_unit_count(), 5);
+    }
+
+    #[test]
+    fn roman_campaign_finishes_only_funded_nearly_ready_spears() {
+        for (faction, gold, turns, keep) in [
+            (Faction::Rome, 67, 2, true),
+            (Faction::Rome, 67, 1, true),
+            (Faction::Rome, 67, 3, false),
+            (Faction::Rome, 2, 2, false),
+            (Faction::Germany, 67, 2, false),
+        ] {
+            let mut v = ViewBuilder::new(24, 16)
+                .faction(faction)
+                .gold(gold)
+                .city(1, ME, off(4, 4), 2)
+                .city(2, ENEMY, off(15, 8), 1)
+                .producing(
+                    1,
+                    ProductionItem::Unit {
+                        unit: UnitKind::Spearman,
+                    },
+                    160,
+                )
+                .build();
+            v.economy.gold_per_turn.total = -1;
+            let d = v.cities[0].detail.as_mut().unwrap();
+            d.turns_to_complete = Some(turns);
+            d.production_stored = 57;
+            let mut p = Planner::new(&v, Knobs::for_faction(faction), faction, 7);
+            p.difficulty = legatum_core::AiDifficulty::Hard;
+            p.decisions.rome_found_now = 1;
+            p.campaigns.active = Some(crate::campaign::Campaign {
+                target: CityId(2),
+                start_turn: v.turn,
+                committed: vec![],
+                deadline: Some(v.turn + gold as u32),
+                expected_value: 100,
+                target_was_unwalled: true,
+                target_owner: Some(ENEMY),
+            });
+            p.fund_campaign_clock();
+            assert_eq!(
+                p.orders
+                    .iter()
+                    .any(|o| matches!(o,Order::SetProduction{city,..}if city.0==1)),
+                !keep,
+                "{faction:?} {gold} {turns} {:?}",
+                p.orders
+            );
+        }
     }
 
     #[test]
