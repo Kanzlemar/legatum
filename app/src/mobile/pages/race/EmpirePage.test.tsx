@@ -35,6 +35,19 @@ afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlo
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
 const orders = () => useGame.getState().orders[0];
 
+it('separates agreed terms from current deliveries when a road is cut', async () => {
+  const view = await start();
+  const rival = view.players.find((p) => p.team === 1)!.id;
+  const diplomacy = { ...view.diplomacy, commercial_partners: [],
+    gpt_deals: [{ from: rival, to: view.me, gold_per_turn: 3, turns_left: 7 }],
+    resource_deals: [{ from: view.me, to: rival, amount: 2, resource: 'Iron' as const, turns_left: 1 }],
+  };
+  act(() => root.render(<RaceLayer view={{ ...view, diplomacy }} />));
+  expect($('trade-road-missing')?.textContent).toContain('No trade route');
+  expect($('active-gpt-deal')?.textContent).toBe('They agreed to send 3 Gold a turn (7 turns left).');
+  expect($('active-resource-deal')?.textContent).toBe('You agreed to send 2 Iron (1 turn left).');
+});
+
 it('Give Gold opens in place, forecasts what you keep, queues the gift with its own Cancel', async () => {
   const view = await start();
   const leader = view.players.find((p) => p.team === 1)!.id;

@@ -203,7 +203,7 @@ fn definition(kind: TreatyKind) -> String {
         ),
         TreatyKind::Alliance => "Allies defend each other at once, and each ally chooses whether to join the other\u{2019}s wars. They share sight and can cross each other\u{2019}s borders.".into(),
         TreatyKind::OpenBorders => "Your units may enter each other\u{2019}s land. Either side can close the borders for free.".into(),
-        TreatyKind::Trade => "Exchange Gold or trade Gold, Food or strategic resources for 30 turns. Trade requires a road and leaves diplomatic relations unchanged.".into(),
+        TreatyKind::Trade => "Trade needs a road. Exchange Gold now, or trade Gold, Food or strategic resources for 30 turns.".into(),
     }
 }
 

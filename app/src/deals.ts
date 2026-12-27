@@ -21,6 +21,21 @@ export function roadTo(view: PlayerView, team: TeamId): boolean {
   return !partners || view.players.some((p) => p.team === team && p.alive && partners.includes(p.id));
 }
 
+/** A contract can outlast its road. State the agreed amount without claiming delivery. */
+function agreementLine(sender: string, terms: string, turns: number): string {
+  return `${sender} agreed to send ${terms} (${turns} ${turns === 1 ? 'turn' : 'turns'} left).`;
+}
+
+export function activeTradeLines(view: PlayerView, team: TeamId) {
+  return [...activeGptDealsWith(view, team), ...activeResourceDealsWith(view, team)].map((deal) => {
+    const sending = view.players.find((p) => p.id === deal.from)?.team === view.team;
+    const sender = !sending ? 'They' : deal.from === view.me ? 'You' : 'Your teammate';
+    const kind = 'gold_per_turn' in deal ? 'gpt' : 'resource';
+    const terms = 'gold_per_turn' in deal ? `${deal.gold_per_turn} Gold a turn` : `${deal.amount} ${deal.resource}`;
+    return { sending, kind, text: agreementLine(sender, terms, deal.turns_left) };
+  });
+}
+
 /** Present actual net delivery separately if a road is cut or the harvest falls short. */
 export function activeFoodLines(view: PlayerView, team: TeamId): string[] {
   const lines: string[] = [];
@@ -32,7 +47,7 @@ export function activeFoodLines(view: PlayerView, team: TeamId): string[] {
     for (const f of contracts) {
       const sending = f.from === view.me;
       agreed += sending ? -f.food_per_turn : f.food_per_turn;
-      lines.push(`${sending ? 'You agreed to send' : 'They agreed to send'} ${f.food_per_turn} Food a turn (${f.turns_left} ${f.turns_left === 1 ? 'turn' : 'turns'} left).`);
+      lines.push(agreementLine(sending ? 'You' : 'They', `${f.food_per_turn} Food a turn`, f.turns_left));
     }
     const net = (view.diplomacy.effective_food_transfers ?? []).reduce((sum, [p, delta]) => p === id ? sum + delta : sum, 0);
     if (net !== agreed) lines.push(`This turn: ${net > 0 ? '+' : ''}${net} Food.`);

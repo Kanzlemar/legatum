@@ -24,7 +24,7 @@ export const TREATY_DEFINITION = {
   /** Deals only (rules 61). */
   OpenBorders: 'Your units may enter each other’s land. Either side can close the borders for free.',
   /** Deals only (rules 107). */
-  Trade: 'Trade needs a road between your cities and theirs. Exchange Gold now, or Gold, Food and strategic resources for 30 turns. Roads through enemy territory close during war.',
+  Trade: 'Trade needs a road. Exchange Gold now, or trade Gold, Food or strategic resources for 30 turns.',
 } as const;
 
 export type DefinedTreaty = keyof typeof TREATY_DEFINITION;
