@@ -88,7 +88,10 @@ same clock. A page without a visible effect can rest.
 
 A small school swims just below the surface of each Fish hex in sight (`crates/render/src/board/fish.rs`, `fish.wgsl`). The
 renderer draws the fish itself, so there is no pack. The page sends the tiles where the seat sees Fish now, and the board
-checks its sight again: remembered water has none. The school goes round open water in its own hex, clear of the shore, the
-Fishing Boats and the pens of Aquaculture. A ship on the hex hides the fish under it. Now and then a faint ring marks the water. There is
-no jump: it would last about five frames of the slow clock. On a stopped clock the fish are there and hold still. From
-far off, where a fish is a few pixels long, the school is not drawn and asks for no frame.
+checks its sight again: remembered water has none. The school goes round open water in its own hex:
+`Haunt::find` tries the whole bodies of the outermost fish and the ripple all the way round, against the hex's edge, the shore,
+the Fishing Boats and the pens of Aquaculture. A ship on the hex hides the fish under it. Now and then a faint ring spreads from
+one of the fish. There is no jump: it would last about five frames of the slow clock. On a stopped clock the fish are there and
+hold still. Far off they fade away as they get shorter than about five of the page's pixels (not the screen's, so that a plain
+screen and a sharp one show the same). While any show, `Board::swims` keeps the clock at 8 Hz, also where the flat map is too far
+out to count its water. Once they are gone they ask for no frame.

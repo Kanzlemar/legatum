@@ -51,6 +51,7 @@ interface WebMap extends TableRenderer, PageHost {
   painting(): boolean;
   gliding(): boolean;
   ambient(): boolean;
+  swims(): boolean;
   busy(): boolean;
   /** The GPU still works on a frame. */
   has_pending_frame(): boolean;
@@ -402,6 +403,7 @@ export async function createMapSurface(
       seconds = next;
       last = input.reducedMotion ? undefined : time;
       board.ambient = !input.reducedMotion && map.ambient();
+      board.swims = board.ambient && map.swims();
       shown = true;
       if (settling || map.painting() || map.gliding()) redraw();
       if (whole || !map.painting() && map.packs_wanted().every((name) => fails.has(name))) whole++;

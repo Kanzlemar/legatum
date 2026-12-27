@@ -440,6 +440,11 @@ mod wasm {
             self.board.ambient()
         }
 
+        /// Fish swim in view, and need the idle tick at its full rate.
+        pub fn swims(&self) -> bool {
+            self.board.swims()
+        }
+
         /// A pending turn can use the second slot for the next seat-visible view.
         pub fn has_pending_frame(&self) -> bool {
             self.pending.has_pending()

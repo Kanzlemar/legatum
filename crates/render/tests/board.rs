@@ -1249,8 +1249,8 @@ fn a_thin_shadow_is_one_unbroken_line() {
     }
 }
 
-/// Open sea in sight, but for one hex that is remembered and one that is not explored.
-fn sea(gpu: &Gpu, [remembered, hidden]: [i32; 2]) -> Board {
+/// Sea in sight, but for one hex that is remembered and one that is not explored. Land lies west of `shore`.
+fn sea(gpu: &Gpu, [remembered, hidden]: [i32; 2], shore: f32) -> Board {
     let tile = |i| (i != hidden).then_some(("Coast", i != remembered, 0));
     let tiles: Vec<_> = (0..SIZE[0] * SIZE[1]).map(tile).collect();
     let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
@@ -1258,7 +1258,11 @@ fn sea(gpu: &Gpu, [remembered, hidden]: [i32; 2]) -> Board {
         ((SIZE[0] as f32 + 0.5) * 62.353_83 / 2.).ceil() as u32,
         (((SIZE[1] - 1) as f32 * 54. + 72.) / 2.).ceil() as u32,
     ];
-    let texels = [8, 0, 160, 0].repeat((size[0] * size[1]) as usize);
+    let texels = (0..size[0] * size[1]).flat_map(|k| {
+        let x = 2. * (k % size[0]) as f32 + 1. - 62.353_83 / 2.;
+        [(128. + 8. * (shore - x)).clamp(8., 248.) as u8, 0, 160, 0]
+    });
+    let texels = texels.collect();
     small_board(gpu, &land.to_string(), (size, texels))
 }
 
@@ -1270,7 +1274,7 @@ fn fish_swim_only_where_the_seat_sees_them() {
     let size = [720, 450];
     let tile = 3 * SIZE[0] + 5;
     let (remembered, hidden) = (tile + 1, tile + 2);
-    let mut board = sea(&gpu, [remembered, hidden]);
+    let mut board = sea(&gpu, [remembered, hidden], -99.);
     let [x, y] = middle(tile);
     let look = |board: &mut Board, aim: [f32; 2], zoom| {
         board.set_view(aim, zoom, 50., 0., [720., 450.]).unwrap();
@@ -1300,7 +1304,7 @@ fn fish_swim_only_where_the_seat_sees_them() {
         picked.clone().all(|(_, t)| t == tile as u32),
         "fish leave their hex"
     );
-    assert!(board.ambient());
+    assert!(board.ambient() && board.swims());
     assert!(shot(&mut board, 5.125) != there, "the fish are still");
     // On a stopped clock they are there, and hold still.
     let stopped = shot(&mut board, 0.);
@@ -1321,13 +1325,57 @@ fn fish_swim_only_where_the_seat_sees_them() {
     assert!(!board.ambient(), "the last seat's fish");
 }
 
+#[test]
+fn fish_beside_a_coast_keep_to_the_water_of_their_hex_on_a_plain_screen() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let size = [720, 450];
+    let tile = 5 * SIZE[0] + 5;
+    let [x, y] = middle(tile);
+    // Land takes the west of the hex. The next one east is remembered.
+    let shore = x - 14.;
+    let mut board = sea(&gpu, [tile + 1, -1], shore);
+    let fish = |board: &mut Board, tiles: &[i32]| {
+        let tiles = serde_json::json!([0, tiles]).to_string();
+        board.update_fish(&tiles).unwrap();
+    };
+    // The normal view, straight down, low and turned, then the opening zoom with the fish far up the screen.
+    for [zoom, lean, turn, south] in [
+        [1.25, 50., 0., 0.],
+        [1.25, 90., 0., 0.],
+        [1.25, 20., 130., 0.],
+        [0.9, 50., 0., 230.],
+    ] {
+        let view = [720., 450.];
+        board.set_view([x, y + south], zoom, lean, turn, view);
+        for seconds in [3., 11., 19., 27., 35.] {
+            fish(&mut board, &[]);
+            let without = gpu.picture_at(&mut board, size, seconds);
+            fish(&mut board, &[tile, tile + 1]);
+            let with = gpu.picture_at(&mut board, size, seconds);
+            assert!(board.swims(), "{zoom} {lean}");
+            let mut changed = 0;
+            for (px, py, _) in with
+                .enumerate_pixels()
+                .filter(|&(x, y, p)| p != without.get_pixel(x, y))
+            {
+                changed += 1;
+                let (at, on) = board.pick([px as f32 + 0.5, py as f32 + 0.5]).unwrap();
+                assert!(on == tile as u32 && at[0] > shore, "{at:?} at {seconds} s");
+            }
+            assert!(changed > 40, "{changed} pixels at {zoom}x, lean {lean}");
+        }
+    }
+}
+
 /// Draws a school close, at the normal zoom, from far, and low, into the folder `LEGATUM_BOARD`.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn fish_pictures() {
     let folder = PathBuf::from(std::env::var("LEGATUM_BOARD").unwrap());
     let gpu = gpu().unwrap();
-    let mut board = sea(&gpu, [-1, -1]);
+    let mut board = sea(&gpu, [-1, -1], -99.);
     let tiles = [36, 38, 40, 42, 64, 66, 68];
     let works: Vec<_> = [(38, false), (40, true)]
         .map(|(tile, upgraded)| serde_json::json!({"tile": tile, "kind": "FishingBoats", "upgraded": upgraded, "pillaged": false}))
@@ -1351,6 +1399,17 @@ fn fish_pictures() {
             .unwrap();
         gpu.picture_at(&mut board, [1440, 900], 9.)
             .save(folder.join(format!("{name}.png")))
+            .unwrap();
+    }
+    // The opening zoom with a school on every hex, so that some of them ripple, on a plain screen and on a sharp one.
+    let all: Vec<_> = (0..SIZE[0] * SIZE[1]).collect();
+    board
+        .update_fish(&serde_json::json!([0, all]).to_string())
+        .unwrap();
+    board.set_view([x, y], 0.9, 50., 0., [720., 450.]);
+    for (sharp, half) in (0..12).map(|k| (1 + k / 6, 18 + k % 6)) {
+        gpu.picture_at(&mut board, [720 * sharp, 450 * sharp], half as f32 / 2.)
+            .save(folder.join(format!("opening-{sharp}x-{half}.png")))
             .unwrap();
     }
 }

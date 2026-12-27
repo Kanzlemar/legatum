@@ -15,9 +15,11 @@ use wgpu::{
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Row {
-    at: [f32; 3],
+    at: [f32; 2],
     /// Radians clockwise from the east.
     turn: f32,
+    /// From 0 to 1, how much of it shows.
+    shown: f32,
     /// A fish's length, or how far out a ripple can reach.
     long: f32,
     /// Where a fish is in the beat of its tail, or how far through its life a ripple is.
@@ -45,56 +47,92 @@ const PLACES: [[f32; 2]; 6] = [
     [17., 5.6],
     [20.5, -3.4],
 ];
-/// Units from the first fish's way to the outermost one's side.
-const BESIDE: f32 = 7.;
+/// How far a fish strays from its place, along its way and to the side.
+const SWAY: [f32; 2] = [1.2, 0.8];
+/// The shortest fish, and how much longer the longest is.
+const LONG: [f32; 2] = [7.6, 2.];
+/// The outline of a fish that beats its tail, along it and across it, in its own lengths.
+const OUTLINE: [[f32; 2]; 6] = [
+    [0.5, 0.],
+    [0.15, 0.16],
+    [0.15, -0.16],
+    [-0.48, 0.],
+    [-0.46, 0.25],
+    [-0.46, -0.25],
+];
 /// Units a school swims in a second.
 const SPEED: f32 = 3.6;
 /// How flat its way round is.
 const FLAT: f32 = 0.72;
-/// The longest way out of a hex's middle that is surely in the hex.
-const INSIDE: f32 = 30.;
-/// How long a ripple lasts, in seconds.
-const RIPPLE: f32 = 3.;
-/// A fish shorter than this many device pixels is no longer a fish. Nor does it ask for frames.
-const LEAST: f32 = 7.;
+/// How far a hex's middle is from the line that everything of its school keeps within. The edge is at 31.2.
+const INSIDE: f32 = 30.4;
+/// How long a ripple lasts, in seconds, and how far out it goes on the widest way.
+const RIPPLE: [f32; 2] = [3., 7.];
+/// A fish fades away between these lengths, in the page's pixels. Then it asks for no frames either.
+const FADE: [f32; 2] = [3.8, 5.];
 
 fn luck(tile: u32, what: i64) -> f32 {
     rnd(i64::from(tile), what, 3391) as f32
 }
 
 impl Haunt {
-    /// The widest way round that is all open water. `free` is how far a place is from the hex's land work.
+    /// The widest way round on which the whole school stays on open water of its own hex. `free` is how far a place is from
+    /// the hex's land work.
     fn find(tile: u32, land: &Land, free: impl Fn([f32; 2]) -> f32) -> Option<Self> {
         let width = land.width();
         let [x, y] = geom::center(tile as i32 % width, tile as i32 / width);
-        let open = |[a, b]: [f32; 2]| {
-            a.hypot(b) < INSIDE && land.at(x + a, y + b) < SEA + 0.05 && free([a, b]) > 1.
+        let open = |[px, py]: [f32; 2]| {
+            let at = [px - x, py - y];
+            from_middle(at) < INSIDE && land.at(px, py) < SEA + 0.05 && free(at) > 1.
         };
         // A little south of the middle first: the hex's medallion hangs over its north.
         let round = (0..6).map(|k| k as f32 * FRAC_PI_3);
         let ways = [[0., 6.], [0., 0.]].into_iter().chain(
-            [10., 15.]
+            [5., 10., 15.]
                 .into_iter()
                 .flat_map(|out| round.clone().map(move |a| [out * a.sin(), out * a.cos()])),
         );
         let ways: Vec<_> = ways.collect();
         [17., 13., 10., 7.].into_iter().find_map(|wide| {
-            let clear = |[a, b]: &[f32; 2]| {
-                (0..16).all(|k| {
-                    let (s, c) = (k as f32 * TAU / 16.).sin_cos();
-                    [0.5, 1.].iter().all(|r| {
-                        let r = r * (wide + 0.4 * BESIDE);
-                        open([a + r * c, b + r * s])
-                    })
-                })
-            };
-            let [a, b] = *ways.iter().find(|w| clear(w))?;
-            Some(Self {
+            let at = |&[a, b]: &[f32; 2]| Self {
                 tile,
                 middle: [x + a, y + b],
                 wide,
-            })
+            };
+            ways.iter().map(at).find(|h| h.reach().all(open))
         })
+    }
+
+    /// Places round everything the school ever covers: its innermost and outermost fish, and a ripple at the first.
+    fn reach(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        let sides = PLACES[..self.many()].iter().map(|p| p[1]);
+        let most = sides.clone().fold(0., f32::max) + SWAY[1];
+        let least = sides.fold(0., f32::min) - SWAY[1];
+        const STEPS: usize = 40;
+        (0..STEPS).flat_map(move |k| {
+            let come = TAU * self.wide * k as f32 / STEPS as f32;
+            let fish = [least, most].into_iter().flat_map(move |side| {
+                let (at, turn) = self.at(come, self.snug() * side);
+                outline(at, turn, LONG[0] + LONG[1])
+            });
+            let ([x, y], _) = self.at(come, 0.);
+            let r = self.snug() * (RIPPLE[1] + SWAY[1]);
+            let ring = (0..8).map(move |k| {
+                let (s, c) = (k as f32 * TAU / 8.).sin_cos();
+                [x + r * c, y + r * s]
+            });
+            fish.chain(ring)
+        })
+    }
+
+    /// A narrow way holds fewer, or the first would meet the last.
+    fn many(&self) -> usize {
+        if self.wide > 13.5 { 6 } else { 4 }
+    }
+
+    /// How close to its way a school keeps, 1 on the widest.
+    fn snug(&self) -> f32 {
+        (self.wide / 17.).max(0.6)
     }
 
     /// How far the school has come at a time, in units. It dawdles and hurries a little.
@@ -115,49 +153,66 @@ impl Haunt {
         ([self.middle[0] + x, self.middle[1] + y], dy.atan2(dx))
     }
 
-    /// The school at a time. On a stopped clock it is there and still.
-    fn school(&self, seconds: f32) -> Vec<Row> {
-        let come = self.come(seconds);
-        // A narrow way holds fewer, or the first would meet the last.
-        let many = if self.wide > 13.5 { 6 } else { 4 };
-        let snug = (self.wide / 17.).max(0.6);
-        let fish = PLACES
-            .iter()
-            .take(many)
-            .enumerate()
-            .map(|(k, &[back, side])| {
-                let own = |what| luck(self.tile, 10 * (k as i64 + 1) + what);
-                let sway = (0.31 * seconds + TAU * own(0)).sin();
-                let ([x, y], turn) = self.at(come - back + 1.2 * sway, snug * (side + 0.8 * sway));
-                Row {
-                    at: [x, y, SEA],
-                    turn,
-                    long: 7.6 + 2. * own(1),
-                    beat: TAU * (0.85 * seconds + own(2)).fract(),
-                    pale: own(3),
-                    ripple: 0.,
-                }
-            });
+    /// Where one fish of the school is at a time, and the way it faces.
+    fn fish(&self, k: usize, seconds: f32) -> ([f32; 2], f32) {
+        let [back, side] = PLACES[k];
+        let sway = (0.31 * seconds + TAU * self.own(k, 0)).sin();
+        let come = self.come(seconds) - back + SWAY[0] * sway;
+        self.at(come, self.snug() * (side + SWAY[1] * sway))
+    }
+
+    fn own(&self, k: usize, what: i64) -> f32 {
+        luck(self.tile, 10 * (k as i64 + 1) + what)
+    }
+
+    /// The school at a time, `shown` from 0 to 1. On a stopped clock it is there and still.
+    fn school(&self, seconds: f32, shown: f32) -> Vec<Row> {
+        let fish = (0..self.many()).map(|k| {
+            let (at, turn) = self.fish(k, seconds);
+            Row {
+                at,
+                turn,
+                shown,
+                long: LONG[0] + LONG[1] * self.own(k, 1),
+                beat: TAU * (0.85 * seconds + self.own(k, 2)).fract(),
+                pale: self.own(k, 3),
+                ripple: 0.,
+            }
+        });
         let mut rows: Vec<_> = fish.collect();
-        // Now and then one of them comes up and marks the water.
+        // Now and then the first one comes up and marks the water where it is.
         let every = 14. + 9. * luck(self.tile, 3);
         let since = seconds + every * luck(self.tile, 4);
         let age = since.rem_euclid(every);
-        if seconds > 0. && age < RIPPLE {
-            let ([x, y], turn) = self.at(self.come(seconds - age), 0.);
-            // Halfway in from the school's way, so that all of it stays on this hex's open water.
-            let [a, b] = self.middle;
+        if seconds > 0. && age < RIPPLE[0] {
+            let (at, turn) = self.fish(0, seconds - age);
             rows.push(Row {
-                at: [(a + x) / 2., (b + y) / 2., SEA],
+                at,
                 turn,
-                long: 0.5 * self.wide + 2.,
-                beat: age / RIPPLE,
+                shown,
+                long: self.snug() * RIPPLE[1],
+                beat: age / RIPPLE[0],
                 pale: 0.,
                 ripple: 1.,
             });
         }
         rows
     }
+}
+
+/// How far a place, counted from a hex's middle, is out toward the hex's nearest edge.
+fn from_middle([x, y]: [f32; 2]) -> f32 {
+    let toward = |k: i32| {
+        let (s, c) = (k as f32 * FRAC_PI_3).sin_cos();
+        (x * c + y * s).abs()
+    };
+    (0..3).map(toward).fold(0., f32::max)
+}
+
+/// The places round a fish that faces `turn`.
+fn outline([x, y]: [f32; 2], turn: f32, long: f32) -> [[f32; 2]; 6] {
+    let (s, c) = turn.sin_cos();
+    OUTLINE.map(|[u, v]| [x + long * (c * u - s * v), y + long * (s * u + c * v)])
 }
 
 pub struct Fish {
@@ -182,7 +237,7 @@ impl Fish {
         let rows = VertexBufferLayout {
             array_stride: size_of::<Row>() as u64,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4],
+            attributes: &vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
         };
         const { assert!(size_of::<Row>() == 32) };
         let color = wgpu::ColorTargetState {
@@ -260,7 +315,8 @@ impl Fish {
             .collect();
     }
 
-    /// Set out every school in view, and say whether there is one. `near` is the device pixels to a unit at a place.
+    /// Set out every school in view, and say whether there is one. `near` is the page's pixels to a unit at a place, so that the
+    /// fish show from as far on a plain screen as on a sharp one.
     pub fn swim(
         &mut self,
         d: &Device,
@@ -269,12 +325,18 @@ impl Fish {
         sees: &impl Fn([f32; 3], f32) -> bool,
         near: impl Fn([f32; 3]) -> f32,
     ) -> bool {
-        let shows = |h: &&Haunt| {
+        let shown = |h: &Haunt| {
             let middle = [h.middle[0], h.middle[1], SEA];
-            sees(middle, h.wide + BESIDE + 5.) && near(middle) * 8. > LEAST
+            // 14: the outermost fish's place, sway and half its length, or more.
+            if !sees(middle, h.wide + 14.) {
+                return 0.;
+            }
+            let t = ((near(middle) * LONG[0] - FADE[0]) / (FADE[1] - FADE[0])).clamp(0., 1.);
+            t * t * (3. - 2. * t)
         };
-        let rows: Vec<_> = (self.haunts.iter().filter(shows))
-            .flat_map(|h| h.school(seconds))
+        let shown = self.haunts.iter().map(|h| (h, shown(h)));
+        let rows: Vec<_> = (shown.filter(|s| s.1 > 0.02))
+            .flat_map(|(h, shown)| h.school(seconds, shown))
             .collect();
         self.rows.set(d, q, &rows);
         !rows.is_empty()
@@ -293,7 +355,9 @@ impl Fish {
 
 #[cfg(test)]
 mod tests {
+    use super::super::packets::Sight;
     use super::*;
+    use legatum_core::types::{PlayerId, Terrain};
 
     const HAUNT: Haunt = Haunt {
         tile: 7,
@@ -301,15 +365,90 @@ mod tests {
         wide: 17.,
     };
 
+    /// All that a school's fish and ripple cover, in the renderer's own numbers.
+    fn covers(r: &Row) -> Vec<[f32; 2]> {
+        if r.ripple == 0. {
+            return outline(r.at, r.turn, r.long).into();
+        }
+        let round = (0..24).map(|k| (k as f32 * TAU / 24.).sin_cos());
+        round
+            .map(|(s, c)| [r.at[0] + r.long * c, r.at[1] + r.long * s])
+            .collect()
+    }
+
+    /// Sea on hexes `W` wide, with a straight shore across each, `off` from its middle toward `way`.
+    fn coast(off: f32, way: f32) -> Land {
+        const SIZE: [i32; 2] = [40, 6];
+        let mut land = Land::default();
+        land.see(Sight {
+            format: 1,
+            seat: PlayerId(0),
+            size: SIZE,
+            tiles: vec![Some((Terrain::Coast, true, 0)); (SIZE[0] * SIZE[1]) as usize],
+            wonders: vec![],
+        });
+        let texels = [1270, 190];
+        let (s, c) = way.sin_cos();
+        let shore = (0..texels[0] * texels[1]).flat_map(|k| {
+            let x = 2. * (k % texels[0]) as f32 + 1. - geom::HEX_W / 2.;
+            let y = 2. * (k / texels[0]) as f32 + 1. - geom::HEX_SIZE;
+            let (col, row) = geom::tile_at(x, y);
+            let [mx, my] = geom::center(col, row);
+            let inland = (x - mx) * c + (y - my) * s - off;
+            [(128. + 8. * inland).clamp(0., 255.) as u8, 0, 0, 0]
+        });
+        let shore: Vec<u8> = shore.collect();
+        let size = texels.map(|v| v as u32);
+        land.shores(size, [0, 0, size[0], size[1]], &shore).unwrap();
+        land.raise(usize::MAX);
+        land
+    }
+
     #[test]
-    fn a_school_swims_forward_slowly_and_stays_in_its_water() {
-        let far = |a: [f32; 3], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    fn a_school_beside_a_coast_stays_on_the_open_water_of_its_hex() {
+        let (mut shifted, mut widths) = (0, std::collections::BTreeSet::new());
+        for (off, way) in [(60., 0.), (22., 0.4), (12., 1.6), (12., 3.7), (4., 5.)] {
+            let land = coast(off, way);
+            // Every tile leans its way round differently: take one for each 10 degrees, away from the map's edge.
+            let lean = |t: u32| (36. * luck(t, 2)) as usize;
+            let inner = || (41..199).filter(|t| (1..39).contains(&(t % 40)));
+            let tiles = (0..36).filter_map(|k| inner().find(|&t| lean(t) == k));
+            assert!(tiles.clone().count() >= 35);
+            let mut homes = 0;
+            for tile in tiles {
+                let Some(haunt) = Haunt::find(tile, &land, |_| f32::MAX) else {
+                    continue;
+                };
+                homes += 1;
+                let [x, y] = geom::center(tile as i32 % 40, tile as i32 / 40);
+                shifted += i32::from((haunt.middle[0] - x).hypot(haunt.middle[1] - y) > 9.);
+                widths.insert(haunt.wide as i32);
+                // Longer than the widest way round takes, with several ripples.
+                for tick in 0..2 * 90 {
+                    for row in haunt.school(tick as f32 / 2., 1.) {
+                        for [a, b] in covers(&row) {
+                            let place = format!("{off} {way} tile {tile} at {tick}: {row:?}");
+                            assert!(from_middle([a - x, b - y]) < geom::HEX_W / 2., "{place}");
+                            assert!(land.at(a, b) < SEA + 0.1, "on land, {place}");
+                        }
+                    }
+                }
+            }
+            assert!(
+                homes >= 30,
+                "only {homes} of 36 hexes with a shore {off} off"
+            );
+        }
+        assert!(shifted > 20 && widths.len() > 2, "{shifted} {widths:?}");
+    }
+
+    #[test]
+    fn a_school_swims_forward_slowly() {
         for tile in 0..40 {
             let haunt = Haunt { tile, ..HAUNT };
             for tick in 1..400 {
-                let [a, b] = [tick, tick + 1].map(|n| haunt.school(n as f32 / 8.));
+                let [a, b] = [tick, tick + 1].map(|n| haunt.school(n as f32 / 8., 1.));
                 for (a, b) in a.iter().zip(&b).filter(|(a, b)| a.ripple + b.ripple == 0.) {
-                    assert!(far(a.at, haunt.middle) < haunt.wide + BESIDE);
                     let step = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
                     // At the slow tick of the map a fish moves by a small part of its own length.
                     assert!(step[0].hypot(step[1]) < 0.17 * a.long, "{tile} {step:?}");
@@ -323,34 +462,31 @@ mod tests {
     #[test]
     fn a_stopped_clock_shows_the_fish_and_no_ripple() {
         for tile in 0..200 {
-            let school = Haunt { tile, ..HAUNT }.school(0.);
+            let school = Haunt { tile, ..HAUNT }.school(0., 1.);
             assert_eq!(school.len(), 6);
             assert!(school.iter().all(|r| r.ripple == 0.));
         }
     }
 
     #[test]
-    fn a_ripple_is_rare_and_stays_where_it_began() {
-        let ripples: Vec<_> = (1..8 * 120)
-            .filter_map(|n| {
-                HAUNT
-                    .school(n as f32 / 8.)
-                    .into_iter()
-                    .find(|r| r.ripple > 0.)
-            })
-            .collect();
-        let share = ripples.len() as f32 / (8. * 120.);
+    fn a_ripple_is_rare_and_spreads_from_a_fish() {
+        let (mut ripples, mut last) = (0, None::<Row>);
+        for n in 1..8 * 120 {
+            let school = HAUNT.school(n as f32 / 8., 1.);
+            let ripple = school.iter().find(|r| r.ripple > 0.).copied();
+            let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            if let Some(r) = ripple {
+                ripples += 1;
+                match last {
+                    Some(l) => assert!(far(l.at, r.at) < 0.05, "{l:?} {r:?}"),
+                    // The clock may start in the middle of one.
+                    None if n == 1 => {}
+                    None => assert!(far(school[0].at, r.at) < 1., "{r:?} {:?}", school[0]),
+                }
+            }
+            last = ripple;
+        }
+        let share = ripples as f32 / (8. * 120.);
         assert!((0.08..0.25).contains(&share), "{share}");
-        for r in &ripples {
-            let from = (r.at[0] - HAUNT.middle[0]).hypot(r.at[1] - HAUNT.middle[1]);
-            assert!(
-                from + r.long < HAUNT.wide + 0.4 * BESIDE,
-                "{r:?} leaves the open water"
-            );
-        }
-        for pair in ripples.windows(2).filter(|p| p[1].beat > p[0].beat) {
-            let [a, b] = [pair[0].at, pair[1].at];
-            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.05, "{a:?} {b:?}");
-        }
     }
 }

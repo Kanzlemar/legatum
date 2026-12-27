@@ -43,6 +43,8 @@ export class Board {
   waiting = false;
   /** The last presented 3D frame has visible ambient movement. */
   ambient = false;
+  /** Fish are part of it. They need the idle clock's full rate, a breathing figure only half of it. */
+  swims = false;
   constructor(private readonly renderer: TableRenderer) {}
 
   private aimOf(cam: Camera, w: number, h: number): Aim { return [cam.x, cam.y, cam.zoom, cam.table!.lean, cam.table!.turn, w, h]; }

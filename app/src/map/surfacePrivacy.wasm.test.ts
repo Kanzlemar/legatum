@@ -40,7 +40,7 @@ async function recorder() {
       return Uint32Array.from({ length: rows.length / POSE_WIDTH }, (_, i) => units[rows[i * POSE_WIDTH]!]!.id);
     },
     install_ground: () => undefined, packs_wanted: () => [], packs_ahead: () => [], wonders: () => new Uint32Array(), landmarks: () => Uint32Array.from(placed(uploads, 'update_landmarks') as number[][], (r) => r[0]!), get_ready: () => true, works: () => Uint32Array.from([...placed(uploads, 'update_improvements'), ...placed(uploads, 'update_sites')] as { tile: number }[], (r) => r.tile), towns: () => Uint32Array.from(placed(uploads, 'update_cities') as number[][], (r) => r[0]!), install_pack: () => undefined, install_page: () => undefined,
-    draw_view: () => true, painting: () => false, gliding: () => false, ambient: () => false, busy: () => false, free: () => undefined,
+    draw_view: () => true, painting: () => false, gliding: () => false, ambient: () => false, swims: () => false, busy: () => false, free: () => undefined,
   };
   const map = Object.assign(tableStandIn(48, 32), Object.fromEntries(Object.entries(accept).map(([method, run]) => [method, (...args: never[]) => {
     // A packet stands until the next of its kind. The shores come in patches.
@@ -250,4 +250,39 @@ describe.each(['p892-race-panel-t203', 'sidebar-mid-t117', 'p892-fighter-t204-14
     for (const [site, t] of [[{ upgraded: true }, {}], [{ kind: 'Mine' }, {}], [{}, { pillaged: true }], [{ pillaged: true }, {}]]) expect(works(site!, t!)).toHaveLength(1);
     map.dispose();
   });
+});
+
+// No checked-in save holds Fish, so this one is given some before the engine loads it: the views are the engine's own.
+it('sends each empire the Fish it has in sight, and none that it remembers or has not found', async () => {
+  const save = JSON.parse(text('p892-race-panel-t203')) as { map: { tiles: { terrain: string; resource: string | null }[] } };
+  save.map.tiles.forEach((t) => { if (t.terrain === 'Coast') t.resource = 'Fish'; });
+  const game = Game.load(JSON.stringify(save));
+  const seats = (JSON.parse(game.view(0)) as PlayerView).players.filter((p) => p.alive);
+  const views = seats.map((p) => JSON.parse(game.view(p.id)) as PlayerView);
+  game.free();
+  const map = await recorder(), sent: number[][] = [];
+  let remembered = 0, hidden = 0;
+  for (const view of views) {
+    const { uploads } = map.draw(view), fish = placed(uploads, 'update_fish') as number[];
+    expect(audit(view, uploads), `player ${view.me}`).toEqual([]);
+    const real = save.map.tiles.flatMap((t, i) => t.resource === 'Fish' ? [i] : []);
+    expect(fish, `player ${view.me}`).toEqual(real.filter((i) => view.tiles[i]!.explored && view.tiles[i]!.visible));
+    const slip = (i: number) => leaks(view, 'update_fish', [JSON.stringify([view.me, [i]])]);
+    const past = real.filter((i) => view.tiles[i]!.explored && !view.tiles[i]!.visible), dark = real.filter((i) => !view.tiles[i]!.explored);
+    for (const i of [past[0], dark[0]]) if (i !== undefined) expect(slip(i), `tile ${i} for player ${view.me}`).not.toEqual([]);
+    remembered += past.length; hidden += dark.length;
+    sent.push(fish);
+  }
+  expect(sent.filter((f) => f.length).length, 'empires with Fish in sight').toBeGreaterThan(1);
+  expect(Math.min(remembered, hidden), 'Fish remembered and Fish not found').toBeGreaterThan(0);
+  // The next empire in the same renderer gets its own list, and the last one's would be caught.
+  const [a, b] = sent.flatMap((f, i) => sent.flatMap((g, j) => g.length && f.some((t) => !g.includes(t)) ? [[i, j]] : []))[0] as [number, number];
+  map.draw(views[a]!);
+  const after = map.draw(views[b]!).uploads;
+  expect(placed(after, 'update_fish')).toEqual(sent[b]);
+  expect(leaks(views[b]!, 'update_fish', [JSON.stringify([views[b]!.me, sent[a]])])).not.toEqual([]);
+  // Out of sight, the same tiles send nothing.
+  const dark = { ...views[b]!, tiles: views[b]!.tiles.map((t) => ({ ...t, visible: false })) };
+  expect(placed(map.draw(dark).uploads, 'update_fish')).toEqual([]);
+  map.dispose();
 });

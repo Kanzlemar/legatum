@@ -107,6 +107,8 @@ pub struct Board {
     drawn: f32,
     /// A visible effect requested another slow frame. Rebuilt during each draw.
     ambient: bool,
+    /// Whether fish are part of that.
+    swims: bool,
     /// What grows on each hex, and the hexes that have to be planted again.
     growth: Vec<Growth>,
     bare: BTreeSet<u32>,
@@ -310,6 +312,7 @@ impl Board {
             gaits: BTreeMap::new(),
             drawn: 0.,
             ambient: false,
+            swims: false,
             growth: vec![],
             bare: BTreeSet::new(),
             feet: None,
@@ -923,6 +926,11 @@ impl Board {
         self.drawn > 0. && self.ambient
     }
 
+    /// Do fish swim in the camera view? They need the clock's full rate, a breathing figure only half of it.
+    pub fn swims(&self) -> bool {
+        self.drawn > 0. && self.swims
+    }
+
     /// Whether the last frame left ground to paint, so that another should follow though nothing moves.
     pub fn painting(&self) -> bool {
         self.pages.waiting()
@@ -1162,7 +1170,8 @@ impl Board {
             let work = works.get(&tile).zip(feet.as_ref());
             work.map_or(f32::MAX, |(w, feet)| feet.distance(w.model, w.turn, at))
         });
-        self.ambient |= self.fish.swim(d, q, seconds, &sees, scale(&view, density));
+        self.swims = self.fish.swim(d, q, seconds, &sees, scale(&view, 1.));
+        self.ambient |= self.swims;
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
             view: view.matrix().to_cols_array(),

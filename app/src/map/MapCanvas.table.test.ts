@@ -108,7 +108,12 @@ it('ticks visible solid movement at idle speed and stops when it leaves the came
   for (let i = 0; i < 24; i++) frame();
   expect(present.mock.calls.length).toBeGreaterThan(0);
   expect(present.mock.calls.length).toBeLessThanOrEqual(2);
-  surface.board.ambient = false;
+  // Fish keep the full rate, also far out, where the flat map has no glints to ask for it.
+  present.mockClear();
+  surface.board.swims = true;
+  for (let i = 0; i < 24; i++) frame();
+  expect(present.mock.calls.length).toBeGreaterThanOrEqual(3);
+  Object.assign(surface.board, { ambient: false, swims: false });
   present.mockClear();
   for (let i = 0; i < 24; i++) frame();
   expect(present).not.toHaveBeenCalled();
