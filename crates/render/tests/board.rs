@@ -375,6 +375,16 @@ fn timings() {
     };
     let nothing = &mut |_: &mut Board, _: usize| ();
     run(&mut board, "hold", [1700., 700., 1.25, 50.], false, nothing).report("opening");
+    run(&mut board, "hold", [1700., 700., 1.25, 50.], false, nothing).report("no marks, flat out");
+    // The page's marks, as a border every sixth hex: the ground looks for lines that it hides.
+    let page = image::RgbaImage::from_fn(2048, 2048, |x, y| {
+        let line = x % 240 < 5 || y % 240 < 5;
+        image::Rgba(if line { [255, 0, 0, 255] } else { [0; 4] })
+    });
+    let send = |to: TexelCopyTextureInfo| gpu.send(to, &page);
+    board
+        .install_page(d, q, [2048; 2], [0.; 2], [3400.; 2], send)
+        .unwrap();
     for (name, view) in [
         ("1.25x", [1700., 700., 1.25, 50.]),
         ("0.62x", [1500., 850., 0.62, 50.]),
