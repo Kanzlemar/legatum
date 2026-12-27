@@ -1765,7 +1765,8 @@ fn a_hill_is_paler_on_top_than_round_its_foot() {
     };
     let [top, foot] = [light([0., 9.]), light([22., 29.])];
     println!("{top} on top, {foot} round the foot");
-    assert!(top > foot + 8.);
+    // With paint that follows only the light it is about 17.
+    assert!(top > foot + 24.);
 }
 
 /// A Desert hill keeps the sand's warm hue across its slopes—no green hill tint—while shading its lee side cleanly
