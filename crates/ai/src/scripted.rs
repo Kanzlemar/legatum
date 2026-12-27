@@ -62,7 +62,7 @@ impl LazyRegionMap {
         if existing != 0 {
             return existing;
         }
-        let (packed, _) = prospective.tiles.packed_tiles();
+        let (packed, _) = prospective.packed_tiles_for(prospective.me);
         let owners = prospective.tiles.packed_owners();
         if !self.passable(packed, owners, start) {
             self.regions[start] = Self::BLOCKED;
@@ -969,6 +969,7 @@ impl ScriptedBrain {
         p.operation_buys();
         p.plan_siege_buys();
         p.plan_cities();
+        p.plan_provinces();
         p.plan_raze();
         p.pass("plan_settlers");
         p.plan_settlers();
