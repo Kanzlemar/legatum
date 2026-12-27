@@ -465,6 +465,10 @@ fn complete_goal(state: &mut GameState, player: PlayerId, events: &mut Vec<Event
     let p = state.player_mut(player);
     p.faction_goal_done = true;
     p.faction_goal_reached_before = true;
+    // In a missions game the act is only a deed: the mission it counts toward tells of the VP.
+    if crate::missions::enabled(state) {
+        return;
+    }
     events.push(Event::FactionGoalCompleted {
         player,
         faction,

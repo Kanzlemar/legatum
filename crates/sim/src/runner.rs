@@ -113,6 +113,7 @@ pub struct RunOpts {
 pub struct Tuning {
     /// Hard seats that play the scripted Hard without the shipped search (`--legacy-hard`).
     pub legacy_hard: [bool; 8],
+    pub ignore_missions: [bool; 8],
     /// Every scripted seat, or the non-opponent half when `opponent` is set.
     pub params: Option<&'static AiParams>,
     /// Half the seats, alternating by game: seat s of game i when (s + i) is odd.
@@ -266,6 +267,7 @@ fn resolve_game_plan(index: usize, first_seed: u64, opts: &RunOpts) -> GamePlan 
         }
         policies.params[..opts.lobby.players].reverse();
         policies.legacy_hard[..opts.lobby.players].reverse();
+        policies.ignore_missions[..opts.lobby.players].reverse();
         policies.search[..opts.lobby.players].reverse();
         policies.op_ranker[..opts.lobby.players].reverse();
         rotated_search_seat = rotated_search_seat.map(|seat| {
@@ -415,6 +417,7 @@ impl Tuning {
         });
         let policies = SeatPolicies {
             legacy_hard: self.legacy_hard,
+            ignore_missions: self.ignore_missions,
             params: std::array::from_fn(|seat| match self.opponent {
                 Some(opp) if (seat + index) % 2 == 1 => Some(opp),
                 _ => self.params,
@@ -434,6 +437,7 @@ impl Tuning {
 struct SeatPolicies {
     params: [Option<&'static AiParams>; 8],
     legacy_hard: [bool; 8],
+    ignore_missions: [bool; 8],
     search: [Option<legatum_ai::search::SearchConfig>; 8],
     rival_search: Option<legatum_ai::search::SearchConfig>,
     op_ranker: [Option<legatum_ai::op_ranker::OpRankerConfig>; 8],
@@ -553,6 +557,10 @@ fn setup_for_game(seed: u64, index: usize, opts: &RunOpts) -> GameSetup {
         proxy.configure(&mut setup, index);
     }
     setup.rule_experiments = opts.rule_experiments;
+    // Gift, Friends and Abroad require the diplomatic options in the missions lobby.
+    if setup.rule_experiments.missions {
+        setup.deals = true;
+    }
     setup.industry = opts.rule_experiments.industry;
     setup.barbarians = opts.barbarians;
     setup.deals = opts.deals;
@@ -699,6 +707,7 @@ fn play_with_brains(
     let SeatPolicies {
         params,
         legacy_hard,
+        ignore_missions,
         search,
         rival_search,
         op_ranker,
@@ -725,6 +734,7 @@ fn play_with_brains(
     let custom = decision_trace.is_some()
         || proxy.is_some_and(|(_, version)| matches!(version, 6..=9))
         || legacy_hard.contains(&true)
+        || (setup.rule_experiments.missions && ignore_missions.contains(&true))
         || strategies.iter().any(Option::is_some)
         || search.iter().any(Option::is_some)
         || rival_search.is_some_and(|c| c.omniscient)
@@ -914,13 +924,16 @@ fn play_with_brains(
                             brain.observe_true_state(truth.clone());
                         }
                         let start = Instant::now();
-                        let view = legatum_core::player_view_cached(
+                        let mut view = legatum_core::player_view_cached(
                             &s.state,
                             *id,
                             &public,
                             legatum_core::ViewDetail::Decisions,
                             &mut view_cache,
                         );
+                        if ignore_missions[usize::from(id.0)] {
+                            view.missions.clear();
+                        }
                         let (orders, diagnosis) = if decision_out.is_some() {
                             brain.orders_with_decision_trace(&view)
                         } else {
@@ -1079,6 +1092,15 @@ fn play_with_brains(
         }
     }
     let mut game_telemetry = telemetry.finish(&s.state, eliminations.len());
+    if let Some(game) = &mut game_telemetry.missions {
+        game.ignored_seats = s
+            .state
+            .players
+            .iter()
+            .filter(|p| ignore_missions[usize::from(p.id.0)])
+            .map(|p| p.id.0)
+            .collect();
+    }
     game_telemetry.vp_race = Some(vp_race.finish(&s.state));
     Played {
         seat_records,
@@ -1575,6 +1597,23 @@ mod tests {
                 .iter()
                 .all(|p| p.faction == Faction::India)
         );
+    }
+
+    #[test]
+    fn missions_lobby_enables_deals_and_mirrors_the_ignore_policy_only() {
+        let mut opts = standard_opts();
+        let base = super::setup_for(3430, &opts);
+        opts.tuning.ignore_missions[0] = true;
+        assert_eq!(super::setup_for(3430, &opts), base);
+        opts.lobby.players = 6;
+        opts.lobby.mirror = true;
+        opts.rule_experiments.missions = true;
+        let first = super::resolve_game_plan(0, 3430, &opts);
+        let other = super::resolve_game_plan(1, 3430, &opts);
+        assert!(first.setup.deals && !first.setup.ai_alliances);
+        assert_eq!(first.setup, other.setup);
+        assert!(first.policies.ignore_missions[0] && other.policies.ignore_missions[5]);
+        assert!(!other.policies.ignore_missions[0]);
     }
 
     fn standard_opts() -> super::RunOpts {

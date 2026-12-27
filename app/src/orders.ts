@@ -34,6 +34,8 @@ import { peaceScope, peaceScopeForAction } from './peaceScope';
 import { ageCards, paymentWords } from './ageCards';
 import { perkName } from './promotion';
 import { sweepNext } from './sweep';
+import { missionText } from './missions/catalog';
+import { missionsOn } from './missions/model';
 
 export const UNIT_ACTIONS = new Set<Order['type']>([
   'SetAutomation',
@@ -362,6 +364,9 @@ export function joinWontHappen(o: Order, view: PlayerView): boolean {
   return !!call && !!joinLapse(view, call);
 }
 
+/** What a one-time act scores, after its order's line: in a missions game it is only a deed of a mission. */
+const actVp = (view: PlayerView): string => (missionsOn(view) ? '' : ' · +2 VP, permanent');
+
 /** A short human description of an order, for the pending orders list. `orders`: this turn's, so an attack on a War they declare reads as one (#2813). A Join is weighed against `view.diplomacy.queued`, so pass a view with the team's plans in it (`withLocalDiplomacy`). */
 export function describeOrder(o: Order, view: PlayerView, orders: readonly Order[] = []): string {
   // A corrupted or newer server order may reach a row before the next decoded snapshot.
@@ -478,6 +483,12 @@ export function describeOrder(o: Order, view: PlayerView, orders: readonly Order
       return `${city(o.city)}: build ${itemName(o.item, cityFaction(o.city))}`;
     case 'SetCityAutomation':
       return `${city(o.city)}: ${o.focus ? `automate${o.picked ? ` · chose ${itemName(o.picked, cityFaction(o.city))}` : ''}` : 'stop building automatically'}`;
+    case 'PursueMission': {
+      const name = missionText(view.players.find((p) => p.id === view.me)?.faction, o.chapter, o.route)?.name ?? 'a mission';
+      const now = view.missions?.find((m) => m.player === view.me && m.chapter === o.chapter && m.route === o.route && m.status === 'active');
+      if (o.city === null) return `${now?.city !== undefined ? `${city(now.city)}: ` : ''}stop the mission ${name}`;
+      return `${city(o.city)}: ${now ? 'move the mission' : 'begin the mission'} ${name}${now ? ' here' : ''}`;
+    }
     case 'SetProvinceSeat':
       return `${city(o.city)}: ${o.active ? 'designate provincial Seat' : 'retire provincial Seat'}`;
     case 'SetProvinceProgramme':
@@ -508,14 +519,14 @@ export function describeOrder(o: Order, view: PlayerView, orders: readonly Order
     }
     case 'Action':
       switch (o.action.action) {
-        case 'Swarm': return `Kindle the New Fire: offer ${view.actions?.swarm?.population ?? 50} population · +2 VP, permanent`;
+        case 'Swarm': return `Kindle the New Fire: offer ${view.actions?.swarm?.population ?? 50} population${actVp(view)}`;
         case 'Sakoku': return o.action.close
-          ? 'Close the country (Sakoku): no war, no Alliances, no tech diffusion · +2 VP after 30 turns closed'
-          : 'Reopen the country: the Sakoku count and its VP are lost';
+          ? 'Close the country (Sakoku): no war, no Alliances, no tech diffusion' + (missionsOn(view) ? '' : ' · +2 VP after 30 turns closed')
+          : (missionsOn(view) ? 'Reopen the country: the Sakoku count is lost' : 'Reopen the country: the Sakoku count and its VP are lost');
         case 'Tomb': return o.action.build
           ? `Build the Royal Tomb: no city builds or grows while the work is on · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns done`
           : `Pause the Royal Tomb: cities build and grow again · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns kept`;
-        case 'Broadcast': return `Share the Learning: every rival gains ${view.actions?.broadcast?.techs_each ?? 3} free technologies of its choice · +2 VP, permanent`;
+        case 'Broadcast': return `Share the Learning: every rival gains ${view.actions?.broadcast?.techs_each ?? 3} free technologies of its choice${actVp(view)}`;
         case 'RetireVeteran': return `${unit(o.action.unit)}: retire with honour · ${(view.actions?.retire?.retired ?? 0) + 1} of ${view.actions?.retire?.target ?? 3} toward Honour the Veterans`;
         case 'PayAgeCard': {
           const era = o.action.era;
