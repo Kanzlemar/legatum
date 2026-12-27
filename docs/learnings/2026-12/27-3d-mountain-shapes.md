@@ -10,3 +10,6 @@
   edge of 40 random maps found all three, and none showed in a picture.
 - **Gullies need the slope under them, not a noise of their own.** Stripes laid along the way down, in patches that melt into
   each other, fork like real ones. Noise that ignores the slope only looks rough.
+- **A crest across a hex edge hides the border line painted there.** Counting sight lines on random maps showed it: at a lean of
+  50 degrees the first ranges hid 31% of the line between two mountains, where the old cones hid 16%. Lower passes and valley
+  floors that climb more brought it to 24%. Lower passes still would hide 18%, but the range then falls apart into cones.

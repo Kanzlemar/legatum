@@ -216,6 +216,8 @@ fn own(tile: usize, middle: [f32; 2]) -> Vec<Crest> {
 fn joint(a: [f32; 3], b: [f32; 3], luck: impl Fn(i64) -> f32) -> Vec<Crest> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let long = dx.hypot(dy);
+    // Some passes are deep and some are hardly a dip.
+    let pass = 0.44 + 0.18 * luck(15);
     let point = |k: i64| {
         let t = k as f32 / 5.;
         let level = a[2] + (b[2] - a[2]) * t;
@@ -223,7 +225,8 @@ fn joint(a: [f32; 3], b: [f32; 3], luck: impl Fn(i64) -> f32) -> Vec<Crest> {
             return [a[0] + dx * t, a[1] + dy * t, level];
         }
         let aside = 10. * (luck(k) - 0.5) / long;
-        let deep = [0., 0.76, 0.62, 0.62, 0.76, 0.][k as usize] + 0.16 * (luck(10 + k) - 0.5);
+        let deep = if k == 1 || k == 4 { 0.74 } else { pass };
+        let deep = deep + 0.12 * (luck(10 + k) - 0.5);
         [
             a[0] + dx * t - dy * aside,
             a[1] + dy * t + dx * aside,
@@ -363,8 +366,9 @@ impl Mountain {
             steep * way[1],
             inside,
         ];
-        // Valley floors climb a little toward the crest.
-        let floor = [0.2 * inside, 0.2 * way[0], 0.2 * way[1], 0.];
+        // Valley floors climb toward the crest. With the low passes that keeps in sight a line that runs between two
+        // mountains.
+        let floor = [0.32 * inside, 0.32 * way[0], 0.32 * way[1], 0.];
         let mut lie = joined(joined(rock, floor, 5.), foot, -4.);
         let mut carved = 0.;
         let full = smooth([0.5, 9.], lie[0]) * smooth([0.5, 6.], lie[3]);
@@ -388,8 +392,8 @@ impl Mountain {
             high,
             // Grass climbs the gentle foot and the gullies.
             rock: smooth(
-                [5., 10.],
-                high + 5. * (steep - 0.8) + 1.1 * carved + 3. * ragged,
+                [4., 15.],
+                high + 5. * (steep - 0.8) + 2. * carved + 3. * ragged + 4. * swell(at, 15., 749),
             ),
             // Snow lies in the gullies, and steep rock sheds it.
             snow: smooth(

@@ -3,7 +3,7 @@
 - **Decision:** a mountain on the 3D map has a crooked crest with its summit on it, and spurs and gullies that run down from there.
   Mountains side by side share one crest, with a pass between. The foot runs up to 13 units (of a hex 62 wide) into the
   known hexes beside it, on a ragged line, and never to where a piece stands. The stone is warm and layered, with rubble where
-  it meets the grass. Snow lies in the gullies and slides off steep rock, and deserts get little of it.
+  it meets the grass, and pale enough that units stand out from it. Snow lies in the gullies and slides off steep rock, and deserts get little of it.
 - **Why:** at normal zoom many mountains stood as lone grey cones that stopped at the edge of their hex (#3480). Land must not
   look like tiles.
 - **Kept:** which hex a click picks, where units and towns stand on open land, and rivers clear of any slope. A Hill beside a
