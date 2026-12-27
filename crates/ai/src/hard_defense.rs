@@ -330,6 +330,19 @@ impl Planner<'_> {
                         && !self.allocation.protected_units.contains(&u.id)
                 })
                 .filter(|u| Some(u.id) != assigned && !staging.contains(&u.id))
+                // Let a resting Roman veteran heal before staging extra support at peace.
+                .filter(|u| {
+                    !(self.faction == legatum_core::Faction::Rome
+                        && self.rome_wants_more_cities()
+                        && u.level > 0
+                        && u.hp < legatum_core::data::UNIT_HP
+                        && legatum_core::data::unit_class(u.kind)
+                            == Some(legatum_core::UnitClass::Melee)
+                        && self
+                            .orders
+                            .iter()
+                            .any(|o| matches!(o, Order::SkipUnit { unit } if *unit == u.id)))
+                })
                 .filter(|u| Some(u.id) != self.roman_founder)
                 .filter(|u| !self.rome_founders_now.contains(&u.id))
                 .filter(|u| !self.ctx.own_cities.iter().any(|c| c.pos == u.pos))
@@ -2164,6 +2177,45 @@ mod tests {
         p.opponents = Some(&assessments);
         assert!(p.recent_surprise_war(ENEMY));
         assert!(!p.recent_surprise_war(legatum_core::PlayerId(3)));
+    }
+
+    #[test]
+    fn roman_extra_support_respects_veteran_rest_but_still_fills_empty_garrison() {
+        use legatum_core::Faction;
+        for (faction, level, hp, staffed, rests) in [
+            (Faction::Rome, 1, 95, true, true),
+            (Faction::Rome, 0, 95, true, false),
+            (Faction::Rome, 1, 100, true, false),
+            (Faction::Rome, 1, 95, false, false),
+            (Faction::Egypt, 1, 95, true, false),
+        ] {
+            let home = Hex::new(6, 8);
+            let mut v = ViewBuilder::new(28, 16)
+                .faction(faction)
+                .city(1, ME, home, 3)
+                .unit(1, ME, UnitKind::Spearman, Hex::new(8, 8))
+                .unit(
+                    2,
+                    ME,
+                    UnitKind::Spearman,
+                    if staffed { home } else { Hex::new(20, 8) },
+                )
+                .unit(3, ENEMY, UnitKind::Spearman, Hex::new(4, 8))
+                .build();
+            v.units[0].level = level;
+            v.units[0].hp = hp;
+            let mut p = planner(&v);
+            p.decisions.rome_opening_finish = 0;
+            let rest = Order::SkipUnit { unit: UnitId(1) };
+            p.unit_order(UnitId(1), rest.clone());
+            p.stage_supported_defence(&v.cities[0], &[&v.units[2]]);
+            assert_eq!(
+                p.orders.contains(&rest),
+                rests,
+                "{faction:?} {level} {hp} {staffed} {:?}",
+                p.orders
+            );
+        }
     }
 
     /// The peace-time supported-defence stand does not recall the
