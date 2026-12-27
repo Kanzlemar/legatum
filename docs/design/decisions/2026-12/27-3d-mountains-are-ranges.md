@@ -5,6 +5,7 @@
   known hexes beside it, on a ragged line, and never to where a piece stands. The stone is warm and layered, with rubble where
   it meets the grass, and pale enough that units stand out from it. Only the highest peaks carry snow. In cold country it
   lies lower, and deserts get next to none, so a white cap such as Mount Fuji's stands out.
+- **A line behind a ridge shows through it**, fainter, so that a border can be read all the way round.
 - **Why:** at normal zoom many mountains stood as lone grey cones that stopped at the edge of their hex (#3480). Land must not
   look like tiles.
 - **Kept:** which hex a click picks, where units and towns stand on open land, and rivers clear of any slope. A Hill beside a
