@@ -3,6 +3,7 @@
 use super::packets::{Known, Sight};
 use super::peaks::Mountain;
 use super::relief::{Hill, REACH, smooth, swell};
+use super::rises::{self, Rises};
 use super::wonders::{self, Shapes};
 use crate::{geom, noise};
 use legatum_core::{types::Terrain, wonders::Wonder};
@@ -21,8 +22,6 @@ const DRY: [f32; 3] = [16., 99., 0.];
 const CHUNK: usize = 16;
 /// The land is worked out this far round every known hex's middle: past its corners, and past what the paint looks at.
 const NEAR: f32 = 44.;
-/// A new hex moves land this far from its middle: a river asks for its source's neighbours (`springs`).
-const FAR: f32 = 54.;
 /// The height kept beyond that, and under a wonder. It is about that of open ground, so that no slope shows from far off
 /// where the known land ends.
 pub const OPEN: f32 = 4.3;
@@ -301,15 +300,11 @@ impl Land {
                 None => drop(self.mountains.remove(&tile)),
             }
         }
-        for tile in tiles
-            .iter()
-            .map(|t| t.0)
-            .chain(ranges.iter().map(|&i| i as u32))
-        {
-            self.mark(around(tile, w, NEAR), true);
+        for i in ranges {
+            self.mark(around(i as u32, w, NEAR), true);
         }
         for &(tile, _) in tiles {
-            self.mark(around(tile, w, FAR), false);
+            self.mark(around(tile, w, rises::REACH), true);
         }
     }
 
@@ -619,7 +614,10 @@ impl Land {
     /// The land that shapes a part of the map.
     fn nearby(&self, sight: &Sight, [x0, y0, x1, y1]: Rect) -> Near<'_> {
         let [w, h] = sight.size;
-        let mut near = Near::default();
+        let mut near = Near {
+            rises: Rises::new(sight, [x0, y0, x1, y1]),
+            ..Near::default()
+        };
         let row = |y: f32| (y / geom::ROW_H) as i32;
         let col = |x: f32| (x / geom::HEX_W) as i32;
         for r in row(y0 - NEAR).max(0)..=(row(y1 + NEAR) + 1).min(h - 1) {
@@ -725,6 +723,7 @@ impl Land {
 #[derive(Default)]
 struct Near<'a> {
     known: bool,
+    rises: Rises,
     hills: Vec<([f32; 2], &'a Hill)>,
     mountains: Vec<((i32, i32), &'a Mountain)>,
     /// Each with its middle and its roads.
@@ -763,6 +762,7 @@ fn natural(near: &Near, x: f32, y: f32) -> [f32; 2] {
 fn risen(near: &Near, x: f32, y: f32) -> [f32; 2] {
     let roll = 0.6 * swell(x * 0.021, y * 0.021, 5) + 0.3 * swell(x * 0.055, y * 0.055, 6);
     let flat = 4.3 + 3.4 * (roll + 0.1 * swell(x * 0.17, y * 0.17, 7));
+    let lift = near.rises.at(x, y);
     let mut z = flat;
     for ([cx, cy], hill) in &near.hills {
         let (dx, dy) = (x - cx, y - cy);
@@ -774,18 +774,20 @@ fn risen(near: &Near, x: f32, y: f32) -> [f32; 2] {
         }
     }
     if near.mountains.is_empty() {
-        return [z, 0.];
+        return [z + lift, 0.];
     }
     let here = geom::tile_at(x, y);
     let Some((_, peak)) = near.mountains.iter().find(|(at, _)| *at == here) else {
-        return [z, 0.];
+        return [z + lift, 0.];
     };
     let rise = peak.at([x, y]);
     // A hill beside a mountain keeps its own ground.
     let [cx, cy] = geom::center(here.0, here.1);
     let hill = near.hills.iter().any(|(at, _)| *at == [cx, cy]);
     let rock = if hill { 0. } else { rise.rock + rise.snow };
-    [z.max(flat + rise.high), rock / 2.]
+    // A summit gains little from the rise under it, and stays below the highest ground.
+    let lift = lift * (1. - rise.high / 64.).max(0.);
+    [z.max(flat + rise.high) + lift, rock / 2.]
 }
 
 /// The painted ground a wood, a hill or a mountain stands on: what most of its explored neighbours lie on.
@@ -890,7 +892,7 @@ mod tests {
                 .map(|k| land.at(x + (k % 30) as f32 - 15., y + (k / 30) as f32 - 15.))
                 .fold(0., f32::max)
         };
-        assert!((2.0..7.).contains(&top(0, 0)));
+        assert!((2.0..18.).contains(&top(0, 0)));
         assert!((9. ..24.).contains(&top(1, 2)));
         assert!((30. ..crate::view::HIGHEST).contains(&top(3, 2)));
         // Plain hills stay covered in their own ground: no bare rock pokes through.
