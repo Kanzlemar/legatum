@@ -16,7 +16,7 @@ const FOOT: f32 = 1.5;
 /// Where the line lies at the least, so that every road is on its straight way in at its gate (`ELBOW` in plan.rs).
 const LEAST: f32 = 16.5;
 /// Twice the ground a town of size 1 wants inside.
-const ENOUGH: f32 = 2700.;
+const ENOUGH: f32 = 2350.;
 /// How near to the water it may stand, before its own thickness.
 const BANK: f32 = 1.6;
 /// How far it stays from the sides of its hex. All six sides fit at the largest size, with the outermost ring.
@@ -74,7 +74,7 @@ impl Walls {
         let enough = ENOUGH * scale * scale;
         let mut widest = draw(0, 0.).drained(dry);
         for n in 0..24 {
-            let walls = draw(n, 1. - 0.03 * n as f32);
+            let walls = draw(n, 1. - 0.02 * n as f32);
             if walls.ground() < enough || !walls.stands(&[]) {
                 continue;
             }
@@ -195,6 +195,13 @@ impl Walls {
         far.fold(f32::MIN, f32::max)
     }
 
+    /// The nearest corner's distance from the middle by the furthest one's: 1 for a regular line.
+    #[cfg(test)]
+    pub fn evenness(&self) -> f32 {
+        let far = self.corners.map(|[x, y]| x.hypot(y));
+        far.into_iter().fold(f32::MAX, f32::min) / far.into_iter().fold(0., f32::max)
+    }
+
     /// How far the line lies from the middle in a direction.
     pub fn reach(&self, way: [f32; 2]) -> f32 {
         let far = (0..6).filter_map(|e| {
@@ -287,7 +294,7 @@ mod tests {
     /// A long town, a round one, and one with nothing in it.
     fn towns() -> [Walls; 3] {
         let ring = |[w, h]: [f32; 2]| -> Vec<[f32; 2]> {
-            (0..24)
+            (0..36)
                 .map(|k| along(k as f32 * FRAC_PI_6 * 0.5))
                 .map(|[x, y]| [w * x, h * y])
                 .collect()
@@ -297,6 +304,19 @@ mod tests {
             Walls::hexagon(1.32).round(&ring([24., 24.])),
             Walls::hexagon(0.9).round(&[]),
         ]
+    }
+
+    /// Left to itself a large town takes its whole hex, and its Walls are one more tile.
+    #[test]
+    fn no_two_walls_are_alike_and_few_are_regular() {
+        for scale in [0.9, 1.32] {
+            let all: Vec<_> = (0..40)
+                .map(|tile| Walls::mark_out(tile, scale, &|_| f32::MAX))
+                .collect();
+            assert!((1..40).all(|n| all[..n].iter().all(|w| *w != all[n])));
+            let even = all.iter().map(Walls::evenness).sum::<f32>() / 40.;
+            assert!(even < 0.88, "{scale}: {even}");
+        }
     }
 
     #[test]
