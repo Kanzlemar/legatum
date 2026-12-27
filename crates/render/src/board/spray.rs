@@ -73,7 +73,7 @@ pub fn stirs(pixels: f32) -> bool {
 
 /// A ball round all the moving water and spray of a waterfall whose hex's middle is here.
 pub fn bound([x, y, z]: [f32; 3]) -> ([f32; 3], f32) {
-    ([x, y + 10., z + 5.], 28.)
+    ([x + 2., y + 6., z + 6.], 30.)
 }
 
 fn puffs(&(wonder, middle, pixels): &Falls, seconds: f32) -> impl Iterator<Item = Puff> {
