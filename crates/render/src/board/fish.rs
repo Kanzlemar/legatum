@@ -3,8 +3,10 @@
 //! A school goes round one part of its hex that is open water, clear of the boats or pens that work it. Where every fish
 //! is follows from the hex and the clock alone.
 use super::gpu;
-use super::land::{Land, SEA};
+use super::land::{Land, Rect, SEA};
+use super::works::Feet;
 use crate::{geom, noise::rnd};
+use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_3, TAU};
 use wgpu::{
     BindGroup, BindGroupLayout, BlendState, Device, Queue, RenderPass, RenderPipeline,
@@ -32,7 +34,7 @@ struct Row {
 
 /// Where a school goes round: the middle of its way, and how wide that is.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Haunt {
+pub struct Haunt {
     tile: u32,
     middle: [f32; 2],
     wide: f32,
@@ -76,14 +78,13 @@ fn luck(tile: u32, what: i64) -> f32 {
 }
 
 impl Haunt {
-    /// The widest way round on which the whole school stays on open water of its own hex. `free` is how far a place is from
-    /// the hex's land work.
-    fn find(tile: u32, land: &Land, free: impl Fn([f32; 2]) -> f32) -> Option<Self> {
+    /// The widest way round on which the whole school stays on open water of its own hex. `free` tells whether a place is
+    /// clear of the hex's land work.
+    fn find(tile: u32, land: &Land, free: impl Fn([f32; 2]) -> bool) -> Option<Self> {
         let width = land.width();
         let [x, y] = geom::center(tile as i32 % width, tile as i32 / width);
-        let open = |[px, py]: [f32; 2]| {
-            let at = [px - x, py - y];
-            from_middle(at) < INSIDE && land.at(px, py) < SEA + 0.05 && free(at) > 1.
+        let open = |at @ [a, b]: [f32; 2]| {
+            from_middle(at) < INSIDE && land.at(x + a, y + b) < SEA + 0.05 && free(at)
         };
         // A little south of the middle first: the hex's medallion hangs over its north.
         let round = (0..6).map(|k| k as f32 * FRAC_PI_3);
@@ -94,12 +95,16 @@ impl Haunt {
         );
         let ways: Vec<_> = ways.collect();
         [17., 13., 10., 7.].into_iter().find_map(|wide| {
-            let at = |&[a, b]: &[f32; 2]| Self {
+            let mut haunt = Self {
                 tile,
-                middle: [x + a, y + b],
+                middle: [0., 0.],
                 wide,
             };
-            ways.iter().map(at).find(|h| h.reach().all(open))
+            let reach: Vec<_> = haunt.reach().collect();
+            let clear = |[a, b]: &&[f32; 2]| reach.iter().all(|[x, y]| open([a + x, b + y]));
+            let [a, b] = ways.iter().find(clear)?;
+            haunt.middle = [x + a, y + b];
+            Some(haunt)
         })
     }
 
@@ -110,7 +115,8 @@ impl Haunt {
         let least = sides.fold(0., f32::min) - SWAY[1];
         const STEPS: usize = 40;
         (0..STEPS).flat_map(move |k| {
-            let come = TAU * self.wide * k as f32 / STEPS as f32;
+            // In long strides, so that whatever is in the way is soon found.
+            let come = TAU * self.wide * (k * 13 % STEPS) as f32 / STEPS as f32;
             let fish = [least, most].into_iter().flat_map(move |side| {
                 let (at, turn) = self.at(come, self.snug() * side);
                 outline(at, turn, LONG[0] + LONG[1])
@@ -215,12 +221,16 @@ fn outline([x, y]: [f32; 2], turn: f32, long: f32) -> [[f32; 2]; 6] {
     OUTLINE.map(|[u, v]| [x + long * (c * u - s * v), y + long * (s * u + c * v)])
 }
 
+/// The model of a land work, and its turn.
+type Work = (&'static str, f32);
+
 pub struct Fish {
     pipe: RenderPipeline,
     rows: gpu::Rows,
     tiles: Vec<u32>,
-    haunts: Vec<Haunt>,
-    /// The land, or what stands on it, may have moved since the haunts were found.
+    /// The hexes in sight, each with its work when the open water was looked for, and what was found.
+    pub homes: BTreeMap<u32, (Option<Work>, Option<Haunt>)>,
+    /// The land, the seat's sight or a work may have changed since then.
     pub stale: bool,
 }
 
@@ -283,7 +293,7 @@ impl Fish {
             pipe,
             rows: Default::default(),
             tiles: vec![],
-            haunts: vec![],
+            homes: BTreeMap::new(),
             stale: false,
         }
     }
@@ -296,12 +306,21 @@ impl Fish {
 
     pub fn clear(&mut self) {
         self.set(vec![]);
-        self.haunts.clear();
+        self.homes.clear();
     }
 
-    /// Find the open water again, after the land has been settled. `free` is how far a place, counted from the middle of
-    /// its hex, is from the land work there. A hex out of sight shows no school, whatever the page says.
-    pub fn settle(&mut self, land: &Land, free: impl Fn(u32, [f32; 2]) -> f32) {
+    /// The ground of a part of the map is new, and so the water near it.
+    pub fn moved(&mut self, [x0, y0, x1, y1]: Rect, width: i32) {
+        self.stale = true;
+        self.homes.retain(|&tile, _| {
+            let [x, y] = geom::center(tile as i32 % width, tile as i32 / width);
+            !(x0..=x1).contains(&x) || !(y0..=y1).contains(&y)
+        });
+    }
+
+    /// Find open water where it isn't known yet, after the land has been settled. `work` is the model on a hex and its turn. A
+    /// hex out of sight shows no school, whatever the page says.
+    pub fn settle(&mut self, land: &Land, feet: Option<&Feet>, work: impl Fn(u32) -> Option<Work>) {
         if !std::mem::take(&mut self.stale) {
             return;
         }
@@ -309,10 +328,19 @@ impl Fish {
             let known = land.sight.as_ref().and_then(|s| s.tile(**t));
             known.is_some_and(|k| k.1)
         };
-        let haunts = self.tiles.iter().filter(live);
-        self.haunts = haunts
-            .filter_map(|&t| Haunt::find(t, land, |at| free(t, at)))
-            .collect();
+        let mut last = std::mem::take(&mut self.homes);
+        for &tile in self.tiles.iter().filter(live) {
+            let work = work(tile);
+            let same = last.remove(&tile).filter(|home| home.0 == work);
+            let home = same.unwrap_or_else(|| {
+                let clear = work
+                    .zip(feet)
+                    .map(|((model, turn), f)| f.clear(model, turn, 1.));
+                let free = |at| clear.as_ref().is_none_or(|clear| clear(at));
+                (work, Haunt::find(tile, land, free))
+            });
+            self.homes.insert(tile, home);
+        }
     }
 
     /// Set out every school in view, and say whether there is one. `near` is the page's pixels to a unit at a place, so that the
@@ -334,7 +362,8 @@ impl Fish {
             let t = ((near(middle) * LONG[0] - FADE[0]) / (FADE[1] - FADE[0])).clamp(0., 1.);
             t * t * (3. - 2. * t)
         };
-        let shown = self.haunts.iter().map(|h| (h, shown(h)));
+        let haunts = self.homes.values().filter_map(|home| home.1.as_ref());
+        let shown = haunts.map(|h| (h, shown(h)));
         let rows: Vec<_> = (shown.filter(|s| s.1 > 0.02))
             .flat_map(|(h, shown)| h.school(seconds, shown))
             .collect();
@@ -416,7 +445,7 @@ mod tests {
             assert!(tiles.clone().count() >= 35);
             let mut homes = 0;
             for tile in tiles {
-                let Some(haunt) = Haunt::find(tile, &land, |_| f32::MAX) else {
+                let Some(haunt) = Haunt::find(tile, &land, |_| true) else {
                     continue;
                 };
                 homes += 1;

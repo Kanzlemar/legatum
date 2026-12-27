@@ -11,3 +11,7 @@
   same height, so the depth test does not hide what strays there.
 - The page counts water in view with the 2D map's glints, which stop at the far zoom. A 3D effect that needs the full 8 Hz there
   has to say so itself (`Board::swims`); `ambient` alone gets 4 Hz.
+- `Board::unsettled` is set by any town, road or work anywhere. Something worked out from the land for each hex has to be kept, and
+  dropped by the rectangles `ground.lay` gives back, as the trees are. Looking for every school's water again on each change took
+  41 ms in the optimised WASM build for 20 hexes with Aquaculture. Turning a work's squares once for a hex, not at each place
+  asked about, made one search about seven times quicker, and keeping the result made an unrelated change free.

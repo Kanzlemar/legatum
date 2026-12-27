@@ -957,9 +957,11 @@ impl Board {
             self.fish.stale = true;
         }
         for [x0, y0, x1, y1] in self.ground.lay(d, q, &mut self.land, most) {
-            (self.bridges_changed, self.fish.stale) = (true, true);
-            // Whatever grows on a hex stands within this of its middle.
-            self.replant_in([x0 - 40., y0 - 40., x1 + 40., y1 + 40.]);
+            self.bridges_changed = true;
+            // Whatever is on a hex stands, or swims, within this of its middle.
+            let near = [x0 - 40., y0 - 40., x1 + 40., y1 + 40.];
+            self.replant_in(near);
+            self.fish.moved(near, self.size()[0]);
         }
     }
 
@@ -967,6 +969,8 @@ impl Board {
     pub fn prepare(&mut self, d: &Device, q: &Queue) {
         self.lay(d, q, usize::MAX);
         self.follow(q, usize::MAX);
+        let work = |tile| self.works.get(&tile).map(|w| (w.model, w.turn));
+        self.fish.settle(&self.land, self.feet.as_ref(), work);
     }
 
     /// Settle what stands on the land, planting at most so many hexes.
@@ -1165,11 +1169,6 @@ impl Board {
         self.ambient = false;
         self.crowd(&view, density, passed, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
-        let (works, feet) = (&self.works, &self.feet);
-        self.fish.settle(&self.land, |tile, at| {
-            let work = works.get(&tile).zip(feet.as_ref());
-            work.map_or(f32::MAX, |(w, feet)| feet.distance(w.model, w.turn, at))
-        });
         self.swims = self.fish.swim(d, q, seconds, &sees, scale(&view, 1.));
         self.ambient |= self.swims;
         self.hexes(d, q, &view, density, &sees, &sun.sees());
@@ -1986,6 +1985,83 @@ mod tests {
     }
 
     #[test]
+    fn only_a_change_of_its_own_hex_looks_for_a_schools_water_again() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        const SIZE: [u32; 2] = [16, 12];
+        let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
+        board
+            .install_pack(d, q, "works", &pack::files("works"), &|_, _, _| Ok(()))
+            .unwrap();
+        let mut tiles = vec![Some(("Coast", true, 0)); (SIZE[0] * SIZE[1]) as usize];
+        let see = |board: &mut Board, tiles: &[Option<(&str, bool, u8)>]| {
+            let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+            board.update(d, &land.to_string()).unwrap();
+        };
+        let build = |board: &mut Board, works: &[(u32, bool)]| {
+            let row = |&(tile, upgraded): &(u32, bool)| serde_json::json!({"tile": tile, "kind": "FishingBoats", "upgraded": upgraded, "pillaged": false});
+            let rows: Vec<_> = works.iter().map(row).collect();
+            board
+                .update_improvements(&serde_json::json!([0, rows]).to_string())
+                .unwrap();
+        };
+        let shore = [515, 340];
+        let water = |board: &mut Board, [x, y, w, h]: [u32; 4], inland: u8| {
+            let texels = [inland, 0, 0, 0].repeat((w * h) as usize);
+            board
+                .update_shores(d, q, shore, [x, y, w, h], &texels)
+                .unwrap();
+        };
+        const FISH: u32 = 4 * 16 + 4;
+        const FAR: u32 = 10 * 16 + 13;
+        tiles[FAR as usize + 1] = None;
+        see(&mut board, &tiles);
+        water(&mut board, [0, 0, shore[0], shore[1]], 0);
+        build(&mut board, &[(FISH, false)]);
+        board.update_fish(&format!("[0,[{FISH}]]")).unwrap();
+        // Forget the school, and see whether the board looks for it again.
+        let looks = |board: &mut Board| {
+            board.prepare(d, q);
+            let home = board.fish.homes.get_mut(&FISH);
+            home.is_some_and(|home| home.1.take().is_some())
+        };
+        assert!(looks(&mut board));
+        assert!(!looks(&mut board), "nothing changed");
+        build(&mut board, &[(FISH, false), (FAR, false)]);
+        assert!(!looks(&mut board), "a work far off");
+        board
+            .update_cities("[0,[[1,170,1,1,\"Sparta\",0,0]]]")
+            .unwrap();
+        assert!(!looks(&mut board), "a town far off");
+        let mut roads = vec![0; tiles.len()];
+        roads[FAR as usize] = 1;
+        board.update_roads(&roads).unwrap();
+        assert!(!looks(&mut board), "a road far off");
+        tiles[FAR as usize + 1] = Some(("Coast", true, 0));
+        see(&mut board, &tiles);
+        assert!(!looks(&mut board), "new land far off");
+        water(&mut board, [450, 280, 20, 20], 200);
+        assert!(!looks(&mut board), "a shore far off");
+        build(&mut board, &[(FISH, true), (FAR, false)]);
+        assert!(looks(&mut board), "its own work");
+        let [x, y] = geom::center(4, 4).map(|v| (v / 2.) as u32);
+        water(&mut board, [x, y, 14, 20], 200);
+        assert!(looks(&mut board), "its own shore");
+        tiles[FISH as usize] = Some(("Coast", false, 0));
+        see(&mut board, &tiles);
+        assert!(
+            !looks(&mut board) && board.fish.homes.is_empty(),
+            "out of sight"
+        );
+        tiles[FISH as usize] = Some(("Coast", true, 0));
+        see(&mut board, &tiles);
+        assert!(looks(&mut board), "in sight again");
+    }
+
+    #[test]
     fn a_change_plants_what_a_board_opened_afresh_has() {
         const SIZE: [i32; 2] = [16, 12];
         const LANDS: [&str; 7] = [
@@ -2017,9 +2093,11 @@ mod tests {
                     .then(|| (LANDS[toss(i, 2, 14) as usize / 2], true, toss(i, 3, 64)))
             })
             .collect();
-        // A river every 32 units.
+        // Sea in the west, and then a river every 32 units.
         let texel = |k: u32| {
-            if k % shore[0] % 16 < 2 {
+            if k % shore[0] < 130 {
+                [90, 0, 0, 0]
+            } else if k % shore[0] % 16 < 2 {
                 [255u8, 140, 0, 58]
             } else {
                 [255, 0, 0, 0]
@@ -2059,7 +2137,7 @@ mod tests {
             let all = (0..h).flat_map(line).map(|(i, j)| board.land.sample(i, j));
             all.collect::<Vec<_>>()
         };
-        let (mut bridges, mut stills, mut grew) = (0, 0, 0);
+        let (mut bridges, mut stills, mut grew, mut schools) = (0, 0, 0, [0; 2]);
         for step in 0..450 {
             let tile = toss(step, 10, count);
             let i = tile as usize;
@@ -2125,7 +2203,12 @@ mod tests {
                     .unwrap();
                 let rows: Vec<_> = (works.iter().filter(|(t, _)| on(t)))
                     .map(
-                        |(t, kind)| serde_json::json!({"tile": t, "kind": kind, "upgraded": false, "pillaged": *t % 3 == 0}),
+                        |(t, kind)| {
+                            let wet = tiles[*t as usize].is_some_and(|k| k.0 == "Coast");
+                            let upgraded = wet && ["Farm", "Mine"].contains(kind);
+                            let kind = if wet { "FishingBoats" } else { kind };
+                            serde_json::json!({"tile": t, "kind": kind, "upgraded": upgraded, "pillaged": *t % 3 == 0})
+                        },
                     )
                     .collect();
                 board
@@ -2143,6 +2226,11 @@ mod tests {
                 };
                 board.update_roads(&known(&roads)).unwrap();
                 board.update_borders(&known(&borders)).unwrap();
+                let coast = |t: &u32| tiles[*t as usize].is_some_and(|k| k.0 == "Coast");
+                let rows: Vec<_> = (0..count).filter(coast).collect();
+                board
+                    .update_fish(&serde_json::json!([seat, rows]).to_string())
+                    .unwrap();
             };
             send(&mut grown, 0, place);
             if let Some(before) = still {
@@ -2162,6 +2250,11 @@ mod tests {
             let wrong = (0..count as usize).filter(|&t| grown.growth[t] != fresh.growth[t]);
             let wrong: Vec<_> = wrong.collect();
             assert!(wrong.is_empty(), "step {step} on {tile}: {wrong:?} differ");
+            let homes = &fresh.fish.homes;
+            assert!(grown.fish.homes == *homes, "step {step}: other fish");
+            for (work, _) in homes.values().filter(|h| h.1.is_some()) {
+                schools[usize::from(work.is_some())] += 1;
+            }
             for g in &fresh.growth {
                 let ball = |m: usize, scale: f32| {
                     let half = scatter::HIGH[m] / 2.;
@@ -2191,6 +2284,10 @@ mod tests {
         assert!(bridges > 1000, "only {bridges} bridges");
         assert!(stills > 20, "only {stills} towns changed");
         assert!(grew > 10_000, "only {grew} plants");
+        assert!(
+            schools[0] > 100 && schools[1] > 20,
+            "only {schools:?} schools, without a work and with one"
+        );
     }
 
     /// The last game's works face the way its own rivers had them. The next game's first frame may come before its rivers.
