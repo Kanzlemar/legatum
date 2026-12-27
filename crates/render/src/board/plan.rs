@@ -35,11 +35,12 @@ pub fn lots(pack: &Pack) -> Result<Vec<Lot>, String> {
     for lot in &mut lots {
         let model = pack.models.get(&lot.model);
         let model = model.ok_or_else(|| format!("No model for the lot {}", lot.model))?;
-        let own = &model.levels[0].corners;
-        let own = &pack.corners[own.start as usize..own.end as usize];
+        // Near and far: the far mesh goes a little further here and there.
+        let own = model.levels.iter().map(|l| &l.corners);
+        let own = own.flat_map(|r| &pack.corners[r.start as usize..r.end as usize]);
         lot.reach = std::array::from_fn(|k| {
             let (sin, cos) = (k as f32 * TAU / 16.).sin_cos();
-            let ground = own.iter().map(|c| [c.position[0], c.position[1]]);
+            let ground = own.clone().map(|c| [c.position[0], c.position[1]]);
             let far = |[x, y]: &[f32; 2]| cos * x + sin * y;
             let furthest = ground.max_by(|a, b| far(a).total_cmp(&far(b)));
             furthest.unwrap_or_default()
@@ -213,7 +214,7 @@ pub fn from_roads(at: [f32; 2], square: [f32; 2], roads: u8) -> f32 {
 }
 
 /// How far inside its hex a place lies.
-fn inside([x, y]: [f32; 2]) -> f32 {
+pub(super) fn inside([x, y]: [f32; 2]) -> f32 {
     0.5 * HEX_W - x.abs().max(0.5 * x.abs() + 0.866 * y.abs())
 }
 
@@ -521,7 +522,7 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     if let Some(walls) = town.walls.clone() {
         let all = town.places.iter().chain(blocks.iter().map(|b| &b.1));
         let all: Vec<_> = all.flat_map(|p| town.reach(p)).collect();
-        town.walls = Some(walls.round(&all));
+        town.walls = Some(walls.round(&all, site.dry));
     }
     // Trees stand behind the houses and in the gaps.
     let first: Vec<Place> = (spots.iter().filter_map(|own| own.first().copied())).collect();
@@ -727,41 +728,57 @@ mod tests {
         assert!(round < 0.9 * plans.len() as f32, "{round}");
     }
 
+    /// Every corner of a model, near and far.
+    fn corners<'a>(pack: &'a Pack, model: &str) -> impl Iterator<Item = &'a [Corner]> {
+        let levels = pack.models[model].levels.iter().map(|l| &l.corners);
+        levels.map(|r| &pack.corners[r.start as usize..r.end as usize])
+    }
+
     #[test]
     fn walls_keep_their_town_inside() {
         let dry = |_: [f32; 2]| f32::MAX;
         for look in LOOKS {
             let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
             let lots = lots(&pack).unwrap();
-            for tile in 0..6 {
+            for tile in (0..6).chain([32]) {
                 let site = Site {
                     walled: true,
                     ..site(tile, look.2, 0, &dry)
                 };
                 let quiet = of(&lots, look, &site);
                 let walls = quiet.walls.as_ref().unwrap();
-                let mut all = (quiet.places.iter()).flat_map(|p| {
-                    let model = &pack.models[&lots[p.lot].model];
-                    let own = &model.levels[0].corners;
-                    let own = &pack.corners[own.start as usize..own.end as usize];
-                    p.stand(own, site.scale)
-                });
-                assert!(all.all(|c| {
-                    let [x, y, _] = c.position;
-                    walls.outside([x, y]) < -site.scale
-                }));
-                // It is one mesh, whose corners are counted in 16 bits. Near, then far.
-                for (level, most) in [(0, 15_000), (1, 4300)] {
-                    let own = |p: &Place| {
-                        let levels = &pack.models[&lots[p.lot].model].levels;
-                        &levels[level.min(levels.len() - 1)]
-                    };
-                    let count = |of: fn(&pack::Level) -> usize| -> usize {
-                        quiet.places.iter().map(|p| of(own(p))).sum()
-                    };
-                    let triangles = count(|l| l.indices.len() / 3);
-                    assert!(triangles <= most, "{look:?} {tile} {level}: {triangles}");
-                    assert!(count(|l| l.corners.len()) < 50_000, "{look:?} {tile}");
+                for roads in [0, 0b1001, 63] {
+                    let plan = of(&lots, look, &Site { roads, ..site });
+                    // A road opens a gate and moves no wall.
+                    assert_eq!(plan.walls, quiet.walls);
+                    for p in &plan.places {
+                        let own = corners(&pack, &lots[p.lot].model);
+                        let mut own = own.flat_map(|c| p.stand(c, site.scale));
+                        let inside = own.all(|c| {
+                            let [x, y, _] = c.position;
+                            walls.outside([x, y]) < -site.scale
+                        });
+                        assert!(inside, "{look:?} {tile} {roads:b} {p:?}");
+                    }
+                    // The houses near, then far. The most in dry hexes 0 to 59 with eight sets of roads: 15,656 and 4154.
+                    for (level, most) in [(0, 16_500), (1, 4300)] {
+                        let count = |names: &mut dyn Iterator<Item = &str>| {
+                            let levels = names.map(|n| &pack.models[n].levels);
+                            levels
+                                .map(|l| &l[level.min(l.len() - 1)])
+                                .map(|l| [l.indices.len() / 3, l.corners.len()])
+                                .fold([0; 2], |[a, b], [c, d]| [a + c, b + d])
+                        };
+                        let names = plan.places.iter().map(|p| lots[p.lot].model.as_str());
+                        let [triangles, own] = count(&mut names.clone());
+                        assert!(
+                            triangles <= most,
+                            "{look:?} {tile} {roads:b} {level}: {triangles}"
+                        );
+                        // With its Walls it is one mesh, whose corners are counted in 16 bits.
+                        let ring = count(&mut towns::ring(1, roads).map(|r| r.0))[1];
+                        assert!(own + ring < 60_000, "{look:?} {tile}: {own} and {ring}");
+                    }
                 }
                 let size = |l: usize| lots[l].half[0] * lots[l].half[1];
                 let houses = towns::chosen(&lots, look.1, look.2).into_iter();
@@ -770,10 +787,48 @@ mod tests {
                     .max_by(|&a, &b| size(a).total_cmp(&size(b)));
                 let stands = quiet.places.iter().any(|p| Some(p.lot) == greatest);
                 assert!(stands, "{look:?} {tile}");
-                // A road opens a gate and moves no wall.
-                let roads = of(&lots, look, &Site { roads: 63, ..site });
-                assert_eq!(roads.walls, quiet.walls);
             }
         }
+    }
+
+    /// Every ring there is, bent round real towns: in its own hex, and out of the water.
+    #[test]
+    fn a_ring_stays_in_its_hex_and_dry() {
+        let works = Pack::read(&pack::files(towns::WORKS)).unwrap();
+        let lake = |[x, y]: [f32; 2]| 30.8 - x.hypot(y);
+        let river = |[_, y]: [f32; 2]| 26. - y;
+        let waters: [&(dyn Fn([f32; 2]) -> f32 + Sync); 3] = [&|_| f32::MAX, &lake, &river];
+        std::thread::scope(|all| {
+            for look in LOOKS {
+                let works = &works;
+                all.spawn(move || {
+                    let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
+                    let lots = lots(&pack).unwrap();
+                    let own = ["wall", "gate"].map(|name| (&pack, name));
+                    let rings = works.models.keys().map(|name| (works, name.as_str()));
+                    let rings: Vec<_> = own.into_iter().chain(rings).collect();
+                    for (tile, (n, dry)) in
+                        (0..12).flat_map(|t| waters.iter().enumerate().map(move |w| (t, w)))
+                    {
+                        let site = Site {
+                            walled: true,
+                            ..site(tile, look.2, 0, dry)
+                        };
+                        let walls = of(&lots, look, &site).walls.unwrap();
+                        for &(pack, name) in &rings {
+                            for (own, e) in
+                                corners(pack, name).flat_map(|c| (0..6).map(move |e| (c, e)))
+                            {
+                                for c in walls.bend(e, own) {
+                                    let [x, y, _] = c.position;
+                                    let open = inside([x, y]).min(dry([x, y]));
+                                    assert!(open > 0., "{look:?} {tile} {n} {name}: {open} {c:?}");
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }

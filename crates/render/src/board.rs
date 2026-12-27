@@ -342,6 +342,7 @@ impl Board {
             let gone = std::mem::take(&mut self.towns).into_keys();
             for tile in gone.chain(std::mem::take(&mut self.unbuilt)) {
                 self.models.raze(d, &built_town(tile));
+                self.models.raze(d, &built_walls(tile));
             }
             self.burnt.clear();
             self.landmarks.clear();

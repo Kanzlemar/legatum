@@ -9,8 +9,12 @@ model had to be made again. What to know before changing it:
 - At a corner, shift each side along itself by its distance out times the tangent of half the turn, or the outer ring gapes.
 - A lot's `half` is its walls alone. Its bushes, fences and chimneys go up to 6 units further, and stuck out through the town wall.
   `Lot::reach` holds the furthest points in 16 directions. A box round them is too loose: the Machine Age station then had no
-  place clear of a road.
+  place clear of a road. Take both meshes: the far one reaches past the near one here and there.
 - Shrink-wrapping alone gives every full town the same regular hexagon, because houses fill whatever they are given. Draw an uneven
   outline first, then place the houses, then draw it in.
 - Keeping second places for all houses left walled towns hollow. Letting small houses build on the ground of a struck one fills
   them, and still changes nothing outside what the road ran through.
+- Keep the outermost ring off the water and the next hex, not the line itself. A corner that grows sharper pushes that ring further
+  out, so ask again at every step that draws the line in.
+- A town's meshes go by its hex (`city-<tile>`, `walls-<tile>`), so another seat's town can inherit them. Let go of both when the
+  seat changes.

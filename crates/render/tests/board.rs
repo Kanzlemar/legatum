@@ -678,6 +678,56 @@ fn another_player_never_sees_the_ground_of_the_last() {
     }
 }
 
+/// Nor do the last player's Walls stand round a town whose own models have yet to come.
+#[test]
+fn another_player_never_sees_the_walls_of_the_last() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let (first, known) = land(|_| true);
+    let next = first.replace("\"seat\":0", "\"seat\":1");
+    assert_ne!(first, next);
+    let tile = (3 * SIZE[0] + 4..).find(|&t| known[t as usize]).unwrap();
+    let (size, texels) = shores(&known, 4., [128, 0, 0, 0]);
+    let packs = ["town-ancient-hamlet", "town-walls"].map(String::from);
+    let new = || {
+        let mut board = Board::new(&gpu.device, TextureFormat::Rgba8Unorm);
+        gpu.grounds(&mut board);
+        gpu.install(&mut board, &packs);
+        board
+    };
+    let play = |board: &mut Board, packet: &str, seat: u8, tier: u8, walls: u8, road: u8| {
+        board.update(&gpu.device, packet).unwrap();
+        let all = [0, 0, size[0], size[1]];
+        board
+            .update_shores(&gpu.device, &gpu.queue, size, all, &texels)
+            .unwrap();
+        let city = (tile, 10, tier, 1, "Switzerland", walls, road, 0);
+        let cities = serde_json::json!([seat, [city]]).to_string();
+        board.update_cities(&cities).unwrap();
+        let mut roads = vec![0; known.len()];
+        roads[tile as usize] = road;
+        board.update_roads(&roads).unwrap();
+        board
+            .set_view(middle(tile), 3., 50., 0., [240., 150.])
+            .unwrap();
+        gpu.picture(board, [480, 300])
+    };
+    // A small town with the Walls of Constantinople and a road, then a larger one with neither.
+    let mut board = new();
+    let last = play(&mut board, &first, 0, 0, 9, 1);
+    let taken = play(&mut board, &next, 1, 1, 0, 0);
+    assert!(board.packs_wanted().contains(&"town-ancient-town".into()));
+    let fresh = play(&mut new(), &next, 1, 1, 0, 0);
+    let apart = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let far =
+            |(a, b): &(&image::Rgba<u8>, &image::Rgba<u8>)| (0..3).any(|k| a[k].abs_diff(b[k]) > 1);
+        a.pixels().zip(b.pixels()).filter(far).count()
+    };
+    assert!(apart(&last, &fresh) > 5000, "no Walls to be seen");
+    assert_eq!(apart(&taken, &fresh), 0);
+}
+
 /// The natural wonders with ground of their own.
 const WONDERS: [&str; 8] = [
     "Uluru",
