@@ -746,3 +746,52 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
 }
+
+#[test]
+fn rome_spares_a_visible_camp_only_for_a_comparable_uncommitted_site() {
+    use legatum_core::view::BarbarianCampView;
+
+    let start = Hex::new(13, 8);
+    let best = Hex::new(14, 8);
+    let other = Hex::new(13, 9);
+    let farther = Hex::new(13, 11);
+    let camp = Hex::new(17, 8);
+    let mut v = at_peace(veteran(rome(1), 1, start, 100).build());
+    v.turn = 100;
+    v.barbarian_camps.push(BarbarianCampView {
+        pos: camp,
+        visible: true,
+    });
+    assert!(legal(&v, camp) && best.distance(camp) == 3 && other.distance(camp) == 4);
+    let choose = |view: &PlayerView, alt: Hex, score: i32, held: bool, reserved: bool| {
+        let mut p = hard(view, 1);
+        p.decisions.rome_camp_cities = 1;
+        p.ctx.site_score.fill(Some(-1));
+        p.ctx.site_score[view.index(best).unwrap()] = Some(100);
+        p.ctx.site_score[view.index(alt).unwrap()] = Some(score);
+        if held {
+            p.campaigns.rome_found_sites.insert(UnitId(1), best);
+        }
+        if reserved {
+            p.settle_targets.push(Hex::new(20, 8));
+        }
+        p.plan_settlers();
+        walks(&p, 1).expect("a legal site")
+    };
+    assert_eq!(choose(&v, other, 80, false, false), other);
+    assert_eq!(choose(&v, other, 79, false, false), best);
+    assert_eq!(choose(&v, farther, 100, false, false), best);
+    assert_eq!(choose(&v, other, 90, true, false), best);
+    assert_eq!(choose(&v, other, 90, false, true), best);
+    v.turn = 101;
+    assert_eq!(choose(&v, other, 90, false, false), best);
+    v.turn = 100;
+    v.barbarian_camps[0].visible = false;
+    assert_eq!(choose(&v, other, 90, false, false), best);
+    v.barbarian_camps[0].visible = true;
+    v.units.iter_mut().find(|u| u.id == UnitId(1)).unwrap().pos = best;
+    let mut p = hard(&v, 1);
+    p.decisions.rome_camp_cities = 1;
+    p.plan_settlers();
+    assert!(founds(&p, 1));
+}

@@ -18,6 +18,8 @@ use legatum_core::{Faction, Hex, Order, UnitClass, UnitId, data};
 
 /// A site further than this many turns' walk is left to a later turn's view.
 const MAX_TRAVEL_TURNS: i32 = 12;
+/// The ordinary site ranking charges this much per turn of travel.
+const TRAVEL_COST: i32 = 20;
 /// A veteran standing in an own city stays while an at-war unit is within this many hexes.
 const GARRISON_ALARM: i32 = 2;
 /// A site whose fresh city the visible at-war army would take this often (percent) is left out.
@@ -387,15 +389,50 @@ impl Planner<'_> {
                         .filter(|h| usable(*h))
                 });
                 held.or_else(|| {
-                    (0..v.tiles.len())
+                    let candidates = (0..v.tiles.len())
                         .filter(|&i| open[i] && field[i] != UNREACHABLE)
                         .map(|i| (i, (field[i] + moves - 1) / moves))
-                        .filter(|&(i, turns)| turns <= MAX_TRAVEL_TURNS && free(self.ctx.hex_at(i)))
-                        .min_by_key(|&(i, turns)| {
-                            let score = self.ctx.site_score.get(i).unwrap_or(0);
-                            (std::cmp::Reverse(score - turns * 20), turns, i)
+                        .filter(|&(i, turns)| {
+                            turns <= MAX_TRAVEL_TURNS && free(self.ctx.hex_at(i))
+                        });
+                    let value =
+                        |(i, turns)| self.ctx.site_score.get(i).unwrap_or(0) - turns * TRAVEL_COST;
+                    let rank = |&(i, turns): &(usize, i32)| {
+                        (std::cmp::Reverse(value((i, turns))), turns, i)
+                    };
+                    let best = candidates.clone().min_by_key(rank)?;
+                    let site = self.ctx.hex_at(best.0);
+                    // A nearby foundation can turn a future camp city into a gold reward.
+                    // Consider a second choice only if the ordinary winner would do that.
+                    if v.turn > 100 || !self.rome_camp_cities_on() {
+                        return Some(site);
+                    }
+                    let camps: Vec<_> = v
+                        .barbarian_camps
+                        .iter()
+                        .filter(|c| {
+                            c.visible
+                                && free(c.pos)
+                                && !self.mil_dest.contains(&c.pos)
+                                && self.rome_legal_camp_site(c.pos)
                         })
-                        .map(|(i, _)| self.ctx.hex_at(i))
+                        .map(|c| c.pos)
+                        .collect();
+                    if !camps.iter().any(|c| c.distance(site) <= gap) {
+                        return Some(site);
+                    }
+                    // Mark each camp's spacing ring once, outside the tile scan.
+                    let mut blocks_camp = vec![false; v.tiles.len()];
+                    for camp in camps {
+                        for i in camp.within_iter(gap).filter_map(|h| v.index(h)) {
+                            blocks_camp[i] = true;
+                        }
+                    }
+                    let alternate = candidates
+                        .filter(|&(i, turns)| turns <= best.1 && !blocks_camp[i])
+                        .min_by_key(rank)
+                        .filter(|other| value(*other) >= value(best) - TRAVEL_COST);
+                    Some(self.ctx.hex_at(alternate.unwrap_or(best).0))
                 })
             });
             let Some(site) = site else {
