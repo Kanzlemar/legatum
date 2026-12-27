@@ -37,7 +37,7 @@ const factionBuildingStats = RULES.factionBuildingStats as Record<Faction, Recor
 const standardBuildingStats = RULES.standardBuildingStats as Record<Faction, Record<BuildingKind, BuildingNumbers>>;
 /** What a Fighter on guard does, in the one wording every surface uses (build card, ready card, Air wing, Guide). */
 export const interceptRule = (kind: UnitKind = 'Fighter'): string =>
-  `intercepts enemy air strikes within ${RULES.unitStats[kind].range} tiles of its city, ${kind === 'StealthFighter' ? 'a Stealth Bomber\u2019s included' : 'except a Stealth Bomber\u2019s'}: the strike fails and the two aircraft trade damage`;
+  `intercepts enemy air strikes within ${RULES.unitStats[kind].range} tiles of its city, ${kind === 'StealthFighter' ? 'a Stealth Bomber\u2019s included' : 'except a Stealth Bomber\u2019s'}. Fighters duel first. Each remaining Fighter stops one Bomber without taking damage`;
 const CALENDAR_LABELS = RULES.calendarLabels as readonly string[];
 /** The display year of a turn, "1040 AD" (core `calendar::calendar_label`, exported with the rules; display only, never a rule). */
 export const calendarLabel = (turn: number): string => CALENDAR_LABELS[Math.min(Math.max(0, Math.floor(turn)), CALENDAR_LABELS.length - 1)];
@@ -97,6 +97,8 @@ export const BUILDING_KINDS: BuildingKind[] = [
   'WallsOfConstantinople',
   'BletchleyPark',
   'KennedySpaceCenter',
+  'FertilizerWorks',
+  'HaberBoschPlant',
 ];
 /** Every technology in research order: five or six per era, nine eras (core `eras::TECHS`, exported with the rules). */
 export const TECHS: TechId[] = RULES.techOrder as TechId[];
@@ -269,6 +271,8 @@ export const BUILDING_STATS: Record<
   ImperialDiwan: { cost: 300, yields: {}, cityStrength: 0, requires: 'Currency', summary: 'Build after every city has a Revenue Office; whoever holds its city scores 2 VP', blurb: 'India only: build after every owned city has a Revenue Office. Whoever holds its city scores 2 VP.' },
   Library: { cost: 80, yields: { science: 3 }, cityStrength: 0, requires: 'Writing', summary: '+3 Science', blurb: '+3 Science' },
   Walls: { cost: 100, yields: {}, cityStrength: 10, requires: 'Masonry', warBuilding: true, summary: '+10 city strength and a Walls bar of 100 that takes hits first. Fires at enemies', blurb: '+10 city strength. Hits land on the Walls first; the city fires at enemies within 2 tiles.' },
+  FertilizerWorks: { cost: 220, yields: {}, cityStrength: 0, requires: 'Industrialization', summary: 'Uses 1 Niter. Each working Farm here adds 2 extra Food per turn.', blurb: 'Requires a Mill and a working Farm. All worked, unpillaged Farms benefit, including Wheat Farms. There is no limit. Losing Niter stops the bonus.' },
+  HaberBoschPlant: { cost: 360, yields: {}, cityStrength: 0, requires: 'MassMobilisation', summary: 'Permanently converts 1 Steel to 2 Niter at a working Factory.', blurb: 'Construction reserves the Steel and ends road support. The Factory supplies Niter for domestic use only.' },
   Supermarket: { cost: 360, yields: { food: 4 }, cityStrength: 0, requires: 'GreenRevolution', predecessor: 'Mill', summary: '+4 Food; upgrades your Mill', blurb: '+4 Food, on top of the Granary and Mill' },
   WallsOfConstantinople: { cost: 600, yields: {}, cityStrength: 0, requires: 'Engineering', summary: `First capital only: Walls that grow and mend; ${RULES.factionGoals.Byzantium.vp} VP while they stand`, blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. ${RULES.factionGoals.Byzantium.vp} VP while they stand; lost with the city.` },
   AirDefence: { cost: 320, yields: {}, cityStrength: 0, requires: 'GuidedMissiles', summary: 'Meets enemy air strikes on this city', blurb: 'Stops one enemy air strike on this city each turn. Stealth Bombers pass it.' },
@@ -291,7 +295,7 @@ export const BUILDING_STATS: Record<
   KennedySpaceCenter: { cost: 840, yields: { science: 3 }, cityStrength: 0, requires: 'GuidedMissiles', summary: 'World wonder: +3 Science and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +3 Science, and its builder scores +1 VP while holding it.' },
   Fab18: { cost: 900, yields: { production: 4 }, cityStrength: 0, requires: 'Robotics', summary: 'World wonder: +4 Production and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +4 Production, and its builder scores +1 VP while holding it.' },
   YamRelayStation: { cost: 600, yields: {}, cityStrength: 0, requires: null, summary: `Links cities by road; whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP`, blurb: `Each Mongol empire gets one. It lays roads to every city on the map, and whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP.` },
-  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Builds roads to cities within 8 tiles, or 12 once you know Railways, including cities founded later. Rivals can use them too.' },
+  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Roads link cities within 8 tiles (12 with Railways) for trade and shared Food, starting at +10%.' },
 };
 
 const TECH_TABLE = RULES.techs as unknown as Record<TechId, { name: string; era: number; cost: number }>;
@@ -503,7 +507,7 @@ const UNIQUE_PIECE: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, UniquePiece> & 
   Egypt: { name: 'Royal Granary', replaces: 'Granary', cost: 50, effect: '+3 Food total', rules: [] },
   Rome: { name: 'Castrum', replaces: 'Walls', cost: 100, effect: '+10 city strength', requires: 'Masonry', rules: ['Upgrading a melee unit here restores 50 health.'] },
   Russia: { name: 'Zemstvo', replaces: 'Mill', cost: 200, effect: '+4 Food, +1 Production', requires: 'Feudalism', rules: [] },
-  Inca: { name: 'Tambos', replaces: 'Roadworks', cost: RULES.tambosCost, effect: '+1 Food', requires: 'Engineering', rules: [`Links cities within ${RULES.tambosRange} tiles (${RULES.railwaysTambosRange} with Railways). Friendly units resting here heal +${RULES.tambosHealBonus} health faster.`] },
+  Inca: { name: 'Tambos', replaces: 'Roadworks', cost: RULES.tambosCost, effect: '+1 Food', requires: 'Engineering', rules: [`Roads link cities within ${RULES.tambosRange} tiles (${RULES.railwaysTambosRange} with Railways) for trade and shared Food. Friendly units resting here heal ${RULES.tambosHealBonus} more health.`] },
 };
 /** Egypt's Grow project (the Nile): the city grows with its surplus Food instead of building. */
 export const isGrow = (item: ProductionItem | null | undefined): boolean => item?.kind === 'Project' && item.project === 'Grow';
@@ -864,6 +868,7 @@ function isMarketLine(building: BuildingKind): boolean {
 }
 
 export function availableToFaction(faction: Faction, item: ProductionItem, industry = false): boolean {
+  if (item.kind === 'Building' && (item.building === 'FertilizerWorks' || item.building === 'HaberBoschPlant')) return industry;
   // Nile Egypt grows with Grow, so it has no Food project (core `available_to_faction_rules`).
   if (item.kind === 'Project') {
     if (item.project === 'Grow') return faction === 'Egypt';

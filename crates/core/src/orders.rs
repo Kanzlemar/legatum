@@ -32,6 +32,9 @@ pub enum Order {
         /// from recipient. Omitted when 0.
         #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
         gold_per_turn: i32,
+        /// Food supplied each turn. The proposer gives a positive amount or asks for a negative one.
+        #[serde(default, skip_serializing_if = "crate::orders::is_zero")]
+        food_per_turn: i32,
         /// Deals (`GameSetup::deals`): strategic resource supply leased for `RESOURCE_DEAL_TURNS`
         /// (30) turns after the deal takes effect. Positive: proposer supplies recipient; negative:
         /// recipient supplies proposer. Omitted when empty.
@@ -238,6 +241,10 @@ pub enum Order {
     AirRecon {
         plane: UnitId,
         target: Hex,
+    },
+    /// Stand down for this turn, including during raids, to repair in the hangar.
+    AirHeal {
+        plane: UnitId,
     },
     /// Upgrade a based aircraft to its newest researched form for Gold (and a spare of the new
     /// form's resource when it changes): a Fighter or Bomber to its Stealth form, a Biplane to a

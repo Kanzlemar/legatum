@@ -125,6 +125,7 @@ fn encode(order: &Order) -> Vec<i32> {
         Order::AirStrike { .. }
         | Order::Rebase { .. }
         | Order::AirRecon { .. }
+        | Order::AirHeal { .. }
         | Order::UpgradeAircraft { .. } => {
             panic!("numeric profiling tape does not encode air orders")
         }
@@ -180,6 +181,7 @@ fn decode(encoded: impl AsRef<[i32]>) -> Order {
             },
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         },
         11 => Order::RespondToProposal {
@@ -535,6 +537,7 @@ mod codec_tests {
                 kind,
                 gold: 0,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: Vec::new(),
             };
             assert_round_trip(order);

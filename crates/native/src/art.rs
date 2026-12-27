@@ -82,6 +82,8 @@ fn building_slug(building: BuildingKind, faction: Faction) -> String {
     use BuildingKind as B;
     use Faction as F;
     let building = match building {
+        B::FertilizerWorks => return improvement_slug(ImprovementKind::Farm, true).into(),
+        B::HaberBoschPlant => B::Factory,
         B::UpgradeWalls => B::Walls,
         other => other,
     };
@@ -215,6 +217,9 @@ fn effect_painting(tech: TechId, label: &str, faction: Faction) -> Option<String
     // The rule's own building, never a faction's replacement of it, as on the web.
     let building = |b: BuildingKind| unlock(format_args!("building-{}", lower(b)));
     let starts = |s: &str| label.starts_with(s);
+    if starts("Shared Food bonus") {
+        return unlock("project-food");
+    }
     match tech {
         T::RecursiveAi if starts("Reveal the whole map") => {
             return unlock("effect-recursiveai-map");

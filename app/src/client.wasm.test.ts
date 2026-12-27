@@ -64,7 +64,16 @@ function saves(): { name: string; text: string }[] {
   return [...plain, ...zipped];
 }
 
-const call = <T>(view: PlayerView, request: object): T => JSON.parse(Game.client_call(JSON.stringify(view), JSON.stringify(request))) as T;
+const viewJsonCache = new WeakMap<PlayerView, string>();
+const viewJson = (view: PlayerView): string => {
+  let cached = viewJsonCache.get(view);
+  if (cached === undefined) {
+    cached = JSON.stringify(view);
+    viewJsonCache.set(view, cached);
+  }
+  return cached;
+};
+const call = <T>(view: PlayerView, request: object): T => JSON.parse(Game.client_call(viewJson(view), JSON.stringify(request))) as T;
 const key = (h: Hex) => `${h.q},${h.r}`;
 /** Egypt's Chariot Archer: the TS reach prices terrain without its rule (crates/client/src/reach.rs). */
 const chariot = (view: PlayerView, u: UnitView) => u.kind === 'Archer' && view.players.find((p) => p.id === u.owner)?.faction === 'Egypt';
@@ -91,7 +100,7 @@ function around(view: PlayerView, at: Hex, radius: number): Hex[] {
 function withDeals(view: PlayerView): PlayerView {
   const spare: Record<number, Record<string, number>> = {};
   for (const p of view.players) if (p.alive) spare[p.id] = p.id % 2 ? { Iron: 2, Oil: 1 } : { Iron: p.id % 3 };
-  return { ...view, diplomacy: { ...view.diplomacy, deals: true, spare_supply: spare } } as PlayerView;
+  return { ...view, diplomacy: { ...view.diplomacy, deals: true, spare_supply: spare, commercial_partners: Object.keys(spare).map(Number) } } as PlayerView;
 }
 
 /** The view with `team` at `vp` of its target: a runaway the coalition's call names. */
@@ -704,5 +713,71 @@ describe.skipIf(!available)('the Rust client agrees with the TypeScript on real 
     };
     checkOilShort('No Machines to spare: build another working Factory.', false);
     checkOilShort('No Machines to spare: all 2 of your Oil are in use.', true);
+  });
+
+  it('agrees on Provinces & Outposts pending_decisions and empire_lists before and after Occupy', () => {
+    const first = views(list[0]!.text)[0]!;
+    const baseCity = first.cities.find((c) => c.owner === first.me && c.detail)!;
+    const seat = { ...baseCity, id: 101, name: 'Delhi', is_capital: true, detail: { ...baseCity.detail!, producing: { kind: 'Unit' as const, unit: 'Spearman' as const }, production_queue: [], turns_to_complete: 3, production_cost: 60, province_seat: true, province_of: null, disposition: 'Annexed' as const } };
+    const member = { ...baseCity, id: 102, name: 'Agra', is_capital: false, detail: { ...baseCity.detail!, producing: null, production_queue: [], province_seat: false, province_of: seat.id, province_manual_override: false, province_scheduled_programmes: ['Develop' as const], disposition: 'Annexed' as const } };
+    const occupied = { ...baseCity, id: 103, name: 'Nicaea', is_capital: false, detail: { ...baseCity.detail!, producing: null, production_queue: [], province_seat: false, province_of: null, disposition: 'Occupied' as const } };
+    const pending = { ...baseCity, id: 104, name: 'Smyrna', is_capital: false, detail: { ...baseCity.detail!, producing: null, production_queue: [], province_seat: false, province_of: null, disposition: 'Pending' as const } };
+    const view: PlayerView = {
+      ...first,
+      rule_experiments: { ...(first.rule_experiments ?? {}), provinces: true },
+      cities: [seat, member, occupied, pending],
+      provinces: [{
+        seat: seat.id,
+        name: seat.name,
+        programme: 'Develop',
+        members: [member.id],
+        pattern: ['Granary'],
+        remaining_pattern_production: 60,
+        estimated_turns: 4,
+        manual_overrides: [],
+      }],
+    };
+    const occupyOrders: Order[] = [{ type: 'SetCityDisposition', city: pending.id, disposition: 'Occupy' }];
+    // Also test Egypt actively working on the Royal Tomb: conquest disposition still waits while idle production stops.
+    const tombView: PlayerView = {
+      ...view,
+      players: view.players.map((p) => (p.id === view.me ? { ...p, faction: 'Egypt' as const } : p)),
+      actions: {
+        ...(view.actions ?? {}),
+        tomb: { working: true, turns: 2, target: 6, site: seat.id, tomb: null, blocker: null },
+      },
+    };
+    // Also test a saved Economy automation focus on a province-managed member, both with and without
+    // a legal provincial pick: effective automation is suppressed so an unscheduled member still waits!
+    const savedAutoScheduled: PlayerView = {
+      ...view,
+      cities: view.cities.map((c) => (c.id === member.id ? { ...c, detail: { ...c.detail!, build_automation: 'Economy' as const, province_scheduled_programmes: ['Develop' as const] } } : c)),
+    };
+    const savedAutoExhausted: PlayerView = {
+      ...view,
+      cities: view.cities.map((c) => (c.id === member.id ? { ...c, detail: { ...c.detail!, build_automation: 'Economy' as const, province_scheduled_programmes: ['Industrialize' as const] } } : c)),
+    };
+    for (const v of [view, tombView, savedAutoScheduled, savedAutoExhausted]) {
+      for (const orders of [[], occupyOrders]) {
+        const rustDecs = call<{ kind: string; id?: number; label: string }[]>(v, { m: 'pending_decisions', orders });
+        const tsDecs = pendingDecisions(v, orders).filter((d) => d.kind === 'city');
+        expect(rustDecs.filter((d) => d.kind === 'city').map((d) => ({ id: d.id, label: d.label })))
+          .toEqual(tsDecs.map((d) => ({ id: 'id' in d ? d.id : undefined, label: d.label })));
+
+        const rustLists = call<{ cities: { id: number; doing: string; bad: boolean; waits: boolean; production: number }[] }>(v, { m: 'empire_lists', orders });
+        const tsCities = cityList(v, orders, 'build');
+        expect(rustLists.cities.map((c) => ({ id: c.id, doing: c.doing, bad: c.bad, waits: c.waits })))
+          .toEqual(tsCities.map((c) => ({
+            id: c.row.id,
+            doing: c.doing.text,
+            bad: c.doing.bad,
+            waits: tsDecs.some((d) => 'id' in d && d.id === c.row.id),
+          })));
+        // Egypt's page counts no Production while a city grows or makes nothing (`cityStats`).
+        if (v.players.find((p) => p.id === v.me)?.faction !== 'Egypt') {
+          expect(rustLists.cities.map((c) => c.production)).toEqual(tsCities.map((c) => c.row.production));
+        }
+      }
+    }
   });
 });

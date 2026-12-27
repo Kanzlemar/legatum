@@ -264,6 +264,7 @@ pub(crate) mod tests {
         match order {
             Order::AirStrike { plane, .. }
             | Order::Rebase { plane, .. }
+            | Order::AirHeal { plane }
             | Order::AirRecon { plane, .. }
             | Order::UpgradeAircraft { plane, .. } => *plane == uid,
             Order::SetCampaign { unit, .. } => *unit == uid,
@@ -1353,6 +1354,7 @@ pub(crate) mod tests {
                 created_turn: 1,
                 gold: -100,
                 gold_per_turn: 0,
+                food_per_turn: 0,
                 resources: Vec::new(),
                 consents: vec![en],
                 needs: vec![me],
@@ -1536,6 +1538,7 @@ pub(crate) mod tests {
                 plane: UnitId(30),
                 to: CityId(2),
             },
+            Order::AirHeal { plane: UnitId(30) },
             Order::AirRecon {
                 plane: UnitId(30),
                 target: off(8, 5),
