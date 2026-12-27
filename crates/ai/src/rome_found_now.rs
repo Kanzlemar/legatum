@@ -14,7 +14,7 @@
 use crate::analysis::UNREACHABLE;
 use crate::scripted::Planner;
 use legatum_core::view::UnitView;
-use legatum_core::{Faction, Hex, Order, UnitClass, UnitId, data};
+use legatum_core::{Faction, Hex, Order, UnitClass, UnitId, UnitKind, data};
 
 /// A site further than this many turns' walk is left to a later turn's view.
 const MAX_TRAVEL_TURNS: i32 = 12;
@@ -378,6 +378,68 @@ impl Planner<'_> {
             let site = colonia_pick.or_else(|| {
                 if !ordinary_ok {
                     return None;
+                }
+                // A veteran spent on an isolated border city cannot defend it.
+                // Finish a short move towards support even if the rival leaves sight.
+                if usable(u.pos) {
+                    let support = |h: Hex| {
+                        self.ctx
+                            .own_units
+                            .iter()
+                            .filter(|a| {
+                                a.id != u.id
+                                    && a.military
+                                    && a.kind != UnitKind::Scout
+                                    && a.occupation_lock.is_none()
+                                    && a.hp >= 60
+                            })
+                            .map(|a| h.distance(a.pos))
+                            .min()
+                            .unwrap_or(i32::MAX)
+                    };
+                    let rival = |h: Hex| {
+                        v.units
+                            .iter()
+                            .filter(|a| {
+                                a.military
+                                    && a.kind != UnitKind::Scout
+                                    && !a.owner.is_barbarian()
+                                    && a.owner != v.me
+                                    && !v.same_team(v.me, a.owner)
+                                    && v.tile(a.pos).is_some_and(|t| t.visible)
+                            })
+                            .map(|a| h.distance(a.pos))
+                            .min()
+                            .unwrap_or(i32::MAX)
+                    };
+                    let here = support(u.pos);
+                    let danger = rival(u.pos);
+                    if here > 2 && danger <= 2 {
+                        if let Some(h) = u
+                            .pos
+                            .within_iter(moves.min(2))
+                            .filter(|&h| {
+                                usable(h)
+                                    && v.tile(h).is_some_and(|t| t.visible)
+                                    && self.free_tile_for(u, h)
+                                    && self.safe_campaign_tile(h)
+                                    && support(h) < here
+                                    && rival(h) > danger
+                            })
+                            .min_by_key(|&h| (support(h), std::cmp::Reverse(rival(h)), h))
+                        {
+                            return Some(h);
+                        }
+                    } else if let Some(&h) = self.campaigns.rome_found_sites.get(&u.id)
+                        && u.pos.distance(h) == 1
+                        && usable(h)
+                        && self.free_tile_for(u, h)
+                        && self.safe_campaign_tile(h)
+                        && support(h) <= here.min(3)
+                        && rival(h) >= danger
+                    {
+                        return Some(h);
+                    }
                 }
                 let held = Some(u.pos).filter(|h| usable(*h)).or_else(|| {
                     self.campaigns

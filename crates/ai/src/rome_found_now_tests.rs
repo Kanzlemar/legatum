@@ -746,3 +746,33 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
         "non-Spartan neutral force at peace must keep rome_capital_melee_stream: {orders_egypt:?}"
     );
 }
+
+#[test]
+fn isolated_veteran_seeks_support_only_when_a_rival_is_close() {
+    let at = Hex::new(20, 12);
+    let rival = Hex::new(20, 14);
+    for (distance, visible, should_move) in [(4, true, true), (2, true, false), (4, false, false)] {
+        let ally = Hex::new(23, 8);
+        let ally = if distance == 2 {
+            Hex::new(22, 10)
+        } else {
+            ally
+        };
+        let mut b = veteran(rome(1).unit(20, ME, UnitKind::Spearman, ally), 1, at, 100);
+        if visible {
+            b = b.unit(30, ENEMY, UnitKind::Spearman, rival);
+        }
+        let v = at_peace(b.build());
+        assert!(legal(&v, at));
+        let mut p = hard(&v, 1);
+        p.plan_settlers();
+        if should_move {
+            let to = walks(&p, 1).expect("seek support before spending the veteran");
+            assert!(legal(&v, to));
+            assert!(to.distance(ally) < at.distance(ally));
+            assert!(to.distance(rival) > at.distance(rival));
+        } else {
+            assert!(founds(&p, 1), "{:?}", p.orders);
+        }
+    }
+}
