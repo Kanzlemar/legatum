@@ -8,7 +8,8 @@ use crate::{
 };
 use std::f32::consts::{FRAC_PI_3, TAU};
 
-/// The ground here above flat land in map units, and how much of its paint is bare rock and snow, 0 to 1.
+/// The ground here above flat land in map units, how much of its paint is bare rock, and how far up into
+/// the snow it reaches, each from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rise {
     pub high: f32,
@@ -387,7 +388,6 @@ impl Mountain {
         let high = (lie[0] + carved).clamp(0., bank * (0.9 + 0.01 * bank * bank));
         let steep = lie[1].hypot(lie[2]);
         let ragged = 0.6 * swell(at, 5., 746) + 0.4 * swell(at, 1.8, 747);
-        let line = 27. + 4. * swell(at, 60., 748);
         Rise {
             high,
             // Grass climbs the gentle foot and the gullies.
@@ -395,11 +395,14 @@ impl Mountain {
                 [4., 15.],
                 high + 5. * (steep - 0.8) + 2. * carved + 3. * ragged + 4. * swell(at, 15., 749),
             ),
-            // Snow lies in the gullies, and steep rock sheds it.
-            snow: smooth(
-                [line, line + 3.],
-                high + 4. * ragged - 1.5 * carved - 6. * (steep - 1.3),
-            ),
+            // Snow lies in the gullies, and steep rock sheds it. The paint begins it at one height in cold country and at
+            // another elsewhere (`snow` in ground.wgsl).
+            snow: ((high + 4. * (ragged + swell(at, 60., 748))
+                - 1.5 * carved
+                - 6. * (steep - 1.3)
+                - 26.)
+                / 30.)
+                .clamp(0., 1.),
         }
     }
 }
