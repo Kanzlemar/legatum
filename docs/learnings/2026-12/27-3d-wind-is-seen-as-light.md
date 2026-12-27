@@ -8,5 +8,6 @@
 - Measure an ambient effect from a run of frames, not a still: divide each block's change in brightness by its horizontal slope to get
   its movement in pixels. The travel says whether it can be seen, and the largest step between two frames says whether it stutters.
 - Skip the first frame of a film that starts with the clock at 0. Zero means "hold still", so everything snaps from there.
-- A test that compares a moving board with a stopped one now also sees the plants. Load only the packs it is about
-  (`a_ruin_gleams_only_in_sight` leaves out the grass).
+- A test that compares a moving board with a stopped one now also sees the plants. `small_board` in the board tests installs every
+  pack by itself, so installing only one pack after it leaves nothing out. Start from `bare_board` instead, as
+  `a_ruin_gleams_only_in_sight` does, and run the test before calling it fixed.

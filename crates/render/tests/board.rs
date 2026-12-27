@@ -563,7 +563,14 @@ fn shores(known: &[bool], deep: f32, under: [u8; 4]) -> ([u32; 2], Vec<u8>) {
     (size, (0..size[0] * size[1]).flat_map(texel).collect())
 }
 
-fn small_board(gpu: &Gpu, land: &str, (size, texels): ([u32; 2], Vec<u8>)) -> Board {
+fn small_board(gpu: &Gpu, land: &str, shore: ([u32; 2], Vec<u8>)) -> Board {
+    let mut board = bare_board(gpu, land, shore);
+    gpu.packs(&mut board);
+    board
+}
+
+/// The same without a single model.
+fn bare_board(gpu: &Gpu, land: &str, (size, texels): ([u32; 2], Vec<u8>)) -> Board {
     let mut board = Board::new(&gpu.device, TextureFormat::Rgba8Unorm);
     gpu.grounds(&mut board);
     board.update(&gpu.device, land).unwrap();
@@ -576,7 +583,6 @@ fn small_board(gpu: &Gpu, land: &str, (size, texels): ([u32; 2], Vec<u8>)) -> Bo
             &texels,
         )
         .unwrap();
-    gpu.packs(&mut board);
     board
 }
 
@@ -890,7 +896,7 @@ fn a_ruin_gleams_only_in_sight() {
     let [seen, remembered] = [true, false].map(|live| {
         let tiles = vec![("Grassland", live, 0); count as usize];
         let packet = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
-        let mut board = small_board(&gpu, &packet.to_string(), (size, inland.clone()));
+        let mut board = bare_board(&gpu, &packet.to_string(), (size, inland.clone()));
         let ruin = serde_json::json!([0, [{"tile": tile, "kind": "Ruin"}]]);
         board.update_sites(&ruin.to_string()).unwrap();
         // Without the grass, which sways.
