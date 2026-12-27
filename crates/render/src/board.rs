@@ -1371,34 +1371,33 @@ impl Board {
             // pose_units already rejects tiles that are only remembered.
             let idle = loaded.idle.filter(|_| self.drawn > 0. && p.clip.is_none());
             let mut blend = [0; 4];
-            let (rows, part) = match p.clip {
-                Some("march") | None if loaded.clips.contains_key("march") => {
-                    let clip = &loaded.clips["march"];
-                    let gun = name == "unit-gun";
-                    if loaded.idle.is_none() && !gun {
-                        // A wheeled vehicle holds the last angle when it stops.
-                        clip.at(p.rolled / clip.stride)
-                    } else if p.clip.is_none() && !gun {
-                        idle.map_or(([0; 2], 0), |rows| {
-                            (rows, idle::breath(unit.id, self.drawn))
-                        })
-                    } else {
-                        let (phase, rest) = march::step(p.share, p.steps);
-                        blend = if gun {
-                            // The crew steps, but the wheels never cross-fade to pose zero.
-                            let ([a, b], part) = clip.at(p.rolled / clip.stride);
-                            [rest, part, a as u8, b as u8]
-                        } else {
-                            [rest, idle::breath(unit.id, self.drawn), 0, 0]
-                        };
-                        clip.at(phase)
-                    }
+            let march = loaded.clips.get("march");
+            let gun = name == "unit-gun";
+            // Keep the wheel angle through a strike or fall as well as at rest.
+            if let Some(clip) = march.filter(|_| gun) {
+                let ([a, b], part) = clip.at(p.rolled / clip.stride);
+                blend = [0, part, a as u8, b as u8];
+            }
+            let (rows, part) = match (p.clip, march) {
+                (Some("march") | None, Some(clip)) if loaded.idle.is_none() && !gun => {
+                    clip.at(p.rolled / clip.stride)
                 }
-                Some(key) => loaded
+                (Some("march"), Some(clip)) => {
+                    let bones = loaded.pack.bend.as_ref().map_or(0, |b| b.bones);
+                    let (phase, rest) = march::step(p.share, p.steps, bones);
+                    blend[0] = rest;
+                    if !gun {
+                        blend[1] = idle::breath(unit.id, self.drawn);
+                    }
+                    clip.at(phase)
+                }
+                (Some(key), _) => loaded
                     .clips
                     .get(key)
                     .map_or(([0; 2], 0), |clip| clip.at(p.share)),
-                None => ([0; 2], 0),
+                (None, _) => idle.map_or(([0; 2], 0), |rows| {
+                    (rows, idle::breath(unit.id, self.drawn))
+                }),
             };
             let [r, g, b, _] = unit.color;
             // A fallen piece sinks out of sight.

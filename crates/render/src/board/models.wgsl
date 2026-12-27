@@ -61,7 +61,12 @@ fn between(k: u32, rows: vec2u, part: f32) -> mat3x4f {
 fn pose(k: u32, s: Stand) -> mat3x4f {
     let gun = s.blend.z != 0u;
     let part = f32(s.blend.y)/255.;
-    if gun && k == 2u { return between(k,s.blend.zw,part); }
+    if gun && k == 2u {
+        // Turn about the axle first, then follow the carriage through recoil or a fall.
+        let wheel = between(k,s.blend.zw,part);
+        let carriage = between(1u,s.rows,s.owner.w);
+        return mat4x4f(wheel[0],wheel[1],wheel[2],vec4f(0.,0.,0.,1.))*carriage;
+    }
     let moving = between(k,s.rows,s.owner.w);
     if s.blend.x == 0u { return moving; }
     // The last two rows are the breathing poses appended by idle::prepare.

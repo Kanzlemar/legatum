@@ -218,6 +218,14 @@ it('never brings a movement back, or turns anyone twice, from the first frame of
   }
 });
 
+it('lands a whole step at the edge while a body blocks the last half hex', () => {
+  const f = frame({ ...duel(), clashes: [] }, 0, killed(34));
+  for (const t of [1800, 2000, 2150]) {
+    const row = one(f.at(t), 1)!;
+    expect([row.clip, row.progress, row.total]).toEqual([WALK, 1, 2]);
+  }
+});
+
 it('lets the winner wait at the edge until the fallen one lies, and step in as he fades, within the same time', () => {
   const f = frame(duel(), 0, killed(34)), p = player(), hexes = pt(34).x - pt(33).x;
   let last = pt(33).x;

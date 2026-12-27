@@ -86,7 +86,9 @@ same clock. A page without a visible effect can rest.
 
 ## Walking on the 3D map
 
-A march row carries elapsed steps and total steps, one per hex, plus the distance the wheels have rolled.
+A march row carries elapsed steps and total steps, plus the distance the wheels have rolled. A foot
+soldier takes one step per hex. A horse goes through a full cycle. A winner waiting at the edge takes
+a separate step for each half of the last hex.
 The page keeps its usual move and combat times. Legs follow the steps across bends, while the stone eases
-along the path. At either end the figure blends with its current standing pose over a quarter-step.
+along the path. At either end the figure blends with its current standing pose over a quarter of a footfall.
 The gun crew steps independently of the wheels. See #3390 and the 27 December note on the tabletop march.

@@ -123,13 +123,12 @@ function members(view: PlayerView, plan: CombatPlan | undefined, plane: UnitView
 /** This frame's step along a walk: its two ends, the share between them, and the ground covered. */
 function legOf(path: readonly Pt[], share: number) {
   const legs = path.length - 1, e = clamp(share) * legs, i = Math.min(legs - 1, Math.floor(e));
-  let done = 0, total = 0;
+  let done = 0;
   for (let k = 0; k < legs; k++) {
     const own = span(path[k], path[k + 1]);
-    total += own;
     done += own * clamp(e - k);
   }
-  return { a: path[i], b: path[i + 1], share: e - i, done, total };
+  return { a: path[i], b: path[i + 1], share: e - i, done, across: e };
 }
 
 /** Which tiles hold more than one token, in the painter's order. The selected aircraft takes a place too. */
@@ -239,10 +238,12 @@ export function unitPoser() {
         if (leg && !fighting) {
           clip = Clip.Walk;
           // The stone eases in and out. The figure completes one step per hex, even
-          // on a short combat move. Someone waiting at the edge stops there too.
-          total = road!.length - 1;
-          const elapsed = step ? wait ? leg.done / leg.total : clamp((t - step.t0) / (step.t1 - step.t0)) : walk!.elapsed;
-          progress = total * elapsed;
+          // on a short combat move. A wait splits the last hex in two, so land
+          // a foot at the edge before holding the pose there.
+          const legs = road!.length - 1;
+          total = wait ? legs + 1 : legs;
+          progress = wait ? leg.across + Math.max(0, leg.across - (legs - 1))
+            : legs * (step ? clamp((t - step.t0) / (step.t1 - step.t0)) : walk!.elapsed);
           m.rolled += m.road === road ? Math.max(0, leg.done - m.done) : leg.done;
           m.done = leg.done;
         }
