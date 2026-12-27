@@ -36,6 +36,51 @@ pub(crate) enum Kept {
 }
 
 impl Planner<'_> {
+    // Budget two upkeep payments together for all immediate foundations.
+    // Walking to a site does not retire the soldier or add a city yet.
+    fn can_fund_roman_foundation(&self) -> bool {
+        let v = self.view();
+        let mut founders = 1;
+        let mut soldiers = 1;
+        for order in &self.orders {
+            if let Order::FoundCity { unit } = order {
+                founders += 1;
+                if v.units
+                    .iter()
+                    .any(|u| u.id == *unit && data::pays_upkeep(u.kind))
+                {
+                    soldiers += 1;
+                }
+            }
+        }
+        let extra = if founders == 1 {
+            v.added_city_upkeep
+        } else {
+            // The view quotes only one city. Price the whole batch with the
+            // engine's upkeep curve, including cities crossing the free limit.
+            let cities = self
+                .ctx
+                .own_cities
+                .iter()
+                .filter(|c| {
+                    !v.rule_experiments.provinces
+                        || c.detail
+                            .as_ref()
+                            .is_none_or(|d| d.disposition == legatum_core::CityDisposition::Annexed)
+                })
+                .count() as i32;
+            let free = v.rule_experiments.city_upkeep_free()
+                + if v.research.known.contains(&legatum_core::TechId::CodeOfLaws) {
+                    data::CODE_OF_LAWS_FREE_CITIES
+                } else {
+                    0
+                };
+            let bill = |n| v.rule_experiments.city_upkeep_with_free(n, n, free);
+            bill(cities + founders) - bill(cities)
+        };
+        extra == 0 || self.gold_left + 2 * (self.planned_net_gold(-soldiers) - extra) >= 0
+    }
+
     /// Gene `rome_found_now` is on for this (Hard Roman) planner.
     pub(crate) fn rome_found_now(&self) -> bool {
         self.faction == Faction::Rome && self.hard_defense() && self.decisions.rome_found_now > 0
@@ -402,28 +447,12 @@ impl Planner<'_> {
                 self.campaigns.rome_found_sites.remove(&u.id);
                 continue;
             };
-            // Keep the veteran in the field if even the first two upkeep payments
-            // would exhaust our treasury. Credit the soldier whose upkeep ends.
-            if !is_colonia && site == u.pos && v.added_city_upkeep > 0 {
-                let army = self.upkeep_unit_count();
-                let saved =
-                    self.engine_military_upkeep(army) - self.engine_military_upkeep(army - 1);
-                let net = self.planned_net_gold(0) + saved - v.added_city_upkeep;
-                if self.gold_left + 2 * net < 0 {
-                    continue;
-                }
-            }
-            planned_cities += 1;
-            military_left = military_left.saturating_sub(1);
-            self.campaigns.rome_found_sites.insert(u.id, site);
-            self.settle_targets.push(site);
-            self.rome_founders_now.insert(u.id);
             // A Legionary founds at population 2: if a Spearman veteran stands in own land
             // (whether already on its site or about to walk out of own borders to found) and
             // can afford an immediate Legionary upgrade within remaining strategic supply,
             // upgrade first so the new city starts at population 2.
             let upgrade = Order::UpgradeUnit { unit: u.id };
-            if u.kind == legatum_core::UnitKind::Spearman
+            let upgrade_cost = if u.kind == legatum_core::UnitKind::Spearman
                 && u.upgrade_to == Some(legatum_core::UnitKind::Phalangite)
                 && u.upgrade_supply_blocker.is_none()
                 && let Some(cost) = u.upgrade_cost
@@ -433,8 +462,25 @@ impl Planner<'_> {
                     let mut orders = self.orders.clone();
                     orders.push(upgrade.clone());
                     crate::supply::within_budget(self.view(), orders).contains(&upgrade)
-                }
+                } {
+                Some(cost)
+            } else {
+                None
+            };
+            if upgrade_cost.is_none()
+                && colonia_pick.is_none()
+                && site == u.pos
+                && !self.can_fund_roman_foundation()
             {
+                self.campaigns.rome_found_sites.remove(&u.id);
+                continue;
+            }
+            planned_cities += 1;
+            military_left = military_left.saturating_sub(1);
+            self.campaigns.rome_found_sites.insert(u.id, site);
+            self.settle_targets.push(site);
+            self.rome_founders_now.insert(u.id);
+            if let Some(cost) = upgrade_cost {
                 self.gold_left -= cost;
                 self.mil_dest.insert(u.pos);
                 self.unit_order(u.id, upgrade);

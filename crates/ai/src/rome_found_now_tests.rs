@@ -797,3 +797,55 @@ fn unavoidable_bankruptcy_does_not_add_partial_cuts_to_the_forced_loss() {
         );
     }
 }
+
+#[test]
+fn simultaneous_veterans_share_the_same_treasury() {
+    let (a, b) = sites(&rome(5).build());
+    let mut v = at_peace(veteran(veteran(rome(5), 1, a, 100), 2, b, 100).build());
+    v.added_city_upkeep = 6;
+    v.economy.gold_per_turn.total = 0;
+    for (gold, both) in [(12, false), (100, true)] {
+        v.economy.gold = gold;
+        let mut p = hard(&v, 1);
+        p.plan_settlers();
+        assert!(founds(&p, 1), "{:?}", p.orders);
+        assert_eq!(founds(&p, 2), both, "{:?}", p.orders);
+    }
+}
+
+#[test]
+fn free_first_site_does_not_make_a_second_site_free() {
+    let (a, b) = sites(&rome(4).build());
+    let mut v = at_peace(veteran(veteran(rome(4), 1, a, 100), 2, b, 100).build());
+    v.economy.gold = 2;
+    v.economy.gold_per_turn.total = 0;
+    let mut p = hard(&v, 1);
+    p.plan_settlers();
+    assert!(founds(&p, 1));
+    assert!(!founds(&p, 2));
+}
+
+#[test]
+fn only_a_real_colonia_site_can_override_the_budget() {
+    let (a, _) = sites(&rome(5).build());
+    let mut v = at_peace(veteran(rome(5), 1, a, 100).build());
+    v.units
+        .iter_mut()
+        .find(|u| u.id == UnitId(1))
+        .unwrap()
+        .level = legatum_core::goals::COLONIA_LEVEL;
+    v.added_city_upkeep = 6;
+    v.economy.gold = 0;
+    v.economy.gold_per_turn.total = 0;
+    let mut p = hard(&v, 1);
+    p.campaigns.rome_found_sites.insert(UnitId(1), a);
+    p.plan_settlers();
+    assert!(!founds(&p, 1));
+    assert!(!p.campaigns.rome_found_sites.contains_key(&UnitId(1)));
+    let idx = v.index(Hex::new(a.q, a.r + 2)).unwrap();
+    v.tiles[idx].explored = true;
+    v.tiles[idx].owner = Some(ENEMY);
+    let mut p = hard(&v, 1);
+    p.plan_settlers();
+    assert!(founds(&p, 1));
+}
