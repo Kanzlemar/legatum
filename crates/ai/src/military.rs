@@ -793,13 +793,18 @@ impl Planner<'_> {
         }
     }
 
+    fn rome_guard_trade(u: &UnitView, f: &legatum_core::BattleForecast) -> bool {
+        f.loss_chance <= 15
+            && u.hp - f.expected_damage_to_attacker >= 25
+            && (f.win_chance >= 60 || f.expected_damage_to_defender > f.expected_damage_to_attacker)
+    }
+
     /// The ordinary staging search excludes the entire ring around a guard.
     /// Advance one tile at a time, accepting only the camp guard's own reach.
     fn rome_guard_step(&self, u: &UnitView, guard: &UnitView) -> Option<Hex> {
         let v = self.view();
         let distance = u.pos.distance(guard.pos);
         if !guard.owner.is_barbarian()
-            || distance > 5
             || u.occupation_lock.is_some()
             || self
                 .orders
@@ -808,6 +813,16 @@ impl Planner<'_> {
             || !self.ctx.threat_units.iter().any(|e| e.id == guard.id)
         {
             return None;
+        }
+        // A stationary guard holds its camp. Do not march into a fight the
+        // attack pass would decline, even if the guard cannot hurt us en route.
+        let forecast = self.melee_forecast(u, guard.pos)?;
+        if !Self::rome_guard_trade(u, &forecast) {
+            return None;
+        }
+        let outer = guard.max_moves.max(guard.range) + 1;
+        if distance > outer {
+            return self.campaign_staging_spot(u, guard.pos, outer);
         }
         let power = threat_power(v, guard);
         u.pos
@@ -823,13 +838,18 @@ impl Planner<'_> {
                     && (self.exposure_at(h) == 0
                         || (d <= guard.max_moves
                             && self.ctx.reachable(guard.pos, h)
-                            && self.exposure_at(h) == power
-                            && {
-                                let mut arriving = u.clone();
-                                arriving.pos = h;
-                                arriving.fortify = 0;
-                                defense_power(v, &arriving) >= power
-                            }))
+                            && self.exposure_at(h) == power))
+                    && (!v.has_river_between(h, guard.pos) || {
+                        let mut projected = v.clone_for_combat_sim();
+                        let Some(arriving) = projected.units.iter_mut().find(|a| a.id == u.id)
+                        else {
+                            return false;
+                        };
+                        arriving.pos = h;
+                        arriving.fortify = 0;
+                        forecast_attack_mode_quiet(&projected, u.id, guard.pos, AttackMode::Melee)
+                            .is_some_and(|f| Self::rome_guard_trade(u, &f))
+                    })
             })
             .min_by_key(|&h| (self.exposure_at(h), h))
     }
@@ -954,11 +974,7 @@ impl Planner<'_> {
                             && self.reaches_this_turn(u, pos)
                         {
                             if let Some(f) = self.melee_forecast(u, pos)
-                                && f.loss_chance <= 15
-                                && u.hp - f.expected_damage_to_attacker >= 25
-                                && (f.win_chance >= 60
-                                    || f.expected_damage_to_defender
-                                        > f.expected_damage_to_attacker)
+                                && Self::rome_guard_trade(u, &f)
                             {
                                 self.unit_order(
                                     u.id,
@@ -5328,5 +5344,46 @@ fn rome_advances_into_guard_reach_but_not_crossfire() {
             p.rome_barbarian_xp_hunt(&[u]);
             assert!(p.mil_dest.contains(&step), "{:?}", p.orders);
         }
+    }
+}
+
+#[test]
+fn rome_stages_only_for_a_favorable_guard_fight() {
+    use crate::fixture::{ME, ViewBuilder, planner};
+    use legatum_core::{AiDifficulty, PlayerId};
+    let camp = Hex::new(18, 8);
+    for (distance, hp, hill, river, advance) in [
+        (6, 100, false, false, true),
+        (3, 95, false, false, true),
+        (3, 100, true, false, false),
+        (2, 100, false, true, false),
+    ] {
+        let mut v = ViewBuilder::new(48, 24)
+            .faction(Faction::Rome)
+            .terrain(
+                camp,
+                if hill {
+                    Terrain::Hills
+                } else {
+                    Terrain::Grassland
+                },
+            )
+            .unit_hp(1, ME, UnitKind::Spearman, Hex::new(18 - distance, 8), hp)
+            .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
+            .build();
+        if river {
+            let idx = v.index(camp).unwrap();
+            v.tiles[idx].river = 63;
+        }
+        v.units.iter_mut().find(|u| u.id.0 == 3).unwrap().fortify = 6;
+        let mut p = planner(&v, 7);
+        p.difficulty = AiDifficulty::Hard;
+        let u = v.units.iter().find(|u| u.id.0 == 1).unwrap();
+        let guard = v.units.iter().find(|u| u.id.0 == 3).unwrap();
+        assert_eq!(
+            p.rome_guard_step(u, guard).is_some(),
+            advance,
+            "{distance} {hp} {hill} {river}"
+        );
     }
 }
