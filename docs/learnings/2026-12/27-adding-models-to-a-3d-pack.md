@@ -4,3 +4,4 @@
 - **Check a patch's alpha before using it.** A clear texel shows the land through the model on known land, and brown filler on a plain plot.
 - **A plain plot is its land model with `extra` set to 0, then the same 30 corners and 16 triangles of base.** `extra` holds the share of the land's own paint, so leaving it in would let a plot show what lies under it.
 - **Front faces are clockwise.** A preview with the wrong winding shows hollow boxes; draw a shipped model beside yours to tell a wrong preview from a wrong model.
+- **Set a prop from the surface of the level it stands in, never from a typed-in height.** The coarse level cuts corners off a bank, so a stake that stood on the fine bank hung over the coarse one. `contacts` in the builder checks that every part reaches the ground, by itself or through others, at both levels and on land and plot. Try such a check on faults put in on purpose: the first version missed a rope that ended short of its crane.

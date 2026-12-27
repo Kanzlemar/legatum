@@ -30,6 +30,7 @@ FRAME = np.array([ALONG, ACROSS, [0, 0, 1]])
 REACH = 27.6  # as far from the middle as the other sites go
 UNIT = np.array([0, 11.9])
 CLEAR = 13.8  # nothing over 1.0 stands nearer to a unit than this
+LOW = 0.12  # the lowest anything goes, just over the land
 DENSITY = 7.6  # texels a unit, as on the older sites
 
 # Clean patches of the sheet, in texels: left, top, right, bottom.
@@ -43,6 +44,23 @@ CLAY = (163, 174, 201, 196)
 LOAM = (8, 123, 280, 127)
 
 
+def span(a, b, k):
+    return a + (b - a) * k
+
+
+def heights(tris, at):
+    """How high the ground lies under each point, over all its triangles. Nothing there is -1."""
+    a, b, c = tris[:, None, 0], tris[:, None, 1], tris[:, None, 2]
+    area = (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0])
+    area = np.where(np.abs(area) < 1e-9, np.inf, area)
+    x, y = at[None, :, 0] - a[..., 0], at[None, :, 1] - a[..., 1]
+    v = (x * (c[..., 1] - a[..., 1]) - y * (c[..., 0] - a[..., 0])) / area
+    w = ((b[..., 0] - a[..., 0]) * y - (b[..., 1] - a[..., 1]) * x) / area
+    z = a[..., 2] + v * (b[..., 2] - a[..., 2]) + w * (c[..., 2] - a[..., 2])
+    inside = (v >= -1e-6) & (w >= -1e-6) & (v + w <= 1 + 1e-6) & np.isfinite(area)
+    return np.where(inside, z, -1).max(0)
+
+
 def wave(x, size):
     """Back and forth over a patch, so that a long side never shows a join."""
     return size - np.abs(np.mod(x, 2 * size) - size)
@@ -51,6 +69,22 @@ def wave(x, size):
 class Model:
     def __init__(self, near):
         self.near, self.corners, self.faces, self.count = near, [], [], 0
+        self.ground = 0  # the first faces, which everything else stands on
+        self.parts = []  # what `contacts` checks: a name, its corners, what must rest on something, what must touch
+
+    def lies(self, t, n):
+        """How high the ground of this level of detail lies at some points."""
+        p, faces = np.concatenate(self.corners)["p"].astype(float) @ FRAME.T, np.concatenate(self.faces)[: self.ground]
+        at = np.stack(np.broadcast_arrays(np.asarray(t, float), np.asarray(n, float)), -1).reshape(-1, 2)
+        return heights(p[faces], at)
+
+    def under(self, t, n, wide=0.5, sink=0.15):
+        """A little below the lowest ground under something this wide."""
+        k = np.array([-0.5, 0, 0.5]) * wide
+        return self.lies(*[g.ravel() for g in np.meshgrid(t + k, n + k)]).min() - sink
+
+    def part(self, name, start, rests, touches=()):
+        self.parts.append((name, slice(start, self.count), rests, touches))
 
     def add(self, p, normal, uv, faces, open_=1.0, land=0.0):
         """`p` along, across and up. `faces` wind either way: they are turned to agree with `normal`."""
@@ -85,8 +119,11 @@ class Model:
         uv = [(x, y + h), (x + w, y + h), (x + w, y), (x, y)]
         self.add(p, outward, uv[1:] + uv[:1] if turn else uv, [(0, 1, 2), (0, 2, 3)], open_)
 
-    def solid(self, low, high, patch, shift=0, foot=0.75, turn=False, bottom=False):
-        """Between two four-cornered faces, given in the same order: a block, a battered wall or a beam."""
+    def solid(self, low, high, patch, shift=0, foot=0.75, turn=False, bottom=False, by="low", name="block"):
+        """Between two four-cornered faces, given in the same order: a block, a battered wall or a beam. `by` is what
+        holds it up: all of its low end, "most" of it, both "ends", or "any" place on it. "tip" is "low", and its high
+        end must also touch something. Both ends of a "rope" must."""
+        start = self.count
         low, high = np.array(low, float), np.array(high, float)
         middle = (low.mean(0) + high.mean(0)) / 2
         far = lambda a, b: np.linalg.norm(a - b)
@@ -102,13 +139,16 @@ class Model:
             normal *= np.sign(normal @ (s.mean(0) - middle))
             size = (max(far(s[0], s[1]), far(s[2], s[3])), max(far(s[1], s[2]), far(s[0], s[3])))
             self.quad(s, normal, patch, size, turn, light, shift + k)
+        ends = [[start + 4 * i + j for i in range(4)] for j in (0, 3)]
+        rests = {"low": [(ends[0], 1)], "tip": [(ends[0], 1)], "most": [(ends[0], 0.6)], "ends": [(e, 0) for e in ends]}
+        self.part(name, start, rests.get(by, [(None, 0)]), {"tip": ends[1:], "rope": ends}.get(by, []))
 
-    def block(self, t, n, z, patch, batter=(0, 0), shift=0, foot=0.75):
+    def block(self, t, n, z, patch, batter=(0, 0), shift=0, foot=0.75, by="low"):
         """A box over three ranges. Its two long sides may lean in by `batter`, near and far."""
         ring = lambda a, b, h: [(t[0], a, h), (t[1], a, h), (t[1], b, h), (t[0], b, h)]
-        self.solid(ring(*n, z[0]), ring(n[0] + batter[0], n[1] - batter[1], z[1]), patch, shift, foot)
+        self.solid(ring(*n, z[0]), ring(n[0] + batter[0], n[1] - batter[1], z[1]), patch, shift, foot, by=by)
 
-    def beam(self, a, b, wide, patch=DARK, high=None, shift=0, bottom=False):
+    def beam(self, a, b, wide, patch=DARK, high=None, shift=0, bottom=False, by="ends"):
         a, b = np.array(a, float), np.array(b, float)
         way = (b - a) / np.linalg.norm(b - a)
         side = np.cross(way, (0, 0, 1) if abs(way[2]) < 0.9 else (1, 0, 0))
@@ -116,20 +156,46 @@ class Model:
         up = np.cross(side, way)
         up *= (high or wide) / 2 / np.linalg.norm(up)
         ring = lambda c: [c - side - up, c + side - up, c + side + up, c - side + up]
-        self.solid(ring(a), ring(b), patch, shift, 1, bottom=bottom)
+        self.solid(ring(a), ring(b), patch, shift, 1, bottom=bottom, by=by, name="beam")
+
+    def post(self, t, n, top, wide, patch=DARK):
+        """Upright, its foot in the ground."""
+        self.beam((t, n, self.under(t, n, wide)), (t, n, top), wide, patch, by="low")
+
+    def plank_run(self, foot, toward, wide):
+        """A board from the floor of the cut to the lip of a bank, and a little past it. It lies on the ground at its
+        foot and at the first place that stops it as it comes down."""
+        foot, toward = np.array(foot, float), np.array(toward, float)
+        long = np.linalg.norm(toward - foot)
+        way = (toward - foot) / long
+        side = np.array([-way[1], way[0]]) * wide / 2
+        far = np.linspace(0, long, 121)
+        lies = np.max([self.lies(*(foot + far[:, None] * way + k * side).T) for k in (-1, -0.5, 0, 0.5, 1)], 0)
+        start = lies[0]
+        rise = (lies[12:] - start) / far[12:]
+        lip = 12 + rise.argmax()
+        end = min(far[lip] + 1.2, long)
+        line = lambda d: (*(foot + d * way), start + rise.max() * d + 0.03)
+        name = self.count
+        self.beam(line(0), line(end), wide, WARM, 0.3, bottom=True)
+        # Its foot rests, and so does its underside at the lip.
+        self.parts.pop()
+        self.part("plank run", name, [([name + 4 * i for i in range(4)], 0), ("lip", 0)])
 
     def drum(self, middle, radius, top, high, patch, sides=7):
         """A basket: wider at the rim, with earth in it."""
         a = np.arange(sides) * 2 * np.pi / sides
         ring = lambda r, z: np.stack([middle[0] + r * np.cos(a), middle[1] + r * np.sin(a), 0 * a + z], 1)
         p = np.concatenate([ring(radius, middle[2]), ring(top, middle[2] + high)])
+        start = self.count
         n = np.tile(np.stack([np.cos(a), np.sin(a), 0 * a], 1), (2, 1))
         l, t, r, b = patch
         uv = np.stack([l + np.tile(wave(np.arange(sides) * 9.0, r - l), 2), np.repeat([min(b, t + 14), t], sides)], 1)
         i = np.arange(sides)
         j = (i + 1) % sides
         self.add(p, n, uv, np.concatenate([np.stack([i, j, j + sides], 1), np.stack([i, j + sides, i + sides], 1)]))
-        self.heap((*middle[:2], middle[2] + high), top * 0.92, 0.3, LOAM, sides, 0)
+        self.part("basket", start, [(list(range(start, start + sides)), 1)])
+        self.heap((*middle[:2], middle[2] + high - 0.05), top * 0.92, 0.3, LOAM, sides, 0)
 
     def heap(self, foot, radius, high, patch, sides=8, land=0.8, seed=0):
         """Loose earth, tipped out."""
@@ -148,7 +214,9 @@ class Model:
             faces += [np.stack([i, j, j + sides], 1), np.stack([i, j + sides, i + sides], 1)]
         shade = np.zeros(len(p))
         shade[:sides] = land
+        start = self.count
         self.add(p, n, uv, np.concatenate(faces), 1, shade)
+        self.part("heap", start, [(list(range(start, start + sides)), 0 if not land else 1)])
 
     def level(self):
         corners, faces = np.concatenate(self.corners), np.concatenate(self.faces)
@@ -160,7 +228,15 @@ def yard(m, sides):
     """The trodden ground of the older sites, with its path to where a unit stands. Its edge fades into the land."""
     a = np.arange(sides) * 2 * np.pi / sides
     p = np.stack([24.9 * np.cos(a), 24.9 * np.sin(a), 0 * a + 0.4], 1)
-    m.add(p @ FRAME.T, (0, 0, 1), p @ YARD_PAINT + YARD_MIDDLE, [(0, i, i + 1) for i in range(1, sides - 1)])
+    uv = p @ YARD_PAINT + YARD_MIDDLE
+    m.add(p @ FRAME.T, (0, 0, 1), uv, [(0, i, i + 1) for i in range(1, sides - 1)])
+    # Its rim slopes to the land and takes the land's own paint.
+    rim = np.concatenate([p, p * (1.05, 1.05, 0) + (0, 0, LOW)])
+    i = np.arange(sides)
+    j = (i + 1) % sides
+    faces = np.concatenate([np.stack([i, j, j + sides], 1), np.stack([i, j + sides, i + sides], 1)])
+    m.add(rim @ FRAME.T, (0, 0, 1), np.tile(uv, (2, 1)), faces, 1, np.repeat([0, 1], sides))
+    m.ground = sum(map(len, m.faces))
 
 
 def yard_paint(corners):
@@ -195,7 +271,7 @@ def earth(m, rows, columns, west, east, rough=0.35):
     # The foot of a bank wanders over the ground.
     n[0] += 0.9 * np.sin(t[0] * 0.47 + 1) + 0.4 * np.sin(t[0] * 1.13)
     n[-1] -= 0.7 * (1 + np.sin(t[-1] * 0.6)) * edge[-1]
-    z = 0.34 + (z - 0.34) * edge
+    z = LOW + (z - LOW) * edge
     p = np.stack([t, n, z], 2)
     for i, (_, _, patch, light) in enumerate(rows[:-1]):
         strips.append((p[i : i + 2], patch, light, edge[i : i + 2], (i == 0, i == len(rows) - 2)))
@@ -216,6 +292,7 @@ def earth(m, rows, columns, west, east, rough=0.35):
         faces = np.concatenate([np.stack([k, k + 1, k + 1 + columns], 1), np.stack([k, k + 1 + columns, k + columns], 1)])
         shade = np.repeat(np.array(light, float)[:, None], columns, 1).ravel()
         m.add(q, normal.reshape(-1, 3), np.stack([u, v], 2), faces, shade, land.ravel())
+    m.ground = sum(map(len, m.faces))
 
 
 def courses(m, spans, n, foot, patch, batter=(0, 0), shift=0):
@@ -229,17 +306,22 @@ def courses(m, spans, n, foot, patch, batter=(0, 0), shift=0):
         m.block((a, b), n, (foot, top), patch, batter, shift + i)
 
 
-def cart(m, t, n, z, near):
+def cart(m, t, n):
+    z = m.under(t, n, 3, 0.05)
     m.solid([(t - 1.5, n - 0.9, z + 1), (t + 1.5, n - 0.9, z + 1), (t + 1.5, n + 0.9, z + 1), (t - 1.5, n + 0.9, z + 1)],
-            [(t - 1.9, n - 1.2, z + 2.2), (t + 1.9, n - 1.2, z + 2.2), (t + 1.9, n + 1.2, z + 2.2), (t - 1.9, n + 1.2, z + 2.2)], WARM)  # fmt: skip
+            [(t - 1.9, n - 1.2, z + 2.2), (t + 1.9, n - 1.2, z + 2.2), (t + 1.9, n + 1.2, z + 2.2), (t - 1.9, n + 1.2, z + 2.2)], WARM, by="any")  # fmt: skip
     m.heap((t, n, z + 2.1), 1.3, 0.8, CLAY, 6, 0)
-    m.beam((t + 1.5, n, z + 1.2), (t + 4.2, n, z + 0.3), 0.4, DARK)
-    a = np.arange(8 if near else 5) * 2 * np.pi / (8 if near else 5)
+    m.beam((t + 1.4, n, z + 1.2), (t + 4.2, n, m.under(t + 4.2, n, 0.4, -0.15)), 0.4, DARK)
+    sides = 8 if m.near else 5
+    a = np.arange(sides) * 2 * np.pi / sides - np.pi / 2
     for side in (-1.35, 1.35):
+        start = m.count
         wheel = np.stack([t + 1.15 * np.cos(a), 0 * a + n + side, z + 1.15 + 1.15 * np.sin(a)], 1)
         for out in (-0.15, 0.15):
             uv = np.stack([1190 + 6 * np.cos(a), 70 + 6 * np.sin(a)], 1)
             m.add(wheel + (0, out, 0), (0, out, 0), uv, [(0, i, i + 1) for i in range(1, len(a) - 1)])
+        m.part("wheel", start, [([start, start + sides], 1)])
+    m.beam((t, n - 1.35, z + 1.15), (t, n + 1.35, z + 1.15), 0.4)
 
 
 def cut(near):
@@ -261,19 +343,20 @@ def cut(near):
         (24.4, 0.34, SAND, (1, 1)),
     ]
     earth(m, rows, 23 if near else 9, 3.6, 2.2, 0.55)
-    m.beam((3.5, 9.3, 0.6), (-2.5, 18.4, 5.0), 1.9, WARM, 0.3)
-    m.beam((-15, 7.0, 3.4), (-10, 14.8, 0.8), 1.5, WARM, 0.3)
-    for t, n, z in [(-19, 4.6, 2.0), (-9, 5.2, 3.0), (12, 5.0, 2.8), (20, 4.4, 1.6), (-12, 18.8, 4.4), (8, 19.0, 4.4)]:
-        m.beam((t, n, z), (t, n, z + 2.9), 0.5, PLANKS)
+    m.plank_run((3.5, 9.3), (-3.2, 19.4), 1.9)
+    m.plank_run((-10, 13.6), (-16, 4.2), 1.5)
+    for t, n in [(-19, 4.6), (-9, 5.2), (12, 5.0), (20, 4.4), (-12, 18.8), (8, 19.0)]:
+        top = m.lies(t, n)[0] + 2.4
+        m.post(t, n, top, 0.5, PLANKS)
         if near:
-            m.beam((t - 1.1, n - 0.3, z + 2.3), (t + 1.1, n - 0.3, z + 2.3), 0.45, PLANKS, 0.35)
+            m.beam((t - 1.1, n - 0.3, top - 0.6), (t + 1.1, n - 0.3, top - 0.6), 0.45, PLANKS, 0.35, by="any")
     for t, n in [(9.5, 11.2), (11.6, 12.6), (12.2, 10.3)]:
-        m.drum((t, n, 0.5), 0.9, 1.25, 1.4, WARM, sides=7 if near else 5)
-    cart(m, -6.5, 11.2, 0.5, near)
+        m.drum((t, n, m.under(t, n, 1.8, 0.05)), 0.9, 1.25, 1.4, WARM, sides=7 if near else 5)
+    cart(m, -6.5, 11.2)
     m.heap((-17, -3.5, 0.38), 4.6, 3.0, CLAY, 9 if near else 6, seed=1)
     m.heap((-11.5, -1.6, 0.38), 3.2, 1.9, SAND, 8 if near else 6, seed=2)
-    m.heap((21, -3.0, 0.38), 3.6, 2.3, CLAY, 8 if near else 6, seed=4)
-    return m.level()
+    m.heap((19.4, -2.8, 0.38), 3.2, 2.2, CLAY, 8 if near else 6, seed=4)
+    return m
 
 
 def lining(near):
@@ -295,36 +378,36 @@ def lining(near):
     # Boards against the bank, held by posts and by props across the channel.
     long = 7 if near else 35 / 3
     for i, t in enumerate(np.arange(-17.5, 17, long)):
-        m.block((t, t + long), (16.6, 17.2), (0.5, 6.0), PLANKS, shift=i, foot=0.55)
+        m.block((t, t + long), (16.6, 17.2), (LOW, 6.0), PLANKS, shift=i, foot=0.55)
     for t in np.arange(-17.5, 18, 7):
-        m.beam((t, 16.3, 0.5), (t, 16.3, 7.0), 0.8)
-    m.beam((-18, 16.2, 5.2), (18, 16.2, 5.2), 0.6, DARK)
+        m.post(t, 16.3, 7.0, 0.8)
+    m.beam((-17.8, 16.2, 5.2), (17.8, 16.2, 5.2), 0.6, DARK)
     for t in (-14, -3.5, 7):
         m.beam((t, 16.3, 4.9), (t, 7.4, 4.4), 0.9, WARM, bottom=near)
-        m.beam((t, 7.4, 0.5), (t, 7.4, 4.8), 0.9, WARM)
+        m.post(t, 7.4, 4.8, 0.9, WARM)
     high = [1.8, 3.2, 3.2, 4.4, 4.4, 3.2, 3.2, 1.8]
-    courses(m, [(-18 + 4.2 * i, -13.8 + 4.2 * i, h) for i, h in enumerate(high)], (13.9, 15.9), 0.45, STONE)
+    courses(m, [(-18 + 4.2 * i, -13.8 + 4.2 * i, h) for i, h in enumerate(high)], (13.9, 15.9), LOW, STONE)
     high = [1.7, 3.0, 3.0, 3.0, 1.7, 3.0, 1.7]
-    courses(m, [(-19 + 5.2 * i, -13.8 + 5.2 * i, h) for i, h in enumerate(high)], (5.9, 7.6), 0.45, PALE, shift=9)
+    courses(m, [(-19 + 5.2 * i, -13.8 + 5.2 * i, h) for i, h in enumerate(high)], (5.9, 7.6), LOW, PALE, shift=9)
     # A haul ramp of boards at the lower end.
-    m.solid([(12, 9, 0.45), (22, 9, 0.45), (22, 12.6, 0.45), (12, 12.6, 0.45)],
+    m.solid([(12, 9, LOW), (22, 9, LOW), (22, 12.6, LOW), (12, 12.6, LOW)],
             [(12, 9, 0.7), (22, 9, 2.7), (22, 12.6, 2.7), (12, 12.6, 0.7)], WARM, turn=True)  # fmt: skip
     # The hoist: two legs that lean out over the channel, a stay and a block on its rope.
     for t in (-1.2, 5.0):
-        m.beam((t, 18.4, 4.6), (1.9, 12.2, 9.0), 1.0, PLANKS)
+        m.beam((t, 18.4, m.under(t, 18.4, 1.6, 0.6)), (1.9, 12.2, 9.0), 1.0, PLANKS, by="tip")
     m.beam((1.9, 12.2, 9.0), (1.9, 21.6, 2.6), 0.3, PALE)
-    m.beam((1.9, 12.0, 8.9), (1.9, 12.0, 3.4), 0.3, PALE)
-    m.block((0.4, 3.4), (11.1, 12.9), (2.0, 3.6), PALE)
+    m.beam((1.9, 12.0, 8.9), (1.9, 12.0, 3.4), 0.3, PALE, by="rope")
+    m.block((0.4, 3.4), (11.1, 12.9), (2.0, 3.6), PALE, by="any")
     # Stone waiting to be laid, and a heap still to go.
     for n in (-4.5, -2.1):
         for t in (-19, -15.6) if near else (-19,):
             m.block((t, t + (3 if near else 6.4)), (n, n + 2), (0.38, 1.68), PALE, shift=t)
-    m.block((-17.4, -14.4), (-3.4, -1.4), (1.68, 2.98), PALE)
+    m.block((-17.4, -14.4), (-3.4, -1.4), (1.65, 2.95), PALE, by="most")
     if near:
         m.block((-9.6, -7), (10.5, 12.2), (0.5, 1.9), PALE)
         m.block((-8.6, -6.2), (12.4, 13.7), (0.5, 1.7), PALE, shift=3)
-    m.heap((20.5, -3.2, 0.38), 3.8, 2.4, CLAY, 8 if near else 6, seed=4)
-    return m.level()
+    m.heap((19.4, -2.8, 0.38), 3.2, 2.2, CLAY, 8 if near else 6, seed=4)
+    return m
 
 
 def walls(near):
@@ -344,42 +427,102 @@ def walls(near):
     earth(m, rows, 19 if near else 9, 2.2, 1.2, 0.2)
     # The dry bed, paved as far as the plug.
     for i, t in enumerate(np.arange(-21, 6, 7)):
-        m.quad([(t, 7.8, 0.72), (t + 7, 7.8, 0.72), (t + 7, 17, 0.72), (t, 17, 0.72)], (0, 0, 1), STONE, (7, 9.2), open_=[0.7, 0.7, 0.45, 0.45], shift=i)
+        m.block((t, t + 7), (7.8, 17), (LOW, 0.72), STONE, shift=i)
     # The last gap steps down and up again between finished lengths.
     back = [(-19.4, -13.4, 10.6), (-13.4, -7.4, 10.6), (-7.4, -5.6, 8.6), (-5.6, -3.8, 6.6), (-3.8, -1.2, 4.8),
             (-1.2, 0.6, 7.0), (0.6, 2.2, 9.0), (2.2, 7.9, 10.6), (7.9, 13.6, 10.6), (13.6, 19.4, 10.6)]
-    courses(m, back, (15.8, 18.8), 0.4, STONE, (0.7, 0.2))
+    courses(m, back, (15.8, 18.8), LOW, STONE, (0.7, 0.2))
     for a, b in ((-19.7, -7.4), (2.2, 19.7)):
-        m.block((a, b), (16.1, 19.0), (10.6, 11.4), PALE, foot=0.9)
+        m.block((a, b), (16.1, 19.0), (10.55, 11.4), PALE, foot=0.9, by="most")
     for i, t in enumerate((-17.4, -10.2, 4.6, 11.4, 18)):
         ring = lambda n, z, w: [(t - w, n, z), (t + w, n, z), (t + w, 17, z), (t - w, 17, z)]
-        m.solid(ring(12.2, 0.45, 1.5), ring(15.2, 9.2, 1.2), PALE, i, 0.6)
-    courses(m, [(-23 + 7.7 * i, -15.3 + 7.7 * i, 2.5) for i in range(6)], (5.9, 7.8), 0.4, STONE, (0.2, 0.1), 5)
-    m.block((-23.2, 23.4), (5.7, 8.0), (2.5, 3.0), PALE, foot=0.9)
+        m.solid(ring(12.2, LOW, 1.5), ring(15.2, 9.2, 1.2), PALE, i, 0.6)
+    courses(m, [(-23 + 7.7 * i, -15.3 + 7.7 * i, 2.5) for i in range(6)], (5.9, 7.8), LOW, STONE, (0.2, 0.1), 5)
+    m.block((-23, 23.2), (5.7, 8.0), (2.45, 3.0), PALE, foot=0.9, by="most")
     # Earth and timber hold the channel shut.
-    m.solid([(6.6, 7.8, 0.5), (17.5, 7.8, 0.5), (17.5, 15.6, 0.5), (6.6, 15.6, 0.5)],
+    m.solid([(6.6, 7.8, LOW), (17.5, 7.8, LOW), (17.5, 15.6, LOW), (6.6, 15.6, LOW)],
             [(6.6, 7.8, 3.3), (11.0, 7.8, 3.3), (11.0, 15.6, 3.3), (6.6, 15.6, 3.3)], CLAY)  # fmt: skip
-    m.block((6.1, 6.7), (7.8, 15.4), (0.5, 3.9), PLANKS, foot=0.6)
+    m.block((6.1, 6.7), (7.8, 15.4), (LOW, 3.9), PLANKS, foot=0.6)
     for n in (8.4, 10.6, 12.8, 15.0):
-        m.beam((5.8, n, 0.5), (5.8, n, 4.9), 0.8, WARM)
+        m.post(5.8, n, 4.9, 0.8, WARM)
         if near:
             m.beam((5.7, n, 3.2), (2.9, n, 0.6), 0.5, WARM)
     # Scaffold before the gap, and a crane that lowers a block into it.
     for t in (-7.0, -2.5, 1.6):
-        m.beam((t, 14.2, 0.5), (t, 14.2, 9.4), 0.55, WARM)
+        m.post(t, 14.2, 9.4, 0.55, WARM)
     for z in (4.4, 7.6):
-        m.block((-7.6, 2.2), (13.8, 15.8), (z, z + 0.35), WARM)
-    m.beam((4.6, 17.6, 11.3), (4.6, 17.6, 13.4), 0.9, WARM)
-    m.beam((8.4, 17.6, 12.2), (-2.6, 17.6, 13.4), 0.8, PLANKS)
-    m.beam((-2.4, 17.6, 13.2), (-2.4, 17.6, 7.8), 0.3, PALE)
-    m.block((-3.7, -1.3), (16.8, 18.4), (6.4, 7.9), PALE)
-    for t, n, z in [(-18.5, -3.6, 0), (-15.2, -3.6, 0), (-17, -3.4, 1.3)]:
-        m.block((t, t + 3), (n, n + 2), (0.38 + z, 1.68 + z), PALE, shift=t)
-    return m.level()
+        m.block((-7.6, 2.2), (13.8, 16.6), (z, z + 0.35), WARM, by="any")
+    m.beam((4.6, 17.6, 11.3), (4.6, 17.6, 13.4), 0.9, WARM, by="low")
+    m.beam((8.4, 17.6, 12.2), (-2.6, 17.6, 13.4), 0.8, PLANKS, by="any")
+    m.beam((-2.4, 17.6, 13.2), (-2.4, 17.6, 7.8), 0.3, PALE, by="rope")
+    m.block((-3.7, -1.3), (16.8, 18.4), (6.4, 7.9), PALE, by="any")
+    for t, n, z in [(-18.5, -3.6, 0), (-15.2, -3.6, 0), (-17, -3.4, 1.27)]:
+        m.block((t, t + 3), (n, n + 2), (0.38 + z, 1.68 + z), PALE, shift=t, by="most" if z else "low")
+    return m
 
 
 def source(name):
     return subprocess.check_output(["git", "show", f"{SOURCE}:{PACK.as_posix()}/{name}"])
+
+
+def hull(p):
+    """The planes round a convex part, as normals and distances."""
+    p = np.unique(np.round(p, 3), axis=0)
+    i, j, k = np.array([(a, b, c) for a in range(len(p)) for b in range(a) for c in range(b)]).T
+    normal = np.cross(p[j] - p[i], p[k] - p[i])
+    size = np.linalg.norm(normal, axis=1)
+    normal, i = normal[size > 1e-3] / size[size > 1e-3, None], i[size > 1e-3]
+    off = (normal * p[i]).sum(1)
+    side = normal @ p.T - off[:, None]
+    # Written corners are rounded, so a face is flat to within a few hundredths.
+    one, other = (side < 0.02).all(1), (side > -0.02).all(1)
+    return np.concatenate([normal[one], -normal[other]]), np.concatenate([off[one], -off[other]])
+
+
+def contacts(name, corners, faces, model, slack=0.03):
+    """Every part must reach the ground, by itself or through others that do, on the corners that are written. A part
+    rests on a share of some of its corners' face, or on any place of it where the share is 0."""
+    p = corners["p"].astype(float) @ FRAME.T
+    ground = p[faces.reshape(-1, 3)[: model.ground].astype(int)]
+    hulls = [hull(p[where]) for _, where, _, _ in model.parts]
+    k = np.linspace(0, 1, 7)
+
+    def face(ring):
+        q = p[ring]
+        if len(ring) != 4:
+            return q
+        return np.array([span(span(q[0], q[1], u), span(q[3], q[2], u), v) for u in k for v in k])
+
+    def within(at, i):
+        normal, off = hulls[i]
+        return (at @ normal.T - off <= slack).all(1)
+
+    seats = []
+    for i, (what, where, rests, touches) in enumerate(model.parts):
+        # A part without named ends rests anywhere: on points all along it.
+        ring = lambda j: [where.start + 4 * a + j for a in range(4)]
+        whole = lambda: np.concatenate([span(face(ring(0)), face(ring(3)), u) for u in np.linspace(0, 1, 41)])
+        for at, share in rests:
+            at = whole() if at is None else whole()[49 * 14 :] if at == "lip" else face(at)
+            seats.append((i, at, share))
+        for tip in touches:
+            assert any(within(face(tip), o).any() for o in range(len(hulls)) if o != i), f"{name}: {what} {i} ends in the air"
+    held = {o: [(i, at, share, at[:, 2] <= heights(ground, at) + slack) for i, at, share in seats if i == o] for o in range(len(hulls))}
+    firm, grew = set(), True
+    while grew:
+        grew = False
+        for o in set(held) - firm:
+            fine = True
+            for _, at, share, on in held[o]:
+                on = on.copy()
+                for other in firm:
+                    on |= within(at, other)
+                fine &= on.any() and on.mean() >= share - 1e-9
+            if fine:
+                firm.add(o)
+                grew = True
+    loose = [f"{model.parts[o][0]} {o} at {p[model.parts[o][1]].mean(0).round(1).tolist()}" for o in sorted(set(held) - firm)]
+    assert not loose, f"{name}, {'near' if model.near else 'far'}: nothing holds {'; '.join(loose)}"
 
 
 def check(name, corners, faces, near, plot):
@@ -422,13 +565,15 @@ def build():
         levels = [make(near) for near in (True, False)]
         for on in ("land", "plot"):
             name, listed, reach, high = f"waterworks-{stage}-{on}", [], 0, 0
-            for near, (v, f) in zip((True, False), levels):
+            for model in levels:
+                near, (v, f) = model.near, model.level()
                 if on == "plot":
                     v = v.copy()
                     v["extra"] = 0  # nothing of the land shows on a plot
                     f = np.concatenate([f, (base_faces + len(v)).astype("<u2")])
                     v = np.concatenate([v, base])
                 check(name, v, f, near, on == "plot")
+                contacts(name, v, f, model)
                 listed.append({"corners": [len(out["mesh.v"]) // CORNER.itemsize, len(v)], "indices": [len(out["mesh.i"]) // 2, f.size]})
                 out["mesh.v"] += v.tobytes()
                 out["mesh.i"] += f.astype("<u2").tobytes()
