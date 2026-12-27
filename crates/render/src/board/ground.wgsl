@@ -23,6 +23,8 @@
 // Where a page lies in the store, one square a page and one block of them a fineness.
 @group(2) @binding(1) var ready: texture_2d<u32>;
 @group(2) @binding(2) var marks: texture_2d<f32>;
+// Which blocks of the marks have a line in them or half a block away.
+@group(2) @binding(3) var lines: texture_2d<f32>;
 
 const ACROSS = 62.35383;
 const DOWN = 54.;
@@ -674,12 +676,13 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
         let snow = smoothstep(line-.03,line+.04,lie.w+.03*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
-        // Rocks at a river's source on a hill take the stone of its own ground, and carry no snow.
+        // Rocks at a river's source on a Hill take the stone of its own ground, and carry no snow. That goes by the hex
+        // itself, or the side of a mountain by a Hill turns grey.
         let stone = mat3x3f(vec3(99.,101.,94.),vec3(127.,129.,118.),vec3(151.,153.,139.))*(b.x+b.y)
             +mat3x3f(vec3(120.,96.,72.),vec3(160.,130.,98.),vec3(188.,158.,122.))*b.z
             +mat3x3f(vec3(132.,135.,133.),vec3(158.,161.,158.),vec3(182.,185.,181.))*b.w;
         let low = mix(mix(stone[0],stone[1],smoothstep(.34,.42,shade)),stone[2],smoothstep(.82,.92,shade))/255.;
-        c = mix(c,mix(mix(s,w,snow),low,smoothstep(.4,.6,g.hills)),rock);
+        c = mix(c,mix(mix(s,w,snow),low,f32((info.z&3u) == HILLS)),rock);
     }
     // Dark strokes under, then own colour and pale ones over them, each with a little of its own.
     let bold = mix(.095*(b.x+b.y)+.03*b.z+.065*b.w,.13,rock)*(1.-.5*farm.cover);
@@ -902,6 +905,16 @@ fn hidden_line(p: vec3f) -> vec4f {
     let way = normalize(p-board.eye);
     // Low ground hides little: from a Hill the search is two or three steps long.
     let long = min(down/max(-way.z,.05),110.);
+    // Most ground has no line behind it, and a look at each block along the way tells.
+    let blocks = vec2f(textureDimensions(lines));
+    let begin = (p.xy-board.marks.xy)/board.marks.zw*blocks;
+    let along = way.xy*(long+4.)/board.marks.zw*blocks;
+    let looks = ceil(max(abs(along.x),abs(along.y)));
+    var some = 0.;
+    for (var i = .5; i < looks; i += 1.) {
+        some += textureLoad(lines,vec2i(clamp(begin+along*i/looks,vec2(0.),blocks-1.)),0).x;
+    }
+    if some == 0. { return vec4(0.); }
     let step_ = way*max(4.,long/20.);
     let steps = min(i32(ceil(long/4.)),20);
     var at = p;
