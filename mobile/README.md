@@ -200,9 +200,8 @@ On an Apple-silicon Mac with Xcode and Rust, `mobile/ios/screens/run.sh race cit
   words and layout another page already shows at both widths; `slow: true` takes it last.
   Pages that need a server on the Mac bring a `<name>-server.sh`
   (`run.sh` says when it is read). Helpers such as `playTurn()` are in `ScreenTour.swift`.
-- **To take only some pages in CI**, put a line of its own in the pull request's text before you push, such as
-  `Screens: research, race`. A page that `keeps` brings the pages it starts from. A name that is no page fails the run at
-  once. Without the line every page is taken.
+- Manual GitHub runs take the full tour. To check a subset locally, pass page names to
+  `mobile/ios/screens/run.sh`. A page that `keeps` brings the pages it starts from.
 - One width is taken after the other. The log ends with a summary: pictures taken, failed and not reached at each width, and
   the slowest pages. A failed or unreached page fails the run. In CI no page starts after 50 minutes
   (`LEGATUM_SCREENS_LIMIT`, in seconds), so what was taken is still uploaded.

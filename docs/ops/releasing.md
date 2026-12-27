@@ -171,7 +171,7 @@ notice.
    Issuer ID shown on that page. An existing key works too: its file is `AuthKey_<Key ID>.p8`, usually in
    `~/.appstoreconnect/private_keys/` on the Mac that last uploaded.
 3. Add the secrets and variables below (Settings → Secrets and variables → Actions).
-4. Run the workflow from `master`.
+4. For an authorized TestFlight release, run the workflow from `master` with **upload** checked and **screens_of** blank. Leave **upload** unchecked for an unsigned build.
 
 | Name | Kind | What it is |
 | --- | --- | --- |
