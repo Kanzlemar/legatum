@@ -748,39 +748,34 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
 }
 
 #[test]
-fn withdraw_exposed_wounded_founder_unless_the_city_is_falling() {
-    let target = Hex::new(HOME.q + 14, HOME.r);
-    let at = Hex::new(target.q - 1, target.r);
-    for (city_hp, soldier_hp, stays) in [(150, 55, false), (40, 55, true), (150, 80, true)] {
-        let mut v = veteran(
-            rome(3).city(50, ENEMY, target, 3).unit(
-                60,
-                ENEMY,
-                UnitKind::Spearman,
-                Hex::new(at.q, at.r - 1),
-            ),
-            1,
-            at,
-            soldier_hp,
-        )
-        .build();
-        v.cities.iter_mut().find(|c| c.pos == target).unwrap().hp = city_hp;
+fn wounded_rome_founder_avoids_lethal_garrison_but_can_take_empty_city() {
+    for guard in [false, true] {
+        let at = Hex::new(FALLEN.q - 1, FALLEN.r);
+        let mut b = rome(1).city(50, ENEMY, FALLEN, 3);
+        if guard {
+            b = b.unit(60, ENEMY, UnitKind::Spearman, FALLEN);
+        }
+        let mut v = veteran(b, 1, at, 20).build();
+        let city = v.cities.iter_mut().find(|c| c.pos == FALLEN).unwrap();
+        city.hp = 0;
+        city.visible = true;
         let mut p = hard(&v, 1);
         p.decisions.rome_opening_finish = 1;
         p.decisions.recover_hp = 55;
-        p.decisions.veteran_value_percent = 50;
         p.campaigns.rome_opening_target = Some(legatum_core::CityId(50));
         let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
-        assert_eq!(p.rome_founder_kept(u), Some(Kept::Siege));
-        assert_eq!(p.rome_wounded_fights_on(u), stays);
+        assert_eq!(p.rome_wounded_fights_on(u), !guard);
         p.plan_settlers();
-        if stays {
-            assert!(!p.has_acted(u.id), "{:?}", p.orders);
+        p.plan_military();
+        let to = walks(&p, 1).expect("a capture or withdrawal");
+        if guard {
+            assert!(
+                p.unit_exposure_key(u, to) < p.unit_exposure_key(u, at),
+                "{:?}",
+                p.orders
+            );
         } else {
-            let to = walks(&p, 1).expect("exposed veteran should withdraw");
-            assert!(p.unit_exposure_key(u, to) < p.unit_exposure_key(u, at));
-            p.plan_military();
-            assert_eq!(walks(&p, 1), Some(to));
+            assert_eq!(to, FALLEN);
         }
     }
 }
