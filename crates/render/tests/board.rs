@@ -910,6 +910,49 @@ fn a_ruin_gleams_only_in_sight() {
     assert!(remembered.iter().all(|&n| n == 0), "{remembered:?}");
 }
 
+/// A wood in sight sways and asks for the slow clock. A remembered one keeps still, and so does every one while the clock
+/// stands at 0, too far off to be seen moving, or out of view.
+#[test]
+fn a_wood_sways_only_in_sight() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let count = SIZE[0] * SIZE[1];
+    let known: Vec<bool> = (0..count).map(|i| i > 0).collect();
+    let (size, _) = shores(&known, 4., [0; 4]);
+    let inland = [255, 0, 90, 58].repeat((size[0] * size[1]) as usize);
+    let [x, y] = middle(5 * SIZE[0] + 5);
+    for live in [true, false] {
+        let tiles = vec![("Forest", live, 0); count as usize];
+        let packet = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+        let mut board = small_board(&gpu, &packet.to_string(), (size, inland.clone()));
+        gpu.packs(&mut board);
+        let mut look = |[x, y, zoom]: [f32; 3], seconds| {
+            board.set_view([x, y], zoom, 50., 0., [180., 120.]).unwrap();
+            (
+                gpu.picture_at(&mut board, [360, 240], seconds),
+                board.ambient(),
+            )
+        };
+        let near = [x, y, 2.4];
+        let (still, asked) = look(near, 0.);
+        assert_eq!(asked, 0, "a stopped clock");
+        for seconds in [3., 6.] {
+            let (then, asked) = look(near, seconds);
+            assert_eq!(asked, if live { 8 } else { 0 });
+            let changed = still.pixels().zip(then.pixels()).filter(|(a, b)| a != b);
+            let changed = changed.count();
+            assert!(
+                if live { changed > 5000 } else { changed == 0 },
+                "{changed}"
+            );
+        }
+        assert_eq!(look(near, 0.), (still, 0), "as it was");
+        assert_eq!(look([x, y, 0.12], 6.).1, 0, "too far off");
+        assert_eq!(look([x + 9000., y, 2.4], 6.).1, 0, "out of view");
+    }
+}
+
 /// What the page marks on a hex shows all over it, also where a wood stands, and on no other hex.
 #[test]
 fn a_wood_shows_the_marks_on_its_ground() {
