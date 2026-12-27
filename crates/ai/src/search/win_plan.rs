@@ -425,7 +425,11 @@ fn refine_research(
         .or_else(|| view.research.queue.first().copied());
 
     let our_top = scored[0].0;
-    if hard_top == Some(our_top) {
+    if hard_top == Some(our_top)
+        || (faction == Faction::Rome
+            && hard_top == Some(TechId::CodeOfLaws)
+            && crate::research::rome_emergency_laws(view))
+    {
         return;
     }
 
@@ -1807,6 +1811,59 @@ mod tests {
         let mut one_v = dv.clone();
         one_v.diplomacy.relations.retain(|r| r.between(me_t, t2));
         assert!(!accepted(&one_v), "1v1 war control keeps prior decline");
+    }
+
+    #[test]
+    fn roman_emergency_laws_survive_a_switch_and_a_queued_turn() {
+        use TechId::*;
+        let mut builder = ViewBuilder::new(40, 20)
+            .faction(Faction::Rome)
+            .known_techs(&[Writing, Currency, BronzeWorking, Irrigation]);
+        for id in 1..=6 {
+            builder = builder.city(id, ME, Hex::new(5 * id as i32, 5), 3);
+        }
+        let mut v = builder.build();
+        v.turn = 66;
+        v.economy.gold_per_turn.total = -10;
+        v.research
+            .available
+            .iter_mut()
+            .find(|o| o.tech == CodeOfLaws)
+            .unwrap()
+            .turns = Some(3);
+        for current in [Horsemanship, CodeOfLaws] {
+            v.research.current = Some(current);
+            v.research.queue = vec![current];
+            v.research.turns_left = Some(if current == CodeOfLaws { 3 } else { 4 });
+            for gold in [30, 100] {
+                v.economy.gold = gold;
+                let orders = if current == CodeOfLaws {
+                    vec![]
+                } else {
+                    vec![Order::SetResearchQueue {
+                        techs: vec![CodeOfLaws, IronWorking],
+                    }]
+                };
+                let result = refine_turn(
+                    &mut WinPlanMemory::default(),
+                    &v,
+                    orders,
+                    &OperationAllocation::default(),
+                );
+                let top = result
+                    .iter()
+                    .find_map(|o| match o {
+                        Order::SetResearchQueue { techs } => techs.first().copied(),
+                        _ => None,
+                    })
+                    .unwrap_or(current);
+                assert_eq!(
+                    top == CodeOfLaws,
+                    gold == 30,
+                    "{current:?} {gold} {result:?}"
+                );
+            }
+        }
     }
 
     #[test]

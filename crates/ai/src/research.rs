@@ -99,6 +99,43 @@ struct Signals {
     slow_science: bool,
 }
 
+/// Keep the same solvency decision in the scripted and win-plan passes.
+/// Only advance Laws if the upkeep saving can arrive before the first shortfall.
+pub(crate) fn rome_emergency_laws(v: &legatum_core::PlayerView) -> bool {
+    let Some(runway) = crate::funding::runway_of(v.economy.gold, v.economy.gold_per_turn.total)
+    else {
+        return false;
+    };
+    if v.turn > 100
+        || runway >= crate::funding::RUNWAY_FLOOR
+        || v.research.current.is_some_and(is_military_tech)
+        || v.players
+            .iter()
+            .any(|p| p.id == v.me && p.treatise.is_some())
+        || !v
+            .research
+            .available
+            .iter()
+            .any(|o| o.tech == TechId::CodeOfLaws && o.turns.is_some_and(|t| t <= runway as i32))
+    {
+        return false;
+    }
+    let rules = v.rule_experiments;
+    let cities = v
+        .cities
+        .iter()
+        .filter(|c| {
+            c.owner == v.me
+                && (!rules.provinces
+                    || c.detail
+                        .as_ref()
+                        .is_some_and(|d| d.disposition.is_annexed()))
+        })
+        .count() as i32;
+    let free = rules.city_upkeep_free() + data::CODE_OF_LAWS_FREE_CITIES;
+    rules.city_upkeep(cities) > rules.city_upkeep_with_free(cities, cities, free)
+}
+
 impl Planner<'_> {
     pub fn plan_research(&mut self) {
         if let Some(priority) = self.allocation.research_priority {
@@ -127,32 +164,10 @@ impl Planner<'_> {
             return;
         }
         let mut order = self.research_order();
-        // One more upkeep-free city can prevent a forced disband before the
-        // normal military research queue reaches Code of Laws.
         if self.faction == Faction::Rome
             && self.hard_defense()
-            && self.view().turn <= 100
-            && let Some(runway) = self.gold_runway()
-            && runway < self.runway_floor()
-            && r.available.iter().any(|o| {
-                o.tech == TechId::CodeOfLaws && o.turns.is_some_and(|t| t <= runway as i32)
-            })
             && let Some(i) = order.iter().position(|t| *t == TechId::CodeOfLaws)
-            && {
-                let rules = self.view().rule_experiments;
-                let cities = self
-                    .ctx
-                    .own_cities
-                    .iter()
-                    .filter(|c| {
-                        c.detail
-                            .as_ref()
-                            .is_some_and(|d| d.disposition.is_annexed())
-                    })
-                    .count() as i32;
-                let free = rules.city_upkeep_free() + data::CODE_OF_LAWS_FREE_CITIES;
-                rules.city_upkeep(cities) > rules.city_upkeep_with_free(cities, cities, free)
-            }
+            && rome_emergency_laws(self.view())
         {
             order[..=i].rotate_right(1);
         }
@@ -1060,12 +1075,15 @@ mod tests {
         use legatum_core::AiDifficulty;
         for (cities, gold, turns, difficulty, saves) in [
             (6, 30, 2, AiDifficulty::Hard, true),
+            (6, 30, 3, AiDifficulty::Hard, true),
+            (6, 5, 1, AiDifficulty::Hard, false),
+            (11, 30, 2, AiDifficulty::Hard, false),
             (5, 30, 2, AiDifficulty::Hard, false),
             (6, 40, 2, AiDifficulty::Hard, false),
             (6, 30, 4, AiDifficulty::Hard, false),
             (6, 30, 2, AiDifficulty::Normal, false),
         ] {
-            let mut builder = ViewBuilder::new(40, 20)
+            let mut builder = ViewBuilder::new(64, 20)
                 .faction(Faction::Rome)
                 .known_techs(&[Writing, Currency, BronzeWorking, Irrigation]);
             for i in 1..=cities {
@@ -1091,6 +1109,23 @@ mod tests {
             }
             p.plan_research();
             assert_eq!(queue_of(&p), expected);
+            if saves {
+                let active = v
+                    .research
+                    .available
+                    .iter()
+                    .map(|o| o.tech)
+                    .find(|t| is_military_tech(*t))
+                    .unwrap();
+                v.research.current = Some(active);
+                v.research.queue = vec![active];
+                let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+                p.difficulty = difficulty;
+                let original = p.research_order();
+                assert_ne!(original[0], CodeOfLaws);
+                p.plan_research();
+                assert_eq!(queue_of(&p), original);
+            }
         }
     }
 
