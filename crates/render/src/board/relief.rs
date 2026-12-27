@@ -234,25 +234,27 @@ mod tests {
 
     #[test]
     fn hills_run_on_over_the_side_they_share_and_come_down_before_any_other() {
-        let all = hills(|t| t % 5 != 0);
         let mut saddles = Vec::new();
-        for (tile, hill) in all.iter().enumerate() {
-            let Some(hill) = hill else { continue };
-            for e in 0..6 {
-                let next = noise::neighbor_index(tile, e, SIZE[0], SIZE[1]);
-                let next = next.and_then(|n| all[n].as_ref());
-                let (s, c) = (e as f32 * PI / 3.).sin_cos();
-                let mut top = 0f32;
-                for k in -18..=18 {
-                    let k = k as f32;
-                    let x = hill.middle[0] + SIDE * c - k * s;
-                    let y = hill.middle[1] + SIDE * s + k * c;
-                    let z = hill.at(x, y);
-                    let other = next.map_or(0., |n| n.at(x, y));
-                    assert!((z - other).abs() < 0.05, "{z} meets {other}");
-                    top = top.max(z);
+        for map in 0..40 {
+            let all = hills(|t| rnd(map, t as i64, 5) < 0.6);
+            for (tile, hill) in all.iter().enumerate() {
+                let Some(hill) = hill else { continue };
+                for e in 0..6 {
+                    let next = noise::neighbor_index(tile, e, SIZE[0], SIZE[1]);
+                    let next = next.and_then(|n| all[n].as_ref());
+                    let (s, c) = (e as f32 * PI / 3.).sin_cos();
+                    let mut top = 0f32;
+                    for k in -18..=18 {
+                        let k = k as f32;
+                        let x = hill.middle[0] + SIDE * c - k * s;
+                        let y = hill.middle[1] + SIDE * s + k * c;
+                        let z = hill.at(x, y);
+                        let other = next.map_or(0., |n| n.at(x, y));
+                        assert!((z - other).abs() < 0.05, "{z} meets {other}");
+                        top = top.max(z);
+                    }
+                    saddles.extend(next.map(|_| top));
                 }
-                saddles.extend(next.map(|_| top));
             }
         }
         // Between most hills the land stays high.
