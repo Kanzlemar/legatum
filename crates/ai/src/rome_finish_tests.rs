@@ -388,3 +388,68 @@ fn hard_rome_chains_opening_after_eliminating_first_victim() {
         "Hard Rome must select a reachable unwalled second capital after eliminating its first victim"
     );
 }
+
+#[test]
+fn only_secure_funded_single_city_hard_rome_trains_a_fifth_melee_before_war() {
+    for (faction, expanded, broke, attacked, train) in [
+        (Faction::Rome, false, false, false, true),
+        (Faction::Rome, true, false, false, false),
+        (Faction::Sparta, false, false, false, false),
+        (Faction::Rome, false, true, false, false),
+        (Faction::Rome, false, false, true, false),
+    ] {
+        let mut b = ViewBuilder::new(40, 24)
+            .faction(faction)
+            .city(1, ME, HOME, 3);
+        for (i, pos) in HOME.ring(1).into_iter().take(4).enumerate() {
+            b = b.unit(i as u32 + 1, ME, UnitKind::Spearman, pos);
+        }
+        if expanded {
+            b = b.city(2, ME, FAR, 2);
+        }
+        if attacked {
+            for (i, pos) in HOME.ring(2).into_iter().take(6).enumerate() {
+                b = b.unit(10 + i as u32, ENEMY, UnitKind::Spearman, pos);
+            }
+        }
+        let mut v = b.build();
+        v.economy.gold = if broke { 0 } else { 200 };
+        v.economy.gold_per_turn.total = if broke { -10 } else { 10 };
+        let mut p = hard(&v, 1);
+        assert!(p.rome_victim().is_none());
+        let capital = p.ctx.own_cities[0];
+        assert_eq!(
+            p.rome_opening_build(capital).is_some(),
+            train,
+            "{faction:?} {expanded} {broke} {attacked}"
+        );
+        p.difficulty = AiDifficulty::Normal;
+        assert!(p.rome_opening_build(capital).is_none());
+    }
+}
+
+#[test]
+fn roman_reinforcement_respects_located_rushers_and_small_lobbies() {
+    for (players, located) in [(4, false), (6, false), (6, true)] {
+        let mut b = ViewBuilder::new(40, 24)
+            .faction(Faction::Rome)
+            .city(1, ME, HOME, 3);
+        if located {
+            b = b.city(2, ENEMY, RIVAL, 3);
+        }
+        let mut v = b.build();
+        v.turn = 22;
+        v.players[ENEMY.0 as usize].faction = Faction::Sparta;
+        for id in 4..players {
+            let mut other = v.players[3].clone();
+            other.id = PlayerId(id);
+            other.team = TeamId(id);
+            v.players.push(other);
+        }
+        let mut p = hard(&v, 1);
+        p.decisions.rush_prior_turn = 45;
+        p.decisions.rival_radius = 12;
+        assert!(p.assessed_border_threat(HOME));
+        assert_eq!(p.border_threat(HOME, false), located || players <= 4);
+    }
+}

@@ -93,8 +93,14 @@ impl Planner<'_> {
     /// means walls and archers now"): a rush-capable neighbour by its public rules (more
     /// moves, cheaper strength, or infantry that ignore wounds) counts before it attacks.
     pub(crate) fn assessed_border_threat(&self, pos: Hex) -> bool {
+        self.border_threat(pos, true)
+    }
+
+    /// The Roman reinforcement decision still respects local evidence of a rush,
+    /// but an unlocated rival alone need not prevent training another defender.
+    pub(crate) fn border_threat(&self, pos: Hex, include_unplaced: bool) -> bool {
         let prior = self.hard_defense();
-        if self.rush_walls_threat(pos) {
+        if self.rush_threat(pos, include_unplaced) {
             return true;
         }
         self.opponents.is_some_and(|model| {
@@ -115,7 +121,12 @@ impl Planner<'_> {
     /// the Walls tech, a shooter and Walls come before the second Settler (playtest proxy:
     /// a Mongols conqueror declared on turns 12-35 and Hard's first Walls came on 34-59).
     /// Once its cities are known, only our cities within 12 of them stay on the list.
+    #[cfg(test)]
     pub(crate) fn rush_walls_threat(&self, pos: Hex) -> bool {
+        self.rush_threat(pos, true)
+    }
+
+    fn rush_threat(&self, pos: Hex, include_unplaced: bool) -> bool {
         if !self.hard_defense() {
             return false;
         }
@@ -158,7 +169,7 @@ impl Planner<'_> {
                 if known.is_empty() {
                     // Unplaced: only the capital, and only in a small lobby where every
                     // rival is a neighbour (or through the rush window).
-                    (v.players.len() <= 4 || window) && capital
+                    (v.players.len() <= 4 || (include_unplaced && window)) && capital
                 } else {
                     known
                         .iter()

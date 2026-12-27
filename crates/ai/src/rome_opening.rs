@@ -118,12 +118,17 @@ impl Planner<'_> {
         let seeking = self.sparta_opening_seeking() && city.is_capital;
         if !(self.rome_opening_active() || seeking)
             || self.view().turn > self.rome_opening_last_turn() - 10
-            || self.rome_opening_melee().len() >= self.rome_opening_melee_goal()
             || (self.faction == Faction::Rome && !city.is_capital && city.population < 3)
         {
             return None;
         }
-        city.detail
+        let melee = self.rome_opening_melee().len();
+        let goal = self.rome_opening_melee_goal();
+        if melee > goal || (melee == goal && goal != 4) {
+            return None;
+        }
+        let (unit, item) = city
+            .detail
             .as_ref()?
             .options
             .iter()
@@ -137,8 +142,26 @@ impl Planner<'_> {
                 }
                 _ => None,
             })
-            .max_by_key(|(unit, _)| data::unit_stats(*unit).strength)
-            .map(|(_, item)| item)
+            .max_by_key(|(unit, _)| data::unit_stats(*unit).strength)?;
+        // Only a secure, solvent Roman capital may add the fifth soldier
+        // before a victim is chosen. Keep the existing rules below the goal.
+        if melee == goal
+            && !(self.faction == Faction::Rome
+                && city.is_capital
+                && self.ctx.own_cities.len() == 1
+                && self.ctx.own_cities[0].id == city.id
+                && self.ctx.threat[0] == 0
+                && !self.border_threat(city.pos, false)
+                && self.threat_exposure(city) < 2
+                && self.conqueror_alarm(city) <= self.local_defense(city)
+                && !self.troop_unfunded(0, city, unit)
+                && self
+                    .planned_runway(1)
+                    .is_none_or(|r| r >= self.runway_floor()))
+        {
+            return None;
+        }
+        Some(item)
     }
 
     pub(crate) fn choose_rome_opening(&mut self) {
