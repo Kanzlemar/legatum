@@ -5457,12 +5457,21 @@ fn rome_opening_skips_camp_detours_but_keeps_immediate_attacks() {
     use crate::fixture::{ENEMY, ME, ViewBuilder, planner};
     use legatum_core::{AiDifficulty, CityId, PlayerId, view::BarbarianCampView};
     let camp = Hex::new(18, 8);
-    for (distance, walls, attack) in [(3, false, false), (3, true, true), (2, false, true)] {
+    let side = Hex::new(10, 15);
+    let beyond = Hex::new(24, 8);
+    for (distance, target, walls, pursue_camp) in [
+        (3, side, false, false),
+        (6, side, false, false),
+        (3, side, true, true),
+        (2, side, false, true),
+        (3, beyond, false, true),
+        (6, beyond, false, true),
+    ] {
         let home = Hex::new(10, 8);
         let mut v = ViewBuilder::new(48, 24)
             .faction(Faction::Rome)
             .city(1, ME, home, 3)
-            .city(2, ENEMY, Hex::new(10, 15), 3)
+            .city(2, ENEMY, target, 3)
             .unit(2, ME, UnitKind::Spearman, home)
             .unit(1, ME, UnitKind::Spearman, Hex::new(18 - distance, 8))
             .unit(3, PlayerId::BARBARIAN, UnitKind::Spearman, camp)
@@ -5485,9 +5494,32 @@ fn rome_opening_skips_camp_detours_but_keeps_immediate_attacks() {
         p.rome_barbarian_xp_hunt(&[u]);
         assert_eq!(
             p.has_acted(u.id),
-            attack,
-            "{distance} {walls} {:?}",
+            pursue_camp,
+            "{distance} {target:?} {walls} {:?}",
             p.orders
         );
+        p.march_rome_opening(&[u]);
+        let to = p
+            .orders
+            .iter()
+            .find_map(|o| match o {
+                Order::MoveUnit { unit, to } | Order::MoveUnitPath { unit, to, .. }
+                    if *unit == u.id =>
+                {
+                    Some(*to)
+                }
+                _ => None,
+            })
+            .expect("recruit should march or attack");
+        if distance == 2 {
+            assert_eq!(to, camp);
+        } else {
+            let goal = if pursue_camp { camp } else { target };
+            assert!(
+                to.distance(goal) < u.pos.distance(goal),
+                "{distance} {goal:?} {:?}",
+                p.orders
+            );
+        }
     }
 }
