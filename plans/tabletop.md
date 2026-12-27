@@ -61,7 +61,8 @@ and judge the normal view, the unit size and the controls. The full set of looks
 ## The packs of solid models
 
 The packs are in `assets/tabletop/`, and only a build with 3D copies them into the site. `app/src/assets/PROVENANCE.md` says how each
-was made; the scripts that make them are not in the repository yet. What shows until a pack has loaded: `plans/map-surface.md`,
+was made. Of the scripts that make them, only those of the natural wonders built since 27 December 2026 are here
+(`tools/art/tabletop/natural_wonders.py`): they build a wonder anew inside its finished pack. What shows until a pack has loaded: `plans/map-surface.md`,
 "Reproduce locally".
 
 Some units have their own figure in 2D but stand as the common one in 3D, with their badge to tell them apart
@@ -80,6 +81,9 @@ The page combines those requests with water on its existing slow idle tick.
 Foot soldiers and riders breathe at slightly different rates. The renderer makes two variations of their standing pose
 when the pack loads. Both leave the legs and stone untouched. Guns, vehicles, ships and the rigid mounts stay still.
 A follow-up can give each class its own authored standing clip.
+
+A wonder's falling water runs down its model, and its spray (`spray.rs`) hangs over the foot of the falls; both go by the same
+clock, and only where the seat sees the hex now. Far off neither can be seen to move, so neither asks for frames.
 
 Visible water keeps the shared 8 Hz cadence. On a dry board, a breathing figure requests only 4 Hz on that
 same clock. A page without a visible effect can rest.
