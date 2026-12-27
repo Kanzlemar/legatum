@@ -30,7 +30,7 @@
 //! operations.
 
 use crate::campaign::Campaign;
-use crate::opportunity::legal_declaration;
+use crate::opportunity::clean_declaration;
 use crate::plan::PlanKind;
 use crate::scripted::Planner;
 use legatum_core::view::{CityView, UnitView};
@@ -873,7 +873,7 @@ impl Planner<'_> {
         let mut blocked = op.blocked_turns;
         let mut declared = at_war;
         if phase != Phase::Assemble && !at_war {
-            if legal_declaration(v, against) {
+            if clean_declaration(v, against) {
                 if !self
                     .orders
                     .iter()

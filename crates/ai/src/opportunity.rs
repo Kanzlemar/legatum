@@ -81,6 +81,12 @@ pub(crate) fn legal_declaration(v: &PlayerView, team: TeamId) -> bool {
     })
 }
 
+/// Whether our team may start an offensive war on `team` without committing an unforced
+/// GPT-debt betrayal (`legal_declaration` and not vetoed by `gpt_war_betrayal_veto`).
+pub(crate) fn clean_declaration(v: &PlayerView, team: TeamId) -> bool {
+    legal_declaration(v, team) && !crate::diplomacy::gpt_war_betrayal_veto(v, team)
+}
+
 fn garrison_at(v: &PlayerView, at: Hex) -> Option<UnitId> {
     v.units
         .iter()
@@ -179,7 +185,7 @@ impl Planner<'_> {
         let mut best: Option<Strike> = None;
         for team in teams {
             let at_war = v.teams_at_war(v.team, team);
-            if !at_war && !legal_declaration(v, team) {
+            if !at_war && !clean_declaration(v, team) {
                 continue;
             }
             // No unit of ours could join a strike on any of its cities: nothing to evaluate

@@ -158,7 +158,7 @@ impl Planner<'_> {
                 !city.owner.is_barbarian()
                     && !v.same_team(v.me, city.owner)
                     && (v.at_war(v.me, city.owner)
-                        || crate::opportunity::legal_declaration(v, v.team_of(city.owner)))
+                        || crate::opportunity::clean_declaration(v, v.team_of(city.owner)))
                     && self.rome_opening_melee().iter().any(|u| {
                         self.ctx.reachable(u.pos, city.pos)
                             || city

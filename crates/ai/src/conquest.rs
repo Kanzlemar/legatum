@@ -1,7 +1,7 @@
 //! A funded, local campaign for shipped Hard. All evidence comes from PlayerView.
 //! Observed troop positions and city damage provide continuity without hidden state.
 use crate::{analysis::threat_power, scripted::Planner};
-use legatum_core::{Faction, Order, TeamId, UnitKind, path::find_path_by_index, view::CityView};
+use legatum_core::{Faction, TeamId, UnitKind, path::find_path_by_index, view::CityView};
 
 impl Planner<'_> {
     pub(crate) fn conquest_city(&self) -> Option<&CityView> {
@@ -115,11 +115,7 @@ impl Planner<'_> {
             {
                 continue;
             }
-            let legal_war = v.diplomacy.actions.iter().any(|a| {
-                matches!(a.order, Order::DeclareWar { against, breach: false }
-                    if against == v.team_of(c.owner))
-                    && a.blocked_reason.is_none()
-            });
+            let legal_war = crate::opportunity::clean_declaration(v, v.team_of(c.owner));
             if v.same_team(v.me, c.owner)
                 || !(v.at_war(v.me, c.owner) || legal_war)
                 || !self.assessed_conquest_allowed(c)
@@ -442,7 +438,7 @@ impl Planner<'_> {
 mod tests {
     use super::*;
     use crate::fixture::{ENEMY, ME, ViewBuilder, off};
-    use legatum_core::{AiDifficulty, CityId, PlayerView};
+    use legatum_core::{AiDifficulty, CityId, Order, PlayerView};
 
     fn hard(v: &PlayerView) -> Planner<'_> {
         let mut p = crate::fixture::planner(v, 7);

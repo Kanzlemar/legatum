@@ -727,12 +727,42 @@ impl Planner<'_> {
             .min(available)
     }
 
+    /// Whether `other` is currently our active military / invasion target: our routed war plan
+    /// (`Campaign`, `Contain`, or `Snipe`), running offensive `Operation` (`Strike` or `Pin` war
+    /// plan), active `Campaign`, `diplomatic_target`, live `strike_against`, or Sparta expedition
+    /// target. Used to prevent lending lump Gold or gifting coalition Gold to a team we are
+    /// preparing to invade or contain.
+    pub(crate) fn is_active_invasion_target(&self, other: TeamId) -> bool {
+        let v = self.view();
+        if self.routed_plan().and_then(|p| p.kind.war_target()) == Some(other) {
+            return true;
+        }
+        if self.operation().and_then(|op| op.plan().war_target()) == Some(other) {
+            return true;
+        }
+        if self.campaigns.active.as_ref().is_some_and(|c| {
+            v.cities
+                .iter()
+                .any(|city| city.id == c.target && v.team_of(city.owner) == other)
+        }) {
+            return true;
+        }
+        if self.diplomatic_target() == Some(other)
+            || self.strike_against(other).is_some()
+            || self.sparta_expedition_target() == Some(other)
+        {
+            return true;
+        }
+        false
+    }
+
     /// Whether this AI is willing to lend lump-sum Gold for 30-turn GPT to `other`.
     pub(crate) fn loan_allowed(&self, other: TeamId) -> bool {
         let v = self.view();
         if self.endangered()
             || !self.active_war_teams().is_empty()
             || v.economy.bankruptcy.is_some()
+            || self.is_active_invasion_target(other)
         {
             return false;
         }
@@ -1151,7 +1181,11 @@ impl Planner<'_> {
                 && let Some(&other) = teams
                     .iter()
                     .enumerate()
-                    .filter(|&(_, &t)| !self.no_gold_between(t) && !self.resource_sell_refused(t))
+                    .filter(|&(_, &t)| {
+                        !self.no_gold_between(t)
+                            && !self.resource_sell_refused(t)
+                            && !self.is_active_invasion_target(t)
+                    })
                     // Favor nearby suppliers. Rotate equally good choices so the first
                     // seat doesn't receive every request for an unknown harvest.
                     .min_by_key(|&(i, &t)| {
@@ -1198,7 +1232,10 @@ impl Planner<'_> {
                     }
                 };
                 for &other in &teams {
-                    if self.no_gold_between(other) || self.borders_threat(other, Threat::Open) {
+                    if self.no_gold_between(other)
+                        || self.borders_threat(other, Threat::Open)
+                        || self.is_active_invasion_target(other)
+                    {
                         continue;
                     }
                     let has_spare = v.players.iter().any(|p| {
@@ -1552,6 +1589,7 @@ impl Planner<'_> {
             .filter(|&t| {
                 t != v.team
                     && Some(t) != target
+                    && !self.is_active_invasion_target(t)
                     && !v.teams_at_war(v.team, t)
                     && !declaring.contains(&t)
                     && v.players.iter().any(|p| {
@@ -4804,6 +4842,299 @@ mod tests {
         assert!(
             wants_with_memory || !wants_stale,
             "1-turn remembered threat must never reduce willingness to accept a fresh Peace offer"
+        );
+    }
+
+    #[test]
+    fn loan_and_quote_refuse_active_campaign_and_strike_target_while_lending_to_friend() {
+        let mut s = peaceful_deals_game(3);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        // Ensure all three seats use Gold (avoid random Inca seat) and have positive net GPT.
+        s.players[0].faction = Faction::Sparta;
+        s.players[1].faction = Faction::Rome;
+        s.players[2].faction = Faction::Rome;
+        for city in s.cities.values_mut() {
+            city.buildings.insert(legatum_core::BuildingKind::Market);
+            city.buildings.insert(legatum_core::BuildingKind::Bank);
+        }
+        let p1_city = s.cities.values().find(|c| c.owner == p1).unwrap().id;
+        // Equal armies so neither neighbor trips `borders_threat(Threat::Open)`.
+        let mut v = player_view(&s, p0);
+        for p in &mut v.players {
+            p.army = 100;
+        }
+        for st in &mut v.standings {
+            st.vp = 2;
+        }
+
+        // 1a. Active routed Campaign against Team 1: refuse lump-Gold loan in both quote & live.
+        let mut p_campaign = planner(&v);
+        p_campaign.difficulty = legatum_core::AiDifficulty::Hard;
+        p_campaign.plan_routing = true;
+        p_campaign.campaigns.plan.active = Some(crate::plan::Plan {
+            kind: crate::plan::PlanKind::Campaign {
+                against: TeamId(1),
+                target: p1_city,
+            },
+            start_turn: v.turn,
+            review_turn: v.turn + 10,
+            reserve: 0,
+            value: 50,
+            terms: Vec::new(),
+            breach: false,
+            misses: 0,
+        });
+        assert!(
+            !p_campaign.loan_allowed(TeamId(1)),
+            "must not allow lump-Gold loan to active Campaign target"
+        );
+        assert_eq!(
+            p_campaign.suggest_deal_gold(TeamId(1), TreatyKind::Trade, 3, 500, 500),
+            DealSuggestion::Accepted {
+                gold: 0,
+                affordable: true,
+            },
+            "quote must lend 0 lump Gold to active Campaign target"
+        );
+        // Positive control: non-target peaceful friend Team 2 still receives a lump-Gold loan.
+        assert!(
+            p_campaign.loan_allowed(TeamId(2)),
+            "control: non-target friend Team 2 remains eligible for a loan"
+        );
+        let friend_quote = p_campaign.suggest_deal_gold(TeamId(2), TreatyKind::Trade, 3, 500, 500);
+        let DealSuggestion::Accepted {
+            gold: friend_gold,
+            affordable: true,
+        } = friend_quote
+        else {
+            panic!("expected friend loan quote, got {friend_quote:?}");
+        };
+        assert!(
+            friend_gold < 0,
+            "control: non-target friend should be quoted a positive lump-Gold loan, got {friend_gold}"
+        );
+
+        // Verify live `plan_diplomacy` parity against both Team 1 (declined) and Team 2 (accepted).
+        let s_live = s.clone();
+        let mut orders = std::collections::BTreeMap::new();
+        orders.insert(
+            p1,
+            vec![Order::ProposeTreaty {
+                to: TeamId(0),
+                kind: TreatyKind::Trade,
+                gold: -50,
+                gold_per_turn: 3,
+                food_per_turn: 0,
+                resources: Vec::new(),
+            }],
+        );
+        orders.insert(
+            p2,
+            vec![Order::ProposeTreaty {
+                to: TeamId(0),
+                kind: TreatyKind::Trade,
+                gold: friend_gold,
+                gold_per_turn: 3,
+                food_per_turn: 0,
+                resources: Vec::new(),
+            }],
+        );
+        let (s_live, _) = rules::resolve_turn(&s_live, &orders);
+        let mut v_live = player_view(&s_live, p0);
+        for p in &mut v_live.players {
+            p.army = 100;
+        }
+        for st in &mut v_live.standings {
+            st.vp = 2;
+        }
+        let prop1 = v_live
+            .diplomacy
+            .proposals
+            .iter()
+            .find(|prop| prop.from == TeamId(1))
+            .expect("incoming trade from Team 1")
+            .id;
+        let prop2 = v_live
+            .diplomacy
+            .proposals
+            .iter()
+            .find(|prop| prop.from == TeamId(2))
+            .expect("incoming trade from Team 2")
+            .id;
+        let mut p_live = planner(&v_live);
+        p_live.difficulty = legatum_core::AiDifficulty::Hard;
+        p_live.plan_routing = true;
+        p_live.campaigns.plan.active = Some(crate::plan::Plan {
+            kind: crate::plan::PlanKind::Campaign {
+                against: TeamId(1),
+                target: p1_city,
+            },
+            start_turn: v_live.turn,
+            review_turn: v_live.turn + 10,
+            reserve: 0,
+            value: 50,
+            terms: Vec::new(),
+            breach: false,
+            misses: 0,
+        });
+        p_live.plan_diplomacy();
+        assert!(
+            p_live.orders.iter().any(|o| matches!(
+                o,
+                Order::RespondToProposal {
+                    proposal,
+                    accept: false,
+                    ..
+                } if *proposal == prop1
+            )),
+            "live plan_diplomacy must decline lump-Gold loan to active Campaign target: {:?}",
+            p_live.orders
+        );
+        assert!(
+            p_live.orders.iter().any(|o| matches!(
+                o,
+                Order::RespondToProposal {
+                    proposal,
+                    accept: true,
+                    ..
+                } if *proposal == prop2
+            )),
+            "live plan_diplomacy must accept quoted lump-Gold loan to non-target friend: {:?}",
+            p_live.orders
+        );
+
+        // 1b. Running OperationKind::Strike against Team 1 (no routed plan): also refused.
+        let mut p_strike = planner(&v);
+        p_strike.difficulty = legatum_core::AiDifficulty::Hard;
+        p_strike.campaigns.operation = Some(crate::operation::Operation::new(
+            crate::operation::OperationKind::Strike {
+                against: TeamId(1),
+                target: p1_city,
+                buy: false,
+            },
+            v.turn,
+            10,
+            8,
+        ));
+        assert!(
+            !p_strike.loan_allowed(TeamId(1)),
+            "must not allow lump-Gold loan to active OperationKind::Strike target"
+        );
+        assert_eq!(
+            p_strike.suggest_deal_gold(TeamId(1), TreatyKind::Trade, 10, 500, 500),
+            DealSuggestion::Accepted {
+                gold: 0,
+                affordable: true,
+            },
+            "quote must lend 0 lump Gold to active Strike target"
+        );
+        assert!(
+            p_strike.loan_allowed(TeamId(2)),
+            "non-target friend remains eligible while Strike targets Team 1"
+        );
+        let _ = &mut s;
+    }
+
+    #[test]
+    fn coalition_gift_skips_active_campaign_and_strike_target_while_gifting_partner() {
+        let mut s = peaceful_deals_game(4);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p1_city = s.cities.values().find(|c| c.owner == p1).unwrap().id;
+        // Team 3 is the runaway VP leader; Teams 0, 1, and 2 are all at War with Team 3,
+        // and at Peace with each other.
+        let d = s.diplomacy.as_mut().unwrap();
+        for r in &mut d.relations {
+            if r.between(TeamId(0), TeamId(3))
+                || r.between(TeamId(1), TeamId(3))
+                || r.between(TeamId(2), TeamId(3))
+            {
+                r.state = RelationState::War;
+                r.effective_turn = 1;
+            }
+        }
+        s.turn = GIFT_EVERY_TURNS * 2;
+        let mut v = player_view(&s, p0);
+        v.economy.gold = 600;
+        v.economy.gold_per_turn.total = 40;
+        for st in &mut v.standings {
+            st.vp = if st.team == TeamId(3) { st.target } else { 1 };
+        }
+        // Make Team 1 strictly weaker than Team 2 so Team 1 would be chosen first by strength.
+        for p in &mut v.players {
+            p.army = match p.team {
+                TeamId(1) => 10,
+                TeamId(2) => 20,
+                _ => 100,
+            };
+        }
+
+        // Control: with no active invasion against Team 1, weakest partner Team 1 receives the gift.
+        let mut p_control = planner(&v);
+        p_control.difficulty = legatum_core::AiDifficulty::Hard;
+        assert!(
+            matches!(
+                p_control.plan_coalition_gift(&[]),
+                Some(Order::GiveGold {
+                    to: PlayerId(1),
+                    ..
+                })
+            ),
+            "control: weakest coalition partner Team 1 gets the gift when not targeted"
+        );
+
+        // Active routed Campaign targeting Team 1 -> skip Team 1, gift Team 2 instead.
+        let mut p_campaign = planner(&v);
+        p_campaign.difficulty = legatum_core::AiDifficulty::Hard;
+        p_campaign.plan_routing = true;
+        p_campaign.campaigns.plan.active = Some(crate::plan::Plan {
+            kind: crate::plan::PlanKind::Campaign {
+                against: TeamId(1),
+                target: p1_city,
+            },
+            start_turn: v.turn,
+            review_turn: v.turn + 10,
+            reserve: 0,
+            value: 50,
+            terms: Vec::new(),
+            breach: false,
+            misses: 0,
+        });
+        assert!(
+            matches!(
+                p_campaign.plan_coalition_gift(&[]),
+                Some(Order::GiveGold {
+                    to: PlayerId(2),
+                    ..
+                })
+            ),
+            "coalition GiveGold must skip active Campaign target Team 1 and gift Team 2"
+        );
+
+        // Running OperationKind::Strike targeting Team 1 -> skip Team 1, gift Team 2 instead.
+        let mut p_strike = planner(&v);
+        p_strike.difficulty = legatum_core::AiDifficulty::Hard;
+        p_strike.campaigns.operation = Some(crate::operation::Operation::new(
+            crate::operation::OperationKind::Strike {
+                against: TeamId(1),
+                target: p1_city,
+                buy: false,
+            },
+            v.turn,
+            10,
+            8,
+        ));
+        assert!(
+            matches!(
+                p_strike.plan_coalition_gift(&[]),
+                Some(Order::GiveGold {
+                    to: PlayerId(2),
+                    ..
+                })
+            ),
+            "coalition GiveGold must skip active Strike target Team 1 and gift Team 2"
         );
     }
 }

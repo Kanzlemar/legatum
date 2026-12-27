@@ -323,7 +323,7 @@ impl Planner<'_> {
             || city.owner.is_barbarian()
             || city.walls
             || (!v.at_war(v.me, city.owner)
-                && !crate::opportunity::legal_declaration(v, v.team_of(city.owner)))
+                && !crate::opportunity::clean_declaration(v, v.team_of(city.owner)))
             || v.turn > self.decisions.chain_press_turn as u32
         {
             return false;
