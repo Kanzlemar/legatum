@@ -343,7 +343,9 @@ impl Mountain {
             let (d, [x, y], _) = off(edge, at);
             let pull =
                 (1. - (d - far) / (0.4 * far + 0.001)).max(0.) * (1. - smooth([26., HEX_SIZE], d));
-            way = [way[0] + pull * x, way[1] + pull * y];
+            // On the edge itself there is no way in, and what is left of one is chance.
+            let sure = pull * d.min(1.);
+            way = [way[0] + sure * x, way[1] + sure * y];
             all += pull;
         }
         let way = way.map(|v| side * v / all);
@@ -458,9 +460,7 @@ mod tests {
                     let wet = bit(i, e) || bit(near, e + 3);
                     for at in edge(i, e) {
                         let (here, there) = (high(i, at), high(near, at));
-                        // At the worst 0.22, and more than 0.02 at one place in 300. No gap opens: the drawn ground takes
-                        // both hexes' edges from one row of heights.
-                        assert!((here - there).abs() < 0.25, "{i} {e}: {here} {there}");
+                        assert!((here - there).abs() < 0.005, "{i} {e}: {here} {there}");
                         assert!(!wet || here == 0.);
                     }
                 }

@@ -4,10 +4,11 @@
   small program that includes those files and shades their heights on the processor compiles and draws in seconds, while the
   board's own pictures wait for a build of the whole engine.
 - **Two hexes must work out one height on the edge they share, from what each knows.** Each asks only about its own six
-  neighbours. Three things broke that: a crest long enough to reach a hex that doesn't know its mountain (each set of crests now
+  neighbours. Four things broke that: a crest long enough to reach a hex that doesn't know its mountain (each set of crests now
   ends at a fixed distance), a distance to an edge that only one of the two can see (now capped at one hex side), and the
-  direction to the nearest edge, which flips halfway between two (edges about as near are now blended). The test that walks every
-  edge of 40 random maps found all three, and none showed in a picture.
+  direction to the nearest edge, which flips halfway between two (edges about as near are now blended) and is left to rounding on
+  the edge itself (it now fades out there). The test that walks every edge of 40 random maps found all four, and none showed in
+  a picture. For a while its limit was loosened to let the last one by: look for the cause first.
 - **Gullies need the slope under them, not a noise of their own.** Stripes laid along the way down, in patches that melt into
   each other, fork like real ones. Noise that ignores the slope only looks rough.
 - **A crest across a hex edge hides the border line painted there.** Counting sight lines on random maps showed it: at a lean of
