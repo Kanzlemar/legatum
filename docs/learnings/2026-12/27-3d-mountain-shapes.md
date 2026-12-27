@@ -13,3 +13,5 @@
 - **A crest across a hex edge hides the border line painted there.** Counting sight lines on random maps showed it: at a lean of
   50 degrees the first ranges hid 31% of the line between two mountains, where the old cones hid 16%. Lower passes and valley
   floors that climb more brought it to 24%. Lower passes still would hide 18%, but the range then falls apart into cones.
+  So the ground now shows a line it hides (`hidden_line` in `ground.wgsl`), by following the line of sight on behind it. That has
+  to look where the sight comes out of the ground as well as where it goes in again, or the far face of a crest leaves gaps.
