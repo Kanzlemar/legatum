@@ -305,12 +305,11 @@ describe('the plates of towns', () => {
   it('go along with their towns while the view moves, and take their best places once it rests', () => {
     const under: PlateSide = { side: 'below', push: 0.7, lift: 22, form: 0 }, sides = new Map<number, PlateSide | null>([[0, under], [9, under]]);
     const { rooms } = place([{ q: 5, r: 5 }], [], cam()), low = placePlates(rooms, [], sides, [{ x: 0, y: 0, w: W, h: H }], 'moves').get(0)!;
-    // Not even a panel sends it elsewhere.
+    // Not even a panel sends it elsewhere, nor a badge right under it, until the view rests.
     expect(sides).toEqual(new Map([[0, under]]));
-    // A badge does once it is well under the plate, and not when they only touch.
     const piece = (x: number) => { const badge = { x, y: low.y, w: 20, h: 20 }; return { pos: { q: 5, r: 6 }, rect: badge, badge }; };
-    expect(placePlates(rooms, [piece(low.x - 18)], sides, [], 'moves').get(0)).toEqual(low);
-    expect(meet(placePlates(rooms, [piece(low.x + 50)], new Map(sides), [], 'moves').get(0)!, piece(low.x + 50).badge)).toBe(0);
+    expect(placePlates(rooms, [piece(low.x + 50)], sides, [], 'moves').get(0)).toEqual(low);
+    expect(meet(placePlates(rooms, [piece(low.x + 50)], new Map(sides)).get(0)!, piece(low.x + 50).badge)).toBe(0);
     placePlates(rooms, [], sides);
     expect(sides.get(0)).toMatchObject({ side: 'above' });
     // One that went without waits for the rest too.
@@ -390,12 +389,14 @@ describe('the plates of towns', () => {
     expect(meet(put([piece], [left], new Map()), box)).toBe(0);
   });
 
-  it('a wonder\'s label stands clear over its peak, as high as the wonder\'s own shape is', () => {
+  it('a wonder\'s label stands clear over its peak, and not far over the wonder\'s own shape', () => {
     const raw = readFileSync('../assets/tabletop/wonders/high.u16'), order = ['Uluru', 'GrandCanyon', 'VictoriaFalls', 'MountFuji', 'GiantsCauseway', 'IguazuFalls', 'HaLongBay', 'GreatBarrierReef'] as const, size = raw.length / order.length;
     order.forEach((kind, k) => {
       let top = 0;
       for (let i = k * size; i < (k + 1) * size; i += 2) top = Math.max(top, raw.readUInt16LE(i));
-      expect(Math.abs(WONDER_HIGH[kind] - (2 * top / 65535 - 0.5) * HEX_SIZE)).toBeLessThan(1);
+      const room = WONDER_HIGH[kind] - (2 * top / 65535 - 0.5) * HEX_SIZE;
+      expect(room, kind).toBeGreaterThan(0);
+      expect(room, kind).toBeLessThan(6);
     });
     const c = cam(), v = view([]), pills: Box[] = [], ctx = new Proxy({ measureText: () => ({ width: 27 }), roundRect: (x: number, y: number, w: number, h: number) => pills.push({ x, y, w, h }) }, { get: (o, k) => (o as Record<PropertyKey, unknown>)[k] ?? (() => {}), set: () => true });
     (v.tiles[tileIndex({ q: 5, r: 5 }, 20, 20)] as { wonder?: string }).wonder = 'MountFuji';

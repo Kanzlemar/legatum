@@ -129,8 +129,6 @@ const CLEARLY = 0.3;
 const GRAZE = 4;
 /** As near as this, in px, to another town, a plate that stands off seems to name that one. */
 const NAMES = 12;
-/** The share of a badge or another plate that one may pass over while the view moves. */
-const TOUCH = 0.15;
 /** The town a plate names on the screen, and the room the plate needs: whole with its bars first, then in each form it may shrink to. One that need not show (`must`) goes without a plate where there is no room near its town. One that must stays whole while it can, and shrinks or goes only for want of any other place. One that `asks` for something comes out from under a panel in full, and one under attack (`alarm`) makes way for no other plate. */
 export interface PlateRoom { id: number; pos: Hex; town: Rect; forms: readonly { w: number; h: number }[]; must: boolean; asks?: boolean; alarm?: boolean }
 /** What a plate keeps clear of: a unit's piece with its badge, or a natural wonder with its. The whole piece counts as much as a badge while the player has it in hand (`held`). */
@@ -145,7 +143,7 @@ const weight = (r: PlateRoom) => r.alarm ? 2 : r.must ? 1 : 0;
 /**
  * Puts each town's plate against its own town, and out of the way: no plate covers a unit's badge, a natural wonder or another
  * plate while there is anywhere else to go, and none that stands off lies by another town, which it would seem to name. The first in `rooms` choose first, so give the plates that must show first, and of those the ones that matter most. `sides`
- * remembers the choice. While the view `moves`, a plate goes along with its town and leaves its place only for a badge or another plate;
+ * remembers the choice. While the view `moves`, a plate goes along with its town and changes neither its side nor its form, whatever it passes over;
  * once the view `rests`, it changes to one that is better by a clear margin, or that brings it closer or shows more of it; and then, the view
  * lying `still`, it stays there until something comes to lie under it. A
  * plate keeps out from under the `panels` too, unless its town is under one. Of the places just as near its town it takes one that hides
@@ -208,12 +206,8 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     // One that must show is cut down only when nothing else is left.
     const groups = must ? all.slice(0, 2) : all;
     const kept = sides.get(id), rank = kept && (!must || !kept.form) ? groups.findIndex((g) => g.some((s) => s.form === kept.form && s.side === kept.side && !s.lift === !kept.lift)) : groups.length;
-    if (motion === 'moves' && kept === null && (!must || calm)) continue;
+    if (motion === 'moves' && (kept || kept === null && (!must || calm))) continue;
     let side: PlateSide | undefined;
-    if (kept && motion === 'moves') {
-      const r = at(kept);
-      if (!near.some((u) => part(r, u.badge) > TOUCH) && !plates.some((p) => part(r, p) > TOUCH)) side = kept;
-    }
     if (kept && motion === 'still' && cost(kept, -GRAZE) < 0.3 && hidden(kept) < 0.2) side = groups[0]!.find((s) => s.side === kept.side && s.push === kept.push && s.lift === kept.lift && cost(s, 4) < 0.04) ?? kept;
     // Back to a closer or a fuller plate only once there is room to spare.
     if (!side) for (const [i, group] of groups.entries()) {

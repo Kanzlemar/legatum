@@ -210,9 +210,9 @@ export function wonderBoxes(view: PlayerView, cam: Camera, w: number, h: number)
   });
 }
 
-/** How high each wonder's ground reaches on the 3D table, in world units (`assets/tabletop/wonders/high.u16`). */
+/** As high as each wonder reaches on the 3D table with its trees, or a little more, in world units (its ground: `assets/tabletop/wonders/high.u16`). */
 export const WONDER_HIGH: Record<Wonder, number> = {
-  Uluru: 13, GrandCanyon: 4, VictoriaFalls: 16, MountFuji: 52, GiantsCauseway: 17, IguazuFalls: 20, HaLongBay: 29, GreatBarrierReef: 3,
+  Uluru: 14, GrandCanyon: 5, VictoriaFalls: 18, MountFuji: 53, GiantsCauseway: 18, IguazuFalls: 21, HaLongBay: 32, GreatBarrierReef: 4,
 };
 
 /** On the 3D table the badge stands clear over the wonder's top, or on the near edge of its hex, at its foot, while a piece stands there: how far its middle is from the hex's. */
