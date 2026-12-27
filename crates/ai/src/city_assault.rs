@@ -259,16 +259,19 @@ impl Planner<'_> {
             // misses shared retaliation and the last few points of guard HP.
             if turn == 0
                 && let Some(id) = casualty
+                && let Some((spared, _)) = arrivals.iter().find(|(u, _)| u.id == id)
             {
                 let rest: Vec<_> = arrivals
                     .iter()
                     .copied()
                     .filter(|(u, _)| u.id != id)
                     .collect();
-                if self.city_assault_turn(&rest, target.pos) == Some(0)
+                // Concentrating retaliation must not just kill another founder.
+                if self.assault_outcome(&rest, target.pos) == Some((0, None))
                     && self.assault_traffic_conflict(&rest, target.pos).is_none()
                     && self.unit_order(id, Order::SkipUnit { unit: id })
                 {
+                    self.mil_dest.insert(spared.pos);
                     arrivals = rest;
                 }
             }
@@ -309,6 +312,7 @@ impl Planner<'_> {
     }
 
     /// The turn (0: this one) the bounded capture forecast takes the city, if it does.
+    #[cfg(test)]
     fn city_assault_turn(&self, arrivals: &[(&UnitView, Hex)], target: Hex) -> Option<i32> {
         self.assault_outcome(arrivals, target).map(|(turn, _)| turn)
     }
@@ -831,6 +835,9 @@ mod tests {
                 Some((0, Some(UnitId(1))))
             );
             p.coordinate_city_assaults(&army);
+            if spare {
+                assert!(p.mil_dest.contains(&Hex::new(9, 8)));
+            }
             assert_eq!(
                 p.orders.contains(&Order::SkipUnit { unit: UnitId(1) }),
                 spare,
