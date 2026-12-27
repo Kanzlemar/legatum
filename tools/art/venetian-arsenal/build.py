@@ -59,6 +59,7 @@ class Mesh:
         self.keep = np.ones(len(self.t), bool)
         self.touched = np.zeros(len(self.t), bool)
         self.new = {}
+        self.behind = {}
 
     def part(self, *ranges):
         rows = np.concatenate([np.arange(*r) for r in ranges])
@@ -68,9 +69,9 @@ class Mesh:
     def drop(self, *ranges):
         self.keep[self.part(*ranges)] = False
 
-    def add(self, name, points, patch, across=None, light=127):
+    def add(self, name, points, patch, behind, across=None, light=127):
         """A flat piece with its corners anticlockwise from outside, on a patch of the sheet. `across` gives each corner's
-        place on the patch, from 0 to 1."""
+        place on the patch, from 0 to 1. `behind` is a place that the piece must face away from: `facing` checks it."""
         if across is None:
             across = [(0, 0), (1, 0), (1, 1), (0, 1)][: len(points)]
         # The pack uses clockwise front faces.
@@ -84,11 +85,19 @@ class Mesh:
         c["n"][:, 3] = light
         c["uv"] = np.rint(uv * 65535 / SHEET)
         fan = [[0, j, j + 1] for j in range(1, len(p) - 1)]
-        self.new.setdefault(name, []).append(c[fan])
+        self.put(name, c[fan], behind)
+
+    def put(self, name, triangles, behind):
+        self.new.setdefault(name, []).append(triangles)
+        self.behind.setdefault(name, []).append(np.tile(np.array(behind, float), (len(triangles), 1)))
 
     def all(self):
+        """What is left of the old triangles, then the new ones in the order of `backs`."""
         added = [np.concatenate(v) for v in self.new.values()]
         return np.concatenate([self.t[self.keep], *added])
+
+    def backs(self):
+        return np.concatenate([np.concatenate(v) for v in self.behind.values()])
 
 
 def move(t, about, to, degrees, size=1.0):
@@ -123,7 +132,7 @@ def basin(m, near):
             c["n"], c["extra"] = n, extra
             c["uv"] = np.rint(np.c_[c["p"][:, :2], np.ones(len(c))] @ fit)
             c = c[::-1] if s < 0 else c
-            m.new.setdefault("paving", []).append(c[[[0, j, j + 1] for j in range(1, len(c) - 1)]])
+            m.put("paving", c[[[0, j, j + 1] for j in range(1, len(c) - 1)]], (s * 11, -15, -9))
 
     if near:
         # Faces inside the ground, which the wider basin leaves with nothing to close.
@@ -148,7 +157,7 @@ def basin(m, near):
         m.drop((70, 72))
         for s in (1, -1):
             wall = [(s * 3.5, y, z) for y, z in ((BACK, 1), (-23, 1), (-23, 0.05), (BACK, 0.05))]
-            m.add("walls", wall[:: -s], STONE)
+            m.add("walls", wall[:: -s], STONE, (s * 9, -20, 0.5))
     t = m.t[backs]
     widen(t)
     m.t[backs] = t
@@ -166,22 +175,26 @@ def basin(m, near):
             "water",
             [(a, FRONT, WATER), (a, BACK, WATER), (b, BACK, WATER), (b, FRONT, WATER)],
             CLEAN_WATER[near],
+            (0, -12, -9),
             [(u, 1), (u, 0), (v, 0), (v, 1)],
         )
 
 
-def beam(m, name, a, b, wide, patch, sides=4, light=127):
-    """A bar from a to b with open ends, which stand in something else."""
+def beam(m, name, a, b, wide, patch, point=False):
+    """A three-sided bar that stands in something at a. Its other end is closed, or comes to a point."""
     a, b = np.array(a, float), np.array(b, float)
     along = (b - a) / np.linalg.norm(b - a)
     out = np.cross(along, (1, 0, 0) if abs(along[0]) < 0.8 else (0, 1, 0))
     out /= np.linalg.norm(out)
-    up = np.cross(along, out)
-    angle = (np.arange(sides) + 0.5) * 2 * np.pi / sides
-    ring = (np.outer(np.cos(angle), out) + np.outer(np.sin(angle), up)) * wide / 2 / np.cos(np.pi / sides)
-    for j in range(sides):
-        p, q = ring[j], ring[(j + 1) % sides]
-        m.add(name, [a + p, b + p, b + q, a + q], patch, light=light)
+    up = np.cross(out, along)
+    angle = (np.arange(3) + 0.5) * 2 * np.pi / 3
+    ring = (np.outer(np.cos(angle), out) + np.outer(np.sin(angle), up)) * wide
+    middle = (a + b) / 2
+    for p, q in zip(ring, np.roll(ring, -1, 0)):
+        side = [a + p, b, a + q] if point else [a + p, b + p, b + q, a + q]
+        m.add(name, side, patch, middle)
+    if not point:
+        m.add(name, (b + ring)[::-1], patch, middle)
 
 
 def hull(m, name, middle, degrees, long, wide, stations, outer, inner, light):
@@ -209,7 +222,8 @@ def hull(m, name, middle, degrees, long, wide, stations, outer, inner, light):
             ):
                 ring = [low[0], high[0], high[1], low[1]]
                 where = [(u, 1), (u, 0), (v, 0), (v, 1)]
-                m.add(name, ring[::side], patch, where[::side], lit)
+                back = [*middle, 0.4] if low is foot else [*middle, -30]
+                m.add(name, ring[::side], patch, back, where[::side], lit)
     return at
 
 
@@ -235,15 +249,15 @@ def boats(m, near):
         ring = [(-5.7, 0, 2.1), (-2.2, -1.96, 1.4), (2.2, -1.96, 1.4), (5.7, 0, 1.9), (2.2, 1.96, 1.4), (-2.2, 1.96, 1.4)]
         for j, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1])):
             feet = [at(p[0] * 0.93, p[1] * 0.7, -0.3) for p in (a, b)]
-            m.add("boat", [feet[1], at(*b), at(*a), feet[0]], PLANKS)
+            m.add("boat", [feet[1], at(*b), at(*a), feet[0]], PLANKS, (*BOAT, 0.5))
             keel = [at(np.clip(p[0], -2.2, 2.2), 0, 0.5) for p in (a, b)]
             bowl = [at(*a), at(*b), keel[1], keel[0]]
             if j in (1, 4):
-                m.add("boat", bowl, PLANKS, light=100)
+                m.add("boat", bowl, PLANKS, (*BOAT, -30), light=100)
             else:
-                m.add("boat", bowl[:3], PLANKS, light=100)
+                m.add("boat", bowl[:3], PLANKS, (*BOAT, -30), light=100)
         foot = (*(BOAT + turned(np.array([-0.2, 0]), turn)), 0.4)
-        beam(m, "boat", foot, (foot[0], foot[1], 10.5), 0.36, PLANKS, 3)
+        beam(m, "boat", foot, (foot[0], foot[1], 10.5), 0.6, PLANKS, point=True)
 
     # The other: pale planking with its ribs still bare above it, afloat as the Arsenal fitted hulls out.
     if near:
@@ -251,9 +265,9 @@ def boats(m, near):
         for s in (-0.66, -0.33, 0, 0.33, 0.66):
             half = 2.05 * (1 - abs(s) ** 2.3)
             for side in (1, -1):
-                beam(m, "frame", at(s, side * half * 0.5, 0.4), at(s, side * half * 0.93, 2.5 + 0.5 * s * s), 0.34, FRESH, 3)
+                beam(m, "frame", at(s, side * half * 0.5, 0.4), at(s, side * half * 0.93, 2.5 + 0.5 * s * s), 0.34, FRESH)
         for end in (1, -1):
-            beam(m, "frame", at(end * 0.93, 0, -0.3), at(end * 1.02, 0, 3.0), 0.42, FRESH, 3)
+            beam(m, "frame", at(end * 0.93, 0, -0.3), at(end * 1.02, 0, 3.0), 0.42, FRESH)
     else:
         def at(along, side, z):
             return (*(turned(np.array([along, side]), 47) + FRAME), z)
@@ -261,12 +275,12 @@ def boats(m, near):
         ring = [(-5.5, 0, 2.2), (-2.3, -2, 1.6), (2.3, -2, 1.6), (5.5, 0, 2.2), (2.3, 2, 1.6), (-2.3, 2, 1.6)]
         for j, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1])):
             feet = [at(p[0] * 0.93, p[1] * 0.7, -0.3) for p in (a, b)]
-            m.add("frame", [feet[1], at(*b), at(*a), feet[0]], FRESH)
+            m.add("frame", [feet[1], at(*b), at(*a), feet[0]], FRESH, (*FRAME, 0.5))
             rail = [at(p[0] * 0.83, p[1] * 0.72, p[2] - 0.05) for p in (a, b)]
-            m.add("frame", [at(*a), at(*b), rail[1], rail[0]], FRESH)
+            m.add("frame", [at(*a), at(*b), rail[1], rail[0]], FRESH, (*FRAME, -30))
         rail = [at(p[0] * 0.83, p[1] * 0.72, p[2] - 0.05) for p in ring]
         for quad in ((0, 1, 4, 5), (1, 2, 3, 4)):
-            m.add("frame", [rail[j] for j in quad], DARK, light=80)
+            m.add("frame", [rail[j] for j in quad], DARK, (*FRAME, -30), light=80)
 
 
 def quays(m, near):
@@ -285,7 +299,7 @@ def quays(m, near):
             long = {"east": -19, "west": 17}[name]
             t[:12] = move(base, base["p"][..., :2].reshape(-1, 2).mean(0), to, 90 - long)
         else:
-            beam(m, name, (*to, PAVING), (*to, 6.0), 0.5, PLANKS, 3)
+            beam(m, name, (*to, PAVING), (*to, 6.0), 0.5, PLANKS)
         m.t[rows] = t
     if near:
         rows = m.part((3796, 3889))
@@ -387,6 +401,19 @@ def check(m, near, original):
     return report
 
 
+def facing(t, backs, level):
+    """The game draws a triangle from one side only. Every one must wind the way its corners' light says, and every new
+    one must face away from what it covers."""
+    p = t["p"].astype(float)
+    out = np.cross(p[:, 2] - p[:, 0], p[:, 1] - p[:, 0])
+    light = t["n"][..., :3].astype(float)
+    wrong = ((out[:, None] * light).sum(2) <= 0).any(1)
+    assert not wrong.any(), f"{level}: {wrong.sum()} triangles wind against their light"
+    p, out = p[-len(backs) :], out[-len(backs) :]
+    wrong = ((p.mean(1) - backs) * out).sum(1) <= 0
+    assert not wrong.any(), f"{level}: {wrong.sum()} new triangles face inward"
+
+
 def packed(t):
     """Give corners that are the same one place, in the order they first come."""
     flat = t.reshape(-1)
@@ -426,6 +453,9 @@ def build():
         v, f = read(plot["levels"][depth])
         plain = known.copy()
         plain["extra"] = 0
+        for kind, whole in (("land", known), ("plot", plain)):
+            c, i = packed(whole)
+            facing(c[i].reshape(-1, 3), m.backs(), f"{'near' if near else 'far'} {kind}")
         made["land"].append(known)
         made["plot"].append(np.concatenate([plain, v[f[-16:]]]))
 
