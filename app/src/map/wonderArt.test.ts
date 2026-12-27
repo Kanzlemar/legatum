@@ -54,8 +54,15 @@ it.each([0.7, 1, 1.25, 1.8, 2.4])('keeps the bonus on the wonder and inside its 
   if (zoom >= 1.25) expect(height/2 - dy + width/2/Math.sqrt(3)).toBeLessThan(r);
 });
 
-it('tries the places it is given first, and leaves them for a banner', () => {
+it('on the 3D table stands only over the wonder or at its foot, and at its foot while a piece is there', () => {
   const L = { font: 12, icon: 12, width: 52, height: 18, dy: -14 }, unit = { x: 85, y: 60, w: 30, h: 50 };
-  expect(wonderBadgeAt(100, 100, 45, L, false, [], [unit], [52, -52])).toEqual({ x: 100, y: 152, overUnit: false });
-  expect(wonderBadgeAt(100, 100, 45, L, false, [{ x: 60, y: 145, w: 80, h: 20 }], [], [52, -52])!.y).toBe(48);
+  expect(wonderBadgeAt(100, 100, 45, L, false, [], [unit], { at: [52, -52], manned: true })).toEqual({ x: 100, y: 152, overUnit: false });
+  const foot = { x: 60, y: 145, w: 80, h: 20 }, top = { x: 60, y: 40, w: 80, h: 20 };
+  const y = (hard: typeof foot[], soft: typeof foot[], manned: boolean) => wonderBadgeAt(100, 100, 45, L, false, hard, soft, manned ? { at: [52, -52], manned } : { at: [-52, 52], manned })!.y;
+  expect(y([foot], [], true)).toBe(48);
+  // A piece in front of the foot does not send it up again.
+  expect(y([], [foot], true)).toBe(152);
+  expect(y([], [top], false)).toBe(152);
+  // Banners at both ends, and it still never lies on the wonder.
+  for (const manned of [true, false]) expect([48, 152]).toContain(y([foot, top], [], manned));
 });

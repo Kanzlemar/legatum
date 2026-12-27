@@ -302,6 +302,20 @@ describe('the plates of towns', () => {
     expect(sides.get(0)).toEqual(moved);
   });
 
+  it('one cut short stays short while the view lies still, and is whole again after the next move', () => {
+    const { rooms } = place([{ q: 5, r: 5 }], [], cam()), calm = [{ ...rooms[0], must: true, forms: [{ w: 120, h: 30 }, { w: 40, h: 20 }] }];
+    const short: PlateSide = { side: 'above', push: 0, lift: 0, form: 1 }, sides = new Map<number, PlateSide | null>([[0, short]]);
+    for (const motion of ['still', 'moves', 'still'] as const) { placePlates(calm, [], sides, [], motion); expect(sides.get(0)).toEqual(short); }
+    expect(placePlates(calm, [], sides).get(0)).toMatchObject({ form: 0, w: 120 });
+  });
+
+  it('keep clear of a garrison\'s badge where it stands zoomed out, at the lower right of the seal', () => {
+    const v = { ...view([{ pos: { q: 5, r: 5 } }]), cities: [{ id: 0, pos: { q: 5, r: 5 } }] } as unknown as PlayerView, c = cam(50, 0, 0.6), p = hexToPixel({ q: 5, r: 5 }, HEX_SIZE);
+    const [{ badge }] = restingBadges(v, c, W, H, new Map(), new Map([['5,5', { sorted: v.units }]])), seal = worldToScreen(c, W, H, p.x, p.y);
+    expect(badge.x + badge.w / 2).toBeGreaterThan(seal.x); expect(badge.y + badge.h / 2).toBeGreaterThan(seal.y);
+    expect(badge.x).toBeLessThan(seal.x + 20);
+  });
+
   it('go along with their towns while the view moves, and take their best places once it rests', () => {
     const under: PlateSide = { side: 'below', push: 0.7, lift: 22, form: 0 }, sides = new Map<number, PlateSide | null>([[0, under], [9, under]]);
     const { rooms } = place([{ q: 5, r: 5 }], [], cam()), low = placePlates(rooms, [], sides, [{ x: 0, y: 0, w: W, h: H }], 'moves').get(0)!;

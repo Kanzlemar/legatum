@@ -8,7 +8,7 @@ import type { Faction, Hex, PlayerView, UnitKind, UnitView } from '../types';
 import type { LookId } from '../brand/look';
 import type { CityTier } from './cityArt';
 import type { Rect } from './compass';
-import { CITY_UNIT_DROP, HEX_SIZE, stackOffset, stackSpacing } from './grid';
+import { CITY_UNIT_DROP, HEX_SIZE, isFar, sealRadius, stackOffset, stackSpacing } from './grid';
 import { isRigid } from './unitModel';
 import { TOKEN_INK } from './sprites';
 import { ATLAS, mapPlayerColor } from './style';
@@ -95,7 +95,10 @@ export function uncoverPieces(ctx: CanvasRenderingContext2D, view: PlayerView, c
   ctx.restore();
 }
 
-/** Where each unit's badge stands with everyone at rest: what a town's plate keeps clear of. */
+/** Zoomed out a city's own seal fills its hex, so the badges of units in it stand at the lower right of the seal, whose middle is `p`. */
+export const bySeal = (p: Point, hexPx: number): Point => ({ x: p.x + sealRadius(hexPx) * 0.8 + 3, y: p.y + sealRadius(hexPx) * 0.7 + 3 });
+
+/** Where each unit's badge stands with everyone at rest: what a town's plate or name keeps clear of. */
 export function restingBadges(view: PlayerView, cam: Camera, w: number, h: number, factions: ReadonlyMap<number, Faction>, stacks: ReadonlyMap<string, { sorted: UnitView[] }>, held: number | null = null): PieceBox[] {
   const hexPx = HEX_SIZE * cam.zoom, r = badgeRadius(hexPx);
   const towns = new Set(view.cities.map((c) => `${c.pos.q},${c.pos.r}`));
@@ -105,6 +108,7 @@ export function restingBadges(view: PlayerView, cam: Camera, w: number, h: numbe
     if (sorted.length > 1) { const o = stackOffset(i, hexPx, stackSpacing(hexPx)); at.x += o.x / cam.zoom; at.y += o.y / cam.zoom; }
     if (towns.has(key)) at.y += HEX_SIZE * CITY_UNIT_DROP;
     const spot = pieceSpot(cam, w, h, at, pieceHeight(view, u, factions.get(u.owner)));
+    if (towns.has(key) && isFar(hexPx)) { const p = hexToPixel(u.pos, HEX_SIZE); spot.badge = bySeal(worldToScreen(cam, w, h, p.x, p.y), hexPx); }
     if (spot.foot.x < -100 || spot.foot.x > w + 100 || spot.foot.y < -100 || spot.foot.y > h + 200) return;
     // Your own units always keep the room for an order, so that no plate moves when you give one.
     const badge = badgeRect(spot.badge, r, u, factions.get(u.owner), u.owner === view.me, !!leftMark(view, u)), half = PIECE_BASE * cam.zoom, x = Math.min(badge.x, spot.foot.x - half);
@@ -208,7 +212,7 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     const kept = sides.get(id), rank = kept && (!must || !kept.form) ? groups.findIndex((g) => g.some((s) => s.form === kept.form && s.side === kept.side && !s.lift === !kept.lift)) : groups.length;
     if (motion === 'moves' && (kept || kept === null && (!must || calm))) continue;
     let side: PlateSide | undefined;
-    if (kept && motion === 'still' && cost(kept, -GRAZE) < 0.3 && hidden(kept) < 0.2) side = groups[0]!.find((s) => s.side === kept.side && s.push === kept.push && s.lift === kept.lift && cost(s, 4) < 0.04) ?? kept;
+    if (kept && motion === 'still' && cost(kept, -GRAZE) < 0.3 && hidden(kept) < 0.2) side = kept;
     // Back to a closer or a fuller plate only once there is room to spare.
     if (!side) for (const [i, group] of groups.entries()) {
       const holds = kept && i === rank && cost(kept) < 0.12;

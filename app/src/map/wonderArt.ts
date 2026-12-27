@@ -163,10 +163,10 @@ type Cover = { x: number; y: number; w: number; h: number };
  * and are never given way to while any slot clears them; `soft` covers (resting unit counters) are avoided when possible.
  * `overUnit` says the chosen slot still meets a counter, so the pill is drawn above the units. When every slot touches a
  * hard cover (zoomed out, the pill is wider than its hex), the least covered one: the bonus never vanishes.
- * `first` are places tried before all these.
+ * On the 3D table its places are `table`'s and no others: the middle of the hex lies on the wonder itself.
  */
-export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, yieldsOn: boolean, hard: readonly Cover[], soft: readonly Cover[] = [], first: readonly number[] = []): { x: number; y: number; overUnit: boolean } | undefined {
-  const slots = [...first, ...(yieldsOn ? [L.dy, L.dy * 1.5, 0] : [L.dy, -L.dy, L.dy * 1.5, 0])];
+export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, yieldsOn: boolean, hard: readonly Cover[], soft: readonly Cover[] = [], table?: TableSlots): { x: number; y: number; overUnit: boolean } | undefined {
+  const slots = table?.at ?? (yieldsOn ? [L.dy, L.dy * 1.5, 0] : [L.dy, -L.dy, L.dy * 1.5, 0]);
   // A visible gap from every cover, so a pill under a banner never reads as one of its rows.
   const pad = Math.max(4, r * 0.12);
   const grow = (c: Cover) => ({ x: c.x - pad, y: c.y - pad, w: c.w + pad * 2, h: c.h + pad * 2 });
@@ -179,7 +179,7 @@ export function wonderBadgeAt(x: number, cy: number, r: number, L: BadgeLayout, 
     const box = { x: bx - L.width / 2, y: top, w: L.width, h: L.height };
     return { x: bx, y, hard: H.reduce((sum, c) => sum + area(c, box), 0), soft: S.reduce((sum, c) => sum + area(c, box), 0) };
   });
-  const pick = options.find((o) => o.hard === 0 && o.soft === 0)
+  const pick = options.find((o) => o.hard === 0 && (o.soft === 0 || table?.manned))
     ?? options.filter((o) => o.hard === 0).sort((a, b) => a.soft - b.soft)[0]
     ?? [...options].sort((a, b) => a.hard - b.hard)[0];
   return pick && { x: pick.x, y: pick.y, overUnit: pick.soft > 0 };
@@ -205,7 +205,7 @@ export function wonderBoxes(view: PlayerView, cam: Camera, w: number, h: number)
     const { rect, picture } = hexBoxes(view, cam, w, h, i);
     if (offScreen(rect, w, h)) return [];
     const pos = hexAt(i, view.width), middle = worldToScreen(cam, w, h, centerX(i, view.width), centerY(i, view.width));
-    const label = { x: middle.x - width / 2, y: middle.y + tableBadgeSlots(view, cam, w, h, i, middle.y, height)[0]! - height / 2, w: width, h: height };
+    const label = { x: middle.x - width / 2, y: middle.y + tableBadgeSlots(view, cam, w, h, i, middle.y, height).at[0]! - height / 2, w: width, h: height };
     return [{ pos, badge: picture, rect }, { pos, badge: label, rect: label }];
   });
 }
@@ -215,12 +215,14 @@ export const WONDER_HIGH: Record<Wonder, number> = {
   Uluru: 14, GrandCanyon: 5, VictoriaFalls: 18, MountFuji: 53, GiantsCauseway: 18, IguazuFalls: 21, HaLongBay: 32, GreatBarrierReef: 4,
 };
 
-/** On the 3D table the badge stands clear over the wonder's top, or on the near edge of its hex, at its foot, while a piece stands there: how far its middle is from the hex's. */
-function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): number[] {
+/** Where the badge may stand on the 3D table, by how far its middle is from the hex's: clear over the wonder's top, or on the near edge of its hex, at its foot. While a piece stands there (`manned`) the foot comes first, whatever units are about. */
+interface TableSlots { at: number[]; manned: boolean }
+function tableBadgeSlots(view: PlayerView, cam: Camera, w: number, h: number, tile: number, cy: number, height: number): TableSlots {
   const corners = Array.from({ length: 6 }, (_, k) => worldToScreen(cam, w, h, centerX(tile, view.width) + HEX_SIZE * Math.sin(k * Math.PI / 3), centerY(tile, view.width) + HEX_SIZE * Math.cos(k * Math.PI / 3)).y);
   const top = worldToScreen(cam, w, h, centerX(tile, view.width), centerY(tile, view.width), WONDER_HIGH[view.tiles[tile].wonder!]).y;
   const over = Math.min(...corners, top) - 2 - height / 2 - cy, under = Math.max(...corners) - cy;
-  return view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile) ? [under, over] : [over, under];
+  const manned = view.units.some((u) => tileIndex(u.pos, view.width, view.height) === tile);
+  return { at: manned ? [under, over] : [over, under], manned };
 }
 
 /**
@@ -254,7 +256,7 @@ export function drawWonderBadges(ctx: CanvasRenderingContext2D, view: PlayerView
       ctx.lineWidth = 1.2; ctx.strokeStyle = ATLAS.tone.vellum; ctx.stroke();
       continue;
     }
-    const at = wonderBadgeAt(x, cy, hexPx, L, yieldsOn, covers, units, cam.table && tableBadgeSlots(view, cam, w, h, i, cy, L.height));
+    const at = wonderBadgeAt(x, cy, hexPx, L, yieldsOn, covers, units, cam.table ? tableBadgeSlots(view, cam, w, h, i, cy, L.height) : undefined);
     if (!at) continue;
     // A pill a resting counter would cover is drawn after the units (still under the banners), so it stays readable.
     if (at.overUnit) later.push(() => drawPill(ctx, at.x, at.y, L, kind, alpha, dpr));
