@@ -773,5 +773,14 @@ fn withdraw_exposed_wounded_founder_unless_the_city_is_falling() {
         let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
         assert_eq!(p.rome_founder_kept(u), Some(Kept::Siege));
         assert_eq!(p.rome_wounded_fights_on(u), stays);
+        p.plan_settlers();
+        if stays {
+            assert!(!p.has_acted(u.id), "{:?}", p.orders);
+        } else {
+            let to = walks(&p, 1).expect("exposed veteran should withdraw");
+            assert!(p.unit_exposure_key(u, to) < p.unit_exposure_key(u, at));
+            p.plan_military();
+            assert_eq!(walks(&p, 1), Some(to));
+        }
     }
 }
