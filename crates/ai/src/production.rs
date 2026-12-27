@@ -1876,7 +1876,7 @@ impl Planner<'_> {
         {
             let floor = crate::supply_value::industry_building_reserve_after(v, orders, res);
             let left = spare.get(&res).copied().unwrap_or(0).max(0);
-            if floor > 0 && left <= floor {
+            if left <= floor {
                 return true;
             }
         }
@@ -1901,7 +1901,7 @@ impl Planner<'_> {
         }
         let reserve =
             crate::supply_value::industry_building_reserve_after(self.view(), &self.orders, res);
-        reserve > 0 && self.remaining_spare_resource(res) <= reserve
+        self.remaining_spare_resource(res) <= reserve
     }
 
     /// Remaining spare Oil after already-queued Oil-consuming upgrades and unit purchases.
@@ -12558,6 +12558,285 @@ mod coastal_fish_tests {
                 }
             )),
             "discretionary Musketman buy must not convert to a Rifleman stealing Factory Coal: {budgeted2:?}"
+        );
+    }
+
+    #[test]
+    fn industry_single_factory_city_generation_and_rome_buy_preserve_queued_factory() {
+        use crate::fixture::{ME, ViewBuilder, off};
+        use legatum_core::{CityId, Resource, TechId, UnitKind};
+
+        let build_view = |faction: Faction, turn: u32| {
+            let mut v = ViewBuilder::new(20, 14)
+                .faction(faction)
+                .city_with_detail(1, ME, off(4, 5), 6)
+                .city_with_detail(2, ME, off(10, 5), 6)
+                .gold(2_500)
+                .known_techs(&[
+                    TechId::Gunpowder,
+                    TechId::Industrialization,
+                    TechId::Rifling,
+                ])
+                .build();
+            v.rule_experiments.industry = true;
+            v.turn = turn;
+            v.players[ME.0 as usize].era = 5;
+            v.economy.gold_per_turn.total = 80;
+            // City 1 has no Forge and no Factory option (so once City 2 queues its Factory,
+            // `industry_building_reserve_after(..., Coal)` drops to 0).
+            {
+                let d = v.cities[0].detail.as_mut().unwrap();
+                d.buildings.clear();
+                let tpl = d.options[0].clone();
+                let mut musket = tpl.clone();
+                musket.item = ProductionItem::Unit {
+                    unit: UnitKind::Musketman,
+                };
+                musket.cost = 120;
+                musket.turns = 4;
+                musket.buy_cost = Some(220);
+                musket.buy_block = None;
+                musket.resource_blocker = None;
+                musket.supply_need = Some(Resource::Niter);
+                let mut rifle = tpl;
+                rifle.item = ProductionItem::Unit {
+                    unit: UnitKind::Rifleman,
+                };
+                rifle.cost = 180;
+                rifle.turns = 6;
+                rifle.buy_cost = Some(300);
+                rifle.buy_block = None;
+                rifle.resource_blocker = None;
+                rifle.supply_need = Some(Resource::Coal);
+                d.options = vec![musket, rifle];
+            }
+            // City 2 is the sole Forge-equipped city with a 1-turn Factory option.
+            {
+                let d = v.cities[1].detail.as_mut().unwrap();
+                d.buildings = vec![BuildingKind::Workshop, BuildingKind::Forge];
+                let tpl = d.options[0].clone();
+                let mut factory = tpl;
+                factory.item = ProductionItem::Building {
+                    building: BuildingKind::Factory,
+                };
+                factory.cost = 240;
+                factory.turns = 1;
+                factory.buy_cost = Some(480);
+                factory.buy_block = None;
+                factory.resource_blocker = None;
+                factory.supply_need = Some(Resource::Coal);
+                d.options = vec![factory];
+            }
+            v.supply = vec![
+                legatum_core::resources::SupplyView {
+                    resource: Resource::Niter,
+                    revealed_by: None,
+                    revealed: true,
+                    supplied: legatum_core::types::Breakdown {
+                        total: 2,
+                        parts: Vec::new(),
+                    },
+                    deposits: Vec::new(),
+                    used: Default::default(),
+                    idle: Vec::new(),
+                    held: Vec::new(),
+                    spare: 2,
+                },
+                legatum_core::resources::SupplyView {
+                    resource: Resource::Coal,
+                    revealed_by: None,
+                    revealed: true,
+                    supplied: legatum_core::types::Breakdown {
+                        total: 1,
+                        parts: Vec::new(),
+                    },
+                    deposits: Vec::new(),
+                    used: Default::default(),
+                    idle: Vec::new(),
+                    held: Vec::new(),
+                    spare: 1,
+                },
+            ]
+            .into();
+            v
+        };
+
+        // Case A: Direct generation pass with a single Factory city (`reserve == 0` once queued).
+        let v_ger = build_view(Faction::Germany, 140);
+        let mut p = crate::scripted::Planner::new(
+            &v_ger,
+            crate::Knobs::for_faction(Faction::Germany),
+            Faction::Germany,
+            1,
+        );
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions =
+            crate::DecisionParams::builtin_for_difficulty(Faction::Germany, AiDifficulty::Hard);
+        p.orders.push(Order::BuyItem {
+            city: CityId(1),
+            item: ProductionItem::Unit {
+                unit: UnitKind::Musketman,
+            },
+        });
+        p.orders.push(Order::SetProduction {
+            city: CityId(2),
+            item: ProductionItem::Building {
+                building: BuildingKind::Factory,
+            },
+        });
+        assert_eq!(
+            crate::supply_value::industry_building_reserve_after(&v_ger, &p.orders, Resource::Coal),
+            0
+        );
+        p.enforce_purchase_generation();
+        let budgeted = crate::supply::within_budget(&v_ger, p.orders);
+        assert!(
+            budgeted.iter().any(|o| matches!(
+                o,
+                Order::SetProduction {
+                    city: CityId(2),
+                    item: ProductionItem::Building {
+                        building: BuildingKind::Factory
+                    }
+                }
+            )),
+            "sole queued Factory must survive generation enforcement when reserve reaches 0: {budgeted:?}"
+        );
+        assert!(
+            !budgeted.iter().any(|o| matches!(
+                o,
+                Order::BuyItem {
+                    item: ProductionItem::Unit {
+                        unit: UnitKind::Rifleman
+                    },
+                    ..
+                }
+            )),
+            "discretionary Musketman buy must not become a Rifleman stealing the sole Factory's Coal: {budgeted:?}"
+        );
+
+        // Case B: Hard Rome on turn 85 (`buy_rome_melee` window, no injected orders).
+        let v_rome = build_view(Faction::Rome, 85);
+        let mut pr = crate::scripted::Planner::new(
+            &v_rome,
+            crate::Knobs::for_faction(Faction::Rome),
+            Faction::Rome,
+            1,
+        );
+        pr.difficulty = AiDifficulty::Hard;
+        pr.decisions =
+            crate::DecisionParams::builtin_for_difficulty(Faction::Rome, AiDifficulty::Hard);
+        pr.plan_cities();
+        pr.enforce_purchase_generation();
+        let budgeted_rome = crate::supply::within_budget(&v_rome, pr.orders);
+        assert!(
+            budgeted_rome.iter().any(|o| matches!(
+                o,
+                Order::SetProduction {
+                    city: CityId(2),
+                    item: ProductionItem::Building {
+                        building: BuildingKind::Factory
+                    }
+                } | Order::BuyItem {
+                    city: CityId(2),
+                    item: ProductionItem::Building {
+                        building: BuildingKind::Factory
+                    }
+                }
+            )),
+            "Hard Rome turn-85 melee buy must not displace the sole Factory: {budgeted_rome:?}"
+        );
+    }
+
+    #[test]
+    fn industry_routine_upgrade_does_not_displace_sole_queued_forge() {
+        use crate::fixture::{ME, ViewBuilder, off};
+        use legatum_core::{CityId, Resource, TechId, UnitId, UnitKind};
+
+        let mut v = ViewBuilder::new(20, 14)
+            .faction(Faction::Mongols)
+            .city_with_detail(1, ME, off(5, 5), 6)
+            .unit(10, ME, UnitKind::Horseman, off(5, 5))
+            .gold(1_500)
+            .known_techs(&[
+                TechId::BronzeWorking,
+                TechId::IronWorking,
+                TechId::Horsemanship,
+            ])
+            .build();
+        v.rule_experiments.industry = true;
+        v.players[ME.0 as usize].era = 4; // 1-based Renaissance -> era_of == 3
+        v.turn = 110;
+        v.economy.gold_per_turn.total = 60;
+        v.cities[0].detail.as_mut().unwrap().buildings = vec![BuildingKind::Workshop];
+        v.supply = vec![legatum_core::resources::SupplyView {
+            resource: Resource::Iron,
+            revealed_by: Some(TechId::IronWorking),
+            revealed: true,
+            supplied: legatum_core::types::Breakdown {
+                total: 1,
+                parts: Vec::new(),
+            },
+            deposits: Vec::new(),
+            used: Default::default(),
+            idle: Vec::new(),
+            held: Vec::new(),
+            spare: 1,
+        }]
+        .into();
+        let u10 = v.units.iter_mut().find(|u| u.id == UnitId(10)).unwrap();
+        u10.upgrade_to = Some(UnitKind::Cataphract);
+        u10.upgrade_cost = Some(120);
+        u10.upgrade_need = Some(Resource::Iron);
+        u10.upgrade_breakdown = Some(
+            legatum_core::types::Breakdown {
+                total: 120,
+                parts: Vec::new(),
+            }
+            .into(),
+        );
+
+        let mut p = crate::scripted::Planner::new(
+            &v,
+            crate::Knobs::for_faction(Faction::Mongols),
+            Faction::Mongols,
+            1,
+        );
+        p.difficulty = AiDifficulty::Hard;
+        p.decisions =
+            crate::DecisionParams::builtin_for_difficulty(Faction::Mongols, AiDifficulty::Hard);
+        p.orders.push(Order::SetProduction {
+            city: CityId(1),
+            item: ProductionItem::Building {
+                building: BuildingKind::Forge,
+            },
+        });
+        assert_eq!(
+            crate::supply_value::industry_building_reserve_after(&v, &p.orders, Resource::Iron),
+            0
+        );
+        assert_eq!(p.remaining_spare_resource(Resource::Iron), 0);
+
+        let u10 = v.units.iter().find(|u| u.id == UnitId(10)).unwrap();
+        p.hold_or_upgrade(u10);
+        let budgeted = crate::supply::within_budget(&v, p.orders);
+        assert!(
+            !budgeted
+                .iter()
+                .any(|o| matches!(o, Order::UpgradeUnit { unit } if *unit == UnitId(10))),
+            "routine upgrade must not displace the sole queued Forge when remaining Iron is 0: {budgeted:?}"
+        );
+        assert!(
+            budgeted.iter().any(|o| matches!(
+                o,
+                Order::SetProduction {
+                    city: CityId(1),
+                    item: ProductionItem::Building {
+                        building: BuildingKind::Forge
+                    }
+                }
+            )),
+            "sole queued Forge must survive final supply budgeting: {budgeted:?}"
         );
     }
 }
