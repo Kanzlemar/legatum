@@ -3,6 +3,7 @@ import { hexToPixel } from '../hex';
 import type { PlayerView } from '../types';
 import { HEX_SIZE } from './grid';
 import { type Held, holding } from './hold';
+import { drawLens } from './drawLens';
 import { drawResourceIcons } from './resourceIcons';
 import { drawYieldIcons } from './yieldIcons';
 
@@ -59,4 +60,23 @@ it('yield icons keep their place while the view moves, grow with the hexes, and 
   const aside = icon(1.25, true, false);
   expect(aside).not.toEqual(start);
   expect(icon(1.25, false, true)).toEqual(aside);
+});
+
+it('a recommended site keeps its badge in one place on the 3D table while the view moves past a plate', () => {
+  const at: { x: number; y: number }[] = [], places = new Map<string, Held>(), plate = { x: 360, y: 254, w: 80, h: 20 }, middle = hexToPixel({ q: 0, r: 0 }, HEX_SIZE);
+  const ctx = new Proxy({} as Record<PropertyKey, unknown>, { get: (t, k) => t[k] ?? ((...a: number[]) => { if (k === 'fillRect') at.push({ x: a[0]! + a[2]! / 2, y: a[1]! + a[3]! / 2 }); }), set: (t, k, v) => { t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
+  const badge = (step: number, over: boolean, moves: boolean) => {
+    at.length = 0;
+    drawLens(ctx, [{ index: 0, band: 'Great', rank: 1, faded: false }], { x: middle.x - step / 1.25, y: middle.y, zoom: 1.25 }, 800, 600, 1, 1, 'atlas', 'labels', new Map(), over ? [plate] : [], () => 0, { hold: holding(places, 'site', moves) });
+    return at[0] && { x: at[0].x - step, y: at[0].y };
+  };
+  // It comes into view in mid-movement, already with a place.
+  const start = badge(-1, false, true)!;
+  for (const [step, over] of [[0, true], [1, false], [2, true]] as const) {
+    const now = badge(step, over, true)!;
+    expect(now.x).toBeCloseTo(start.x); expect(now.y).toBeCloseTo(start.y);
+  }
+  const rests = badge(2, true, false)!;
+  expect(Math.abs(rests.y - start.y)).toBeGreaterThan(10);
+  expect(badge(3, false, true)!.y).toBeCloseTo(rests.y);
 });

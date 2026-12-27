@@ -51,7 +51,7 @@ import { drawLens } from './drawLens';
 import { artFadeFor, DEFAULT_OVERLAYS, type OverlaySet } from './overlays';
 import { drawYieldIcons, foldedBonuses, yieldClusterRects } from './yieldIcons';
 import { drawImprovements } from './improvementArt';
-import { type Held, holding } from './hold';
+import { afresh, type Held, holding } from './hold';
 import { drawResourceIcons, medallionTop, resourceDetail, type Cover } from './resourceIcons';
 import { drawRoads } from './roadArt';
 import { drawCorridorCutMarkers, drawCorridorLines } from './corridorOverlay';
@@ -793,11 +793,15 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     vc.townCovers = { camX: cam.x, camY: cam.y, table, zoom: z, w, h, covers: townCovers };
   }
   const mapCovers = [...bannerCovers, ...townCovers];
+  // On the 3D table no mark looks for a new place while the view moves, nor while the plates slide to theirs.
+  const moves = !!inp.viewMoves || platesSlide;
+  if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), at: new Map() };
+  const steady = (mark: string) => table ? holding(heldMarks.at, mark, moves) : afresh;
   // New improvements and roads draw themselves in (momentFx.ts): the land from before outside what they have reached.
   const reveal = moments && momentView ? revealAt(moments.plan, moments.t, view, momentView) : null;
   let displacedImpCovers: Rect[] = [];
-  if (reveal?.improves) drawRevealed(ctx, dpr, w, h, reveal.improves, view, (v) => { displacedImpCovers = drawImprovements(ctx, v, cam, w, h, dpr, look, mapCovers, solidWorks); });
-  else displacedImpCovers = drawImprovements(ctx, view, cam, w, h, dpr, look, mapCovers, solidWorks);
+  if (reveal?.improves) drawRevealed(ctx, dpr, w, h, reveal.improves, view, (v) => { displacedImpCovers = drawImprovements(ctx, v, cam, w, h, dpr, look, mapCovers, solidWorks, steady('works')); });
+  else displacedImpCovers = drawImprovements(ctx, view, cam, w, h, dpr, look, mapCovers, solidWorks, steady('works'));
   // Detailed towns overhang neighbouring tiles. Restore visible roofs above improvements painted in screen space.
   if (!far && vc.besideImprovement.size) {
     terrain.stampTowns(ctx, cam, w, h, dpr, (tile) => !solidTowns?.has(tile) && vc.besideImprovement.has(tile) && view.tiles[tile]?.visible === true);
@@ -868,8 +872,6 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   });
   // Where the yield icons show and there is room, a wonder tile's "+25%" folds into its cluster (after the boosted yield) and
   // the tile gets no pill; a cramped or unit-covered cluster leaves the bonus to the pill (foldedBonuses).
-  if (heldMarks.game !== gameOf(view)) heldMarks = { game: gameOf(view), at: new Map() };
-  const steady = (mark: string) => table ? holding(heldMarks.at, mark, !!inp.viewMoves) : undefined;
   const yieldCovers = displacedImpCovers.length ? [...mapCovers, ...displacedImpCovers] : mapCovers;
   // On the 3D table the pill has places of its own, over the wonder and at its foot, and keeps to them.
   const folded = overlays.yields && !table ? foldedBonuses(inp.yieldTiles ?? [], cam, w, h, view.width, yieldCovers, tokenCovers) : new Set<number>();
@@ -885,12 +887,12 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   // On the table a wonder's name keeps clear of the plates, with the alarm round a city under attack, and of the pieces and pills.
   const named = table && !isFar(hexPx) && landmarksOf(view).length > 0;
   if (named && tableNames.game !== gameOf(view)) tableNames = { game: gameOf(view), spots: new Map() };
-  const names = !named ? undefined : { ...tableNames, moves: !!inp.viewMoves, covers: [...banners.map(({ c, cover: r }) => siege.has(c.id) ? { x: r.x - 14, y: r.y - 14, w: r.w + 28, h: r.h + 28 } : r), ...pieces.map((p) => p.rect), ...wonderBoxes(view, cam, w, h).map((b) => b.badge)] };
+  const names = !named ? undefined : { ...tableNames, moves, covers: [...banners.map(({ c, cover: r }) => siege.has(c.id) ? { x: r.x - 14, y: r.y - 14, w: r.w + 28, h: r.h + 28 } : r), ...pieces.map((p) => p.rect), ...wonderBoxes(view, cam, w, h).map((b) => b.badge)] };
   // An unpainted wonder's seal sits above the medallions and farms it may lean over in a crowd (landmarks.ts).
   drawLandmarkSeals(ctx, view, toScreen, hexPx, w, h, dpr, building.length ? (l) => building.some((b) => b.city === l.city) : undefined, fixedLandmarkBoxes, solidLandmarks, names);
   // A natural wonder's bonus, on its tile: above the lens tint and yield icons, under units and banners (folded or as its pill).
   if (table && wonderSpots.game !== gameOf(view)) wonderSpots = { game: gameOf(view), spots: new Map() };
-  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...mapCovers, inp.compass] : mapCovers, tokenCovers, folded, table && wonderSpots.spots, !!inp.viewMoves);
+  const wonderPillsOverUnits = drawWonderBadges(ctx, view, cam, w, h, dpr, overlays.yields, inp.compass ? [...mapCovers, inp.compass] : mapCovers, tokenCovers, folded, table && wonderSpots.spots, moves);
 
   // World transform for vector overlays.
   const worldT = () => ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (w / 2 - cam.x * z), dpr * (h / 2 - cam.y * z));
@@ -950,12 +952,15 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     const kept: Rect[] = [];
     const clear = (r: Rect, others: readonly Rect[]) => others.every((o) => r.x + r.w + 4 <= o.x || o.x + o.w + 4 <= r.x || r.y + r.h + 2 <= o.y || o.y + o.h + 2 <= r.y);
     const avoid = isFar(hexPx) ? bannerCovers : [];
-    for (const l of sortedLabels) {
+    // At one zoom a name that shows, or does not, stays so while the table moves.
+    const letters = steady('letters');
+    for (const [i, l] of sortedLabels.entries()) {
       const p = worldToScreen(cam, w, h, l.x, l.y);
       // The table's sea is deep and painted: pale letters with a dark edge read on it, on its shallows and on remembered water.
       const pale = !!table && l.kind === 'sea', color = pale ? S.ink.deepSea : l.kind === 'sea' ? S.ink.sea : S.ink.land, edge = pale ? S.ink.deepSeaEdge : undefined;
       const rect = drawLabel(ctx, look, l.kind, l.text, color, p.x, p.y, l.angle, lscale, dpr, false, edge);
-      if (!clear(rect, kept) || !clear(rect, avoid)) continue;
+      const shows = () => clear(rect, kept) && clear(rect, avoid);
+      if (!letters(i, z, shows, shows)) continue;
       kept.push(rect);
       if (p.x < -300 || p.x > w + 300 || p.y < -60 || p.y > h + 60) continue;
       labelRects.push(drawLabel(ctx, look, l.kind, l.text, color, p.x, p.y, l.angle, lscale, dpr, true, edge));
@@ -1527,7 +1532,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     const cityAt = vc.townTiles;
     const unitsAt = vc.unitsAtTile;
     drawLens(ctx, inp.lensTiles, cam, w, h, W, dpr, look, 'labels', unitBottoms, [...(inp.lensAvoid ?? []), ...bannerCovers],
-      (i) => medallions && view.tiles[i]?.resource && view.tiles[i]?.explored ? medallionTop(hexPx, cityAt.has(i), (unitsAt.get(i) ?? 0) > 1) : 0, { yieldsOn: overlays.yields, yieldRects: overlays.yields && inp.lensTiles.some((t) => t.rank) ? yieldClusterRects(yieldTiles, cam, w, h, W, mapCovers) : [] });
+      (i) => medallions && view.tiles[i]?.resource && view.tiles[i]?.explored ? medallionTop(hexPx, cityAt.has(i), (unitsAt.get(i) ?? 0) > 1) : 0, { yieldsOn: overlays.yields, yieldRects: overlays.yields && inp.lensTiles.some((t) => t.rank) ? yieldClusterRects(yieldTiles, cam, w, h, W, mapCovers) : [], hold: steady('site') });
   }
 
   if (inp.reportArrow && inp.reportArrow.alpha > 0) {
