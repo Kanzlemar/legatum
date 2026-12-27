@@ -526,16 +526,38 @@ describe('the plates of towns', () => {
       expect(meet(at, piece.rect)).toBe(0);
     });
 
+    it('make way for the plate of a town that comes into view while it moves, and else keep their length', () => {
+      const two = rooms(box(100, 100, 40, 40), box(180, 100, 40, 40)), units = [unit(box(147, 103, 28, 30))], sides = new Map<number, PlateSide | null>();
+      const panels = [box(0, 0, 90, 500), box(213, 0, 500, 500), box(0, 140, 500, 300), box(0, 0, 500, 68)];
+      expect(placePlates(two.slice(0, 1), units, sides, panels).get(0)).toMatchObject({ x: 99.5, w: 90 });
+      expect(placePlates(two.slice(0, 1), units, sides, panels, 'moves').get(0)).toMatchObject({ x: 99.5, w: 90 });
+      for (const motion of ['moves', 'moves', 'rests'] as const) {
+        const at = placePlates(two, units, sides, panels, motion);
+        expect(at.get(0)).toMatchObject({ x: 95, w: 50 }); expect(at.get(1)).toMatchObject({ x: 160, w: 50 });
+      }
+    });
+
+    it('grow at once, so that no frame lies on a piece', () => {
+      const town = box(100, 100, 40, 40), piece = unit(box(155, 69, 30, 40), box(155, 69, 20, 20)), sides = new Map<number, PlateSide | null>(), slides = new Map<number, PlateSlide>();
+      const drawn = (left: number, now: number) => {
+        const at = placePlates(rooms(town), [piece], sides, [box(0, 0, left, 500), box(165, 0, 500, 500)]).get(0)!, off = slidePlate(slides, 0, sides.get(0)!, town, at, now);
+        return { ...at, x: at.x + (off?.x ?? 0), y: at.y + (off?.y ?? 0) };
+      };
+      expect(drawn(75, 0)).toMatchObject({ x: 95, w: 50 });
+      for (const now of [500, 516, 700]) { const at = drawn(60, now); expect(at.w).toBe(90); expect(meet(at, piece.rect)).toBe(0); }
+      for (const now of [900, 916]) expect(drawn(75, now)).toMatchObject({ x: 95, w: 50 });
+    });
+
     it('leave every plate its town, side and form in a crowd, view after view', () => {
       const plain = new Map<number, PlateSide | null>(), grown = new Map<number, PlateSide | null>();
       let longer = 0;
       for (let step = 0; step < 40; step++) {
         const all = rooms(...Array.from({ length: 9 }, (_, i) => box(80 + 95 * (i % 3) + 7 * Math.sin(i + step), 120 + 70 * Math.floor(i / 3) + 5 * Math.cos(2 * i + step), 40, 30)));
-        const units = Array.from({ length: 5 }, (_, i) => unit(box(60 + 70 * i + 9 * Math.sin(3 * i + step), 100 + 40 * (i % 4), 24, 34))), motion = step % 4 === 3 ? 'still' : 'rests';
-        const a = placePlates(short(all), units, plain, [], motion), b = placePlates(all, units, grown, [], motion);
+        const units = Array.from({ length: 5 }, (_, i) => unit(box(60 + 70 * i + 9 * Math.sin(3 * i + step), 100 + 40 * (i % 4), 24, 34))), motion = (['rests', 'moves', 'moves', 'still'] as const)[step % 4]!, seen = (r: { id: number }) => (r.id + Math.floor(step / 2)) % 5 !== 0;
+        const a = placePlates(short(all).filter(seen), units, plain, [], motion), b = placePlates(all.filter(seen), units, grown, [], motion);
         expect([...b.keys()]).toEqual([...a.keys()]);
         for (const [id, side] of plain) expect(grown.get(id)).toEqual(side && { ...side, longer: grown.get(id)!.longer });
-        for (const [id, at] of b) if (at.form === 2) {
+        if (motion !== 'moves') for (const [id, at] of b) if (at.form === 2) {
           longer++;
           for (const u of units) expect(meet(at, u.rect)).toBe(0);
           for (const [other, o] of b) if (other !== id) expect(meet(at, o)).toBe(0);

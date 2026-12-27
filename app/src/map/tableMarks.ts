@@ -153,7 +153,8 @@ const weight = (r: PlateRoom) => r.alarm ? 2 : r.must ? 1 : 0;
  * lying `still`, it stays there until something comes to lie under it. A
  * plate keeps out from under the `panels` too, unless its town is under one. Of the places just as near its town it takes one that hides
  * none of the `built` wonders, but it lies over one sooner than over anything else. Once every plate has its place, those in their smallest
- * form grow `longer` into free space; that never moves or shortens another. Their form is then the one after the last.
+ * form grow `longer` into free space; that never moves or shortens another. Their form is then the one after the last. While the view moves
+ * they keep their length too, but for one that lies where a town just come into view has its plate.
  */
 export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBox[], sides: Map<number, PlateSide | null>, panels: readonly Rect[] = [], motion: 'moves' | 'rests' | 'still' = 'rests', built: readonly Rect[] = []): Map<number, Rect & { form: number }> {
   const placed = new Map<number, Rect & { form: number }>();
@@ -170,8 +171,9 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
   };
   // One that comes back into view chooses anew.
   for (const id of sides.keys()) if (!rooms.some((r) => r.id === id)) sides.delete(id);
-  // The places are settled with every plate at its shortest; only while the view moves does each keep its length.
-  if (motion !== 'moves') for (const [id, side] of sides) if (side?.longer !== undefined) sides.set(id, { ...side, longer: undefined });
+  // The places are settled with every plate at its shortest.
+  const before = new Map(sides);
+  for (const [id, side] of sides) if (side?.longer !== undefined) sides.set(id, { ...side, longer: undefined });
   // They are where they were until one moves.
   rooms.forEach(({ id }, i) => { const side = sides.get(id); if (side) placed.set(id, put(i, side)); });
   // Twice, so the first plates placed also make way for the last.
@@ -248,10 +250,16 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
     if (side) placed.set(id, at(side));
     else placed.delete(id);
   }
-  if (motion === 'moves') return placed;
+  const fresh = rooms.flatMap((r) => { const p = before.get(r.id) ? undefined : placed.get(r.id); return p ? [p] : []; });
   for (const [i, { id, town, forms, longer }] of rooms.entries()) {
-    const side = sides.get(id);
+    const side = sides.get(id), was = before.get(id);
     if (!side || !longer || side.form !== forms.length - 1) continue;
+    if (motion === 'moves') {
+      if (was?.longer === undefined || fresh.some((p) => shared(put(i, was), p) > 0)) continue;
+      sides.set(id, was);
+      placed.set(id, put(i, was));
+      continue;
+    }
     const blocked = [...units.flatMap((u) => [u.rect, u.badge]), ...rooms.flatMap((o) => o.id === id ? [] : [o.town, ...(placed.has(o.id) ? [placed.get(o.id)!] : [])]), ...panels, ...built];
     const stems = rooms.flatMap((o, k) => { const p = o.id !== id && placed.get(o.id); return p ? [plateStem(o.town, p, around[k]!.garrison)] : []; });
     const clear = (r: Rect) => {
@@ -272,9 +280,9 @@ export function placePlates(rooms: readonly PlateRoom[], units: readonly PieceBo
 export interface PlateSlide { side: string; x: number; y: number; dx: number; dy: number; since: number }
 const SLIDE_MS = 150;
 
-/** How far from its place `at` a plate is drawn `now`: one that has changed sides slides over. Without a clock it is there at once. */
-export function slidePlate(slides: Map<number, PlateSlide>, id: number, { side, push, lift, form, longer }: PlateSide, town: Rect, at: Rect, now: number | null): Point | null {
-  const key = [side, push, lift, form, longer].join(), x = at.x + at.w / 2 - town.x - town.w / 2, y = at.y - town.y, last = slides.get(id);
+/** How far from its place `at` a plate is drawn `now`: one that has changed sides slides over, and one that only grows `longer` is there at once, as is each without a clock. */
+export function slidePlate(slides: Map<number, PlateSlide>, id: number, { side, push, lift, form }: PlateSide, town: Rect, at: Rect, now: number | null): Point | null {
+  const key = [side, push, lift, form].join(), x = at.x + at.w / 2 - town.x - town.w / 2, y = at.y - town.y, last = slides.get(id);
   const left = last && now !== null ? Math.max(0, 1 - (now - last.since) / SLIDE_MS) ** 2 : 0, off = { x: left * (last?.dx ?? 0), y: left * (last?.dy ?? 0) };
   if (last && now !== null && last.side !== key) {
     off.x += last.x - x;

@@ -2280,7 +2280,7 @@ export function cityBanners(view: PlayerView, cam: Camera, w: number, h: number,
 
 /**
  * On the 3D table each plate stands against its own town, and steps aside for units instead of fading behind them. In a crowd a
- * foreign city keeps its name and Walls, then its mark, first letter and Walls, then nothing; the selected one and any under attack, hurt
+ * foreign city keeps its name and Walls, then its mark, the start of its name and Walls, then nothing; the selected one and any under attack, hurt
  * or being razed stay whole, and so do the player's own wherever that leaves the plate of a city under attack alone.
  */
 /** The plates on the 3D table, kept from one turn to the next: which side of its town each stands, on its way there or not, and the view they last took their places in. */
