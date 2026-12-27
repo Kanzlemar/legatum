@@ -7,6 +7,7 @@
 mod bridges;
 pub mod cast;
 mod finish;
+mod fish;
 mod gpu;
 mod ground;
 mod growth;
@@ -74,6 +75,7 @@ pub struct Board {
     ground: ground::Ground,
     models: Models,
     finish: finish::Finish,
+    fish: fish::Fish,
     light: Light,
     view: Option<View>,
     /// Left, top, width and height of the page's marks.
@@ -278,6 +280,7 @@ impl Board {
         let ground = ground::Ground::new(d, &lit, &blind);
         Self {
             models: Models::new(d, &lit, &blind, &ground.layouts),
+            fish: fish::Fish::new(d, &lit, &ground.layouts),
             ground,
             finish: finish::Finish::new(d, &lit, format),
             light: Light {
@@ -352,6 +355,7 @@ impl Board {
             self.turns.clear();
             self.burnt.clear();
             self.landmarks.clear();
+            self.fish.clear();
             self.bare.clear();
             // Without known land no ground is laid, and nothing would set the bridges out again.
             (self.bridges, self.bridges_changed, self.gaits) = Default::default();
@@ -609,6 +613,13 @@ impl Board {
             self.sites = sites;
             self.unsettled = true;
         }
+        Ok(())
+    }
+
+    /// The hexes in sight where the seat sees Fish, `[seat, [tile, ...]]`, in order.
+    pub fn update_fish(&mut self, json: &str) -> Result<(), String> {
+        let tiles = packets::rows(json, self.sight()?, |t: &u32| *t)?;
+        self.fish.set(tiles);
         Ok(())
     }
 
@@ -935,9 +946,10 @@ impl Board {
     fn lay(&mut self, d: &Device, q: &Queue, most: usize) {
         if std::mem::take(&mut self.unsettled) {
             self.settle();
+            self.fish.stale = true;
         }
         for [x0, y0, x1, y1] in self.ground.lay(d, q, &mut self.land, most) {
-            self.bridges_changed = true;
+            (self.bridges_changed, self.fish.stale) = (true, true);
             // Whatever grows on a hex stands within this of its middle.
             self.replant_in([x0 - 40., y0 - 40., x1 + 40., y1 + 40.]);
         }
@@ -1145,6 +1157,12 @@ impl Board {
         self.ambient = false;
         self.crowd(&view, density, passed, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
+        let (works, feet) = (&self.works, &self.feet);
+        self.fish.settle(&self.land, |tile, at| {
+            let work = works.get(&tile).zip(feet.as_ref());
+            work.map_or(f32::MAX, |(w, feet)| feet.distance(w.model, w.turn, at))
+        });
+        self.ambient |= self.fish.swim(d, q, seconds, &sees, scale(&view, density));
         self.hexes(d, q, &view, density, &sees, &sun.sees());
         let uniform = Uniform {
             view: view.matrix().to_cols_array(),
@@ -1220,6 +1238,9 @@ impl Board {
                 .draw(&mut pass, &self.crowds[usize::from(sun)], sun, groups);
             self.ground
                 .draw(&mut pass, &self.shown[usize::from(sun)], sun);
+            if !sun {
+                self.fish.draw(&mut pass, groups);
+            }
             drop(pass);
             if sun {
                 self.light.casters.find(&mut encoder, &self.light.blind);

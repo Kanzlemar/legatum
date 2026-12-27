@@ -1,0 +1,63 @@
+// The fish on the water, after light.wgsl. They are soft dark shapes under the surface: the lit water stays, and each only
+// tints it. There is no line anywhere.
+@group(1) @binding(4) var clamped: sampler;
+@group(2) @binding(2) var marks: texture_2d<f32>;
+
+struct Fish {
+    @builtin(position) clip: vec4f,
+    @location(0) p: vec2f,
+    // Along the fish, 0 in its middle, and across it, in its own lengths. From a ripple's middle, in units.
+    @location(1) at: vec2f,
+    @location(2) @interpolate(flat) own: vec4f,
+    @location(3) @interpolate(flat) turn: f32,
+}
+// `own`: length, beat, how pale, and 1 for a ripple.
+@vertex fn fish(@builtin(vertex_index) i: u32, @location(0) foot: vec3f, @location(1) turn: f32, @location(2) own: vec4f) -> Fish {
+    let corner = vec2(f32(i&1u),f32(i>>1u))*2.-1.;
+    let ripple = own.w > .5;
+    let at = corner*select(vec2(.62,.34),vec2(1.),ripple);
+    let c = cos(turn);
+    let s = sin(turn);
+    let p = foot.xy+own.x*vec2(c*at.x-s*at.y,s*at.x+c*at.y);
+    // Just clear of the water's own triangles.
+    return Fish(board.view*vec4(p,foot.z+.12,1.),p,select(at,at*own.x,ripple),own,turn);
+}
+
+@fragment fn fish_color(v: Fish) -> @location(0) vec4f {
+    // Borders, routes and rings on the water stay on top.
+    let uv = (v.p-board.marks.xy)/max(board.marks.zw,vec2(.001));
+    let mark = textureSampleLevel(marks,clamped,uv,0.).a;
+    let clear = 1.-select(smoothstep(.3,.8,mark),0.,board.marks.z == 0. || any(uv < vec2(0.)) || any(uv > vec2(1.)));
+    let pixel = max(fwidth(v.at.x),fwidth(v.at.y));
+    if v.own.w > .5 {
+        // Two low rings that spread and die away. The side toward the sun is a little paler and the other a little darker.
+        let d = length(v.at);
+        let out = v.own.x*.82*sqrt(v.own.y);
+        let wave = exp(-pow((d-out)/.75,2.))+.6*exp(-pow((d-.6*out)/.6,2.));
+        let side = dot(v.at,normalize(board.sun.xy))/max(d,.01);
+        let life = smoothstep(0.,.08,v.own.y)*pow(1.-v.own.y,1.5);
+        let color = mix(vec3(.10,.21,.24),vec3(.56,.72,.71),smoothstep(-.3,.3,side));
+        return vec4(color,.34*wave*life*clear*(.35+.65*abs(side))*(1.-smoothstep(.5,1.5,pixel)));
+    }
+    // The water bends the light a little.
+    let shake = .012*sin(vec2(1.9,1.4)*v.p.yx+vec2(1.1,.8)*board.seconds);
+    let u = v.at.x+shake.x;
+    // A slow beat that runs from the shoulders to the tail.
+    let back = .5-u;
+    let side = v.at.y+shake.y-.085*back*back*sin(5.*u+v.own.y)-.012*sin(v.own.y);
+    let b = clamp((u+.30)/.80,0.,1.);
+    let body = .275*pow(b,.75)*pow(1.-b,.5);
+    // The tail fans out behind the narrow wrist, notched in its middle.
+    let t = clamp((-.20-u)/.28,0.,1.);
+    let fan = select(0.,.018+.105*t*t,u < -.18);
+    let ends = 1.-smoothstep(.40,.47,-u-.5*abs(side));
+    let wide = max(body,fan*ends);
+    let soft = max(.04,.8*pixel);
+    let cover = smoothstep(-soft,soft,wide-abs(side))*step(.001,wide);
+    // Dark along the back. The flank toward the sun has a dull gleam.
+    let lit_side = dot(vec2(-sin(v.turn),cos(v.turn)),normalize(board.sun.xy))*sign(side);
+    let flank = smoothstep(.25,.9,abs(side)/max(body,.02))*smoothstep(0.,.6,lit_side)*step(-.2,u);
+    let dark = mix(vec3(.05,.15,.19),vec3(.12,.20,.19),v.own.z);
+    let color = mix(dark,vec3(.44,.57,.54),.55*flank);
+    return vec4(color,cover*clear*mix(.60,.46,v.own.z));
+}
