@@ -641,7 +641,7 @@ export function DiplomacyPanel() {
               {relation.state === 'War' && treatyDefinition(relation.state) && <p className="treaty-definition"><strong>{relation.state}:</strong> {treatyDefinition(relation.state)}</p>}
               {relationText(relation, view).map((line) => <p key={line} className={line.startsWith('Protected until') ? 'diplomacy-protected' : undefined}><Amounts text={line} /></p>)}
               {dealsOn(view) && !unmet && relation?.state !== 'War' && !roadTo(view, team) &&
-                <p data-testid="trade-road-missing">No trade route. Connect your cities by road through peaceful territory.</p>}
+                <p data-testid="trade-road-missing">No trade route. Deliveries and payments pause until a road connects your cities through peaceful territory.</p>}
               {activeFoodLines(view, team).map((line, i) => <p key={`food-${i}`} data-testid="active-food-deal">{line}</p>)}
               {activeGptDealsWith(view, team).map((g, idx) => {
                 const paying = view.players.find((p) => p.id === g.from)?.team === view.team;

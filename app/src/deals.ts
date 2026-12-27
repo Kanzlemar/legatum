@@ -32,7 +32,7 @@ export function activeFoodLines(view: PlayerView, team: TeamId): string[] {
     for (const f of contracts) {
       const sending = f.from === view.me;
       agreed += sending ? -f.food_per_turn : f.food_per_turn;
-      lines.push(`${sending ? 'Sending' : 'Receiving'} ${f.food_per_turn} Food a turn (${f.turns_left} ${f.turns_left === 1 ? 'turn' : 'turns'} left).`);
+      lines.push(`${sending ? 'You agreed to send' : 'They agreed to send'} ${f.food_per_turn} Food a turn (${f.turns_left} ${f.turns_left === 1 ? 'turn' : 'turns'} left).`);
     }
     const net = (view.diplomacy.effective_food_transfers ?? []).reduce((sum, [p, delta]) => p === id ? sum + delta : sum, 0);
     if (net !== agreed) lines.push(`This turn: ${net > 0 ? '+' : ''}${net} Food.`);

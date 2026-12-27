@@ -33,6 +33,15 @@ const view = (gold: number, open: [number, number][] = [], gpt = 15) => ({
     relations: [{ a: 0, b: 1, state: 'Peace' }, { a: 0, b: 2, state: 'Peace' }] },
 }) as unknown as PlayerView;
 
+it('shows food terms from the correct side and drops a removed shipment', () => {
+  const order = { type: 'ProposeTreaty', to: 1, kind: 'Trade' } as const;
+  expect(withDealTerms({ ...order, food_per_turn: -7 }, 0)).toEqual(order);
+  expect(withDealTerms(order, 0, 0, [], 1200)).toEqual({ ...order, food_per_turn: 999 });
+  expect(incomingOfferHeadline('Sparta', { kind: 'Trade', gold: 20, food_per_turn: -3 }))
+    .toBe('Sparta offers 20 Gold for 3 Food a turn for 30 turns');
+  expect(sentOfferGold({ food_per_turn: -3 })).toBe('You ask them for 3 Food a turn for 30 turns.');
+});
+
 describe('deal Gold', () => {
   it('clamps to whole Gold within 999 either way, and drops 0 from the order', () => {
     expect(clampDealGold(1500)).toBe(999);

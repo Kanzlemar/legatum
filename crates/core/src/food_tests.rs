@@ -123,3 +123,21 @@ fn tribute_and_tomb_cannot_pay_twice_with_the_same_harvest() {
     s.player_mut(A).tomb_work = true;
     assert!(adjustments(&s, &y, None).is_empty());
 }
+
+#[test]
+fn interrupted_sale_reserves_food_until_expiry() {
+    let (mut s, _) = fixture(&[A, B, C], &[0, 0, 0]);
+    s.cities.get_mut(&CityId(1)).unwrap().population = 1;
+    s.cities
+        .get_mut(&CityId(1))
+        .unwrap()
+        .buildings
+        .insert(crate::types::BuildingKind::Granary);
+    s.cities.get_mut(&CityId(3)).unwrap().pos = Hex::from_offset(35, 5);
+    let available = exportable(&s, A, B);
+    assert!(available > 0);
+    contract(&mut s, A, C, 1);
+    assert_eq!(exportable(&s, A, B), available - 1);
+    s.diplomacy.as_mut().unwrap().food_deals.clear();
+    assert_eq!(exportable(&s, A, B), available);
+}

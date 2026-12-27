@@ -131,7 +131,7 @@ export function EmpirePage({ view, team, onBack, onAnswer }: { view: PlayerView;
       <div className="m-ep-where">
         {relation && relationText(relation, view, { security: !(live && leaving) }).map((line) => <p key={line}>{line}</p>)}
         {dealsOn(view) && !unmet && relation?.state !== 'War' && !roadTo(view, team) &&
-          <p data-testid="trade-road-missing">No trade route. Connect your cities by road through peaceful territory.</p>}
+          <p data-testid="trade-road-missing">No trade route. Deliveries and payments pause until a road connects your cities through peaceful territory.</p>}
         {activeFoodLines(view, team).map((line, i) => <p key={`food-${i}`} data-testid="active-food-deal">{line}</p>)}
         {activeGptDealsWith(view, team).map((g, i) => {
           const paying = view.players.find((p) => p.id === g.from)?.team === view.team;

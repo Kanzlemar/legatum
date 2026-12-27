@@ -3,6 +3,9 @@
 //! incoming offer as the turn's first decision that opens its empire's page, answering it, declaring War (and
 //! taking it back), an offer at the AI's price, a gift, and End turn with them queued.
 
+#[path = "support/trade.rs"]
+mod trade;
+
 use legatum_native::session::ClientSession;
 use serde_json::{Value, json};
 
@@ -679,6 +682,7 @@ fn edited_priced_offer_save_loads_answers_and_resolves_cleanly() {
     let mut game: Value = serde_json::from_str(envelope["game"].as_str().unwrap()).unwrap();
     game["setup"]["deals"] = json!(true);
     game["diplomacy"]["proposals"][0]["gold"] = json!(-40);
+    trade::connect(&mut game, SWITZERLAND);
     envelope["game"] = json!(game.to_string());
 
     let mut session = load(&envelope.to_string());

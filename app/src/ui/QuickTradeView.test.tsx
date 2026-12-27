@@ -389,6 +389,7 @@ it('blocks selling supply pledged in an open outgoing proposal before quoting, a
     players: [...view.players, team1SecondSeat],
     diplomacy: {
       ...view.diplomacy,
+      commercial_partners: [...(view.diplomacy.commercial_partners ?? []), team1SecondSeat.id],
       proposals: [
         {
           id: 9,

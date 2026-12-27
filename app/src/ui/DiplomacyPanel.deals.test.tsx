@@ -64,6 +64,36 @@ it('without deals: no Gold in deals, no Open Borders, no Give Gold to another em
   expect(table()!.textContent).toContain('Gold trades are off in this game.');
 });
 
+it('shows why trade is unavailable without a road while allowing a bare Alliance', async () => {
+  await start({ roads: false });
+  render();
+  expect(container.querySelector('[data-testid=trade-road-missing]')?.textContent).toContain('No trade route');
+  act(() => button('Make a deal')!.click());
+  expect(table()!.querySelector<HTMLButtonElement>('[data-testid=deal-kind-Trade]')!.disabled).toBe(true);
+  expect(table()!.textContent).toContain('road');
+  expect(table()!.querySelector('[data-testid=deal-they-give-add-food]')).toBeNull();
+  expect(inTable('Propose deal')!.disabled).toBe(false);
+});
+
+it('quotes Food in either direction and queues only the selected shipment', async () => {
+  const v = await start();
+  const ai = v.players.find((p) => p.team === 1)!;
+  const quote = vi.spyOn(client, 'suggestTradeGold').mockReturnValue({ acceptable: true, gold: 0, affordable: true });
+  render();
+  act(() => button('Make a deal')!.click());
+  act(() => table()!.querySelector<HTMLButtonElement>('[data-testid=deal-kind-Trade]')!.click());
+  const addFood = (who: string) => act(() => table()!.querySelector<HTMLButtonElement>(`[data-testid=deal-${who}-give-add-food]`)!.click());
+  addFood('you');
+  expect(quote).toHaveBeenLastCalledWith(v.me, ai.id, 'Trade', 0, [], 1);
+  expect(table()!.textContent).toContain('You supply 1 Food a turn for 30 turns.');
+  act(() => side('deal-you-give').querySelector<HTMLButtonElement>('.dt-remove')!.click());
+  addFood('they');
+  expect(quote).toHaveBeenLastCalledWith(v.me, ai.id, 'Trade', 0, [], -1);
+  expect(table()!.textContent).toContain('You get 1 Food a turn for 30 turns.');
+  act(() => inTable('Propose deal')!.click());
+  expect(orders()).toEqual([{ type: 'ProposeTreaty', kind: 'Trade', to: 1, food_per_turn: -1 }]);
+});
+
 it('the leader screen: their prices, then Make a deal, Give Gold and Declare War last', async () => {
   await start();
   render();

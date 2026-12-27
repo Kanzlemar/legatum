@@ -588,6 +588,7 @@ pub fn diplomacy_mask(state: &GameState, player: PlayerId, rival: PlayerId) -> [
         kind: TreatyKind::Peace,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     if diplomacy::check_order(state, player, &peace_order).is_ok() {
@@ -962,6 +963,7 @@ pub fn decode_orders(state: &GameState, player: PlayerId, action: &PlayerAction)
                     kind: TreatyKind::Peace,
                     gold: 0,
                     gold_per_turn: 0,
+                    food_per_turn: 0,
                     resources: Vec::new(),
                 };
                 if diplomacy::check_order(state, player, &ord).is_ok() {

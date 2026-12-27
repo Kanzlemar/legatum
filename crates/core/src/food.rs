@@ -336,7 +336,23 @@ fn exportable_inner(
     let mut players = participants(state, from);
     players.insert(to);
     let yields = harvest(state, &players, viewer, None);
-    Plan::new(state, &yields, viewer).ship(state, from, to, i32::MAX)
+    let mut plan = Plan::new(state, &yields, viewer);
+    // A temporary road closure must not let a seller promise the same
+    // harvest twice. Delivered amounts are already deducted in the plan.
+    let promised: i32 = state
+        .diplomacy
+        .iter()
+        .flat_map(|d| &d.food_deals)
+        .filter(|deal| deal.from == from && deal.turns_left > 0)
+        .map(|deal| deal.food_per_turn)
+        .sum();
+    let delivered: i32 = plan
+        .transfers
+        .iter()
+        .filter(|(seller, _, _)| *seller == from)
+        .map(|(_, _, amount)| *amount)
+        .sum();
+    (plan.ship(state, from, to, i32::MAX) - (promised - delivered)).max(0)
 }
 
 pub fn effective_food_transfers(state: &GameState) -> Vec<Transfer> {

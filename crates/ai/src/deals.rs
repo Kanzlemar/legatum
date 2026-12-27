@@ -2675,11 +2675,12 @@ mod tests {
         }
         let mut s = blank_game(&setup, Map::new(28, 20, Terrain::Grassland));
         for (idx, pos) in [
-            (0, Hex::from_offset(4, 4)),
-            (1, Hex::from_offset(20, 4)),
-            (2, Hex::from_offset(20, 10)),
-            (3, Hex::from_offset(20, 15)),
-            (4, Hex::from_offset(12, 16)),
+            // Independent spokes so making peace with one rival suffices for its route.
+            (0, Hex::from_offset(14, 10)),
+            (1, Hex::from_offset(3, 10)),
+            (2, Hex::from_offset(24, 10)),
+            (3, Hex::from_offset(14, 17)),
+            (4, Hex::from_offset(14, 3)),
         ] {
             let settler = spawn_unit(&mut s, PlayerId(idx), UnitKind::Settler, pos);
             rules::cities::found_city(&mut s, settler, &mut vec![]).unwrap();
@@ -2694,7 +2695,7 @@ mod tests {
                     &mut s,
                     enemy,
                     UnitKind::Spearman,
-                    Hex::from_offset(14 + i, 4 + k),
+                    Hex::from_offset(i, k),
                 );
             }
         }
@@ -2776,6 +2777,9 @@ mod tests {
         setup.deals = true;
         setup.barbarians = false;
         setup.players.truncate(n);
+        // Road discovery puts the neighbor in range of the military threat check.
+        // Use equal-strength Spearmen on both sides instead of Sparta's stronger unit.
+        setup.players[1].faction = Faction::Rome;
         let mut s = blank_game(
             &setup,
             Map::new(setup.width, setup.height, Terrain::Grassland),

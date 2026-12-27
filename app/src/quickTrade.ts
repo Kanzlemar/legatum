@@ -98,6 +98,7 @@ export function dealPrice(client: Pick<GameClient, 'suggestDealGold'> | null | u
   if (quote.unavailable) return null;
   if (quote.no_answer || !quote.acceptable) return 'refused';
   const gold = Math.max(0, clampDealGold(quote.gold));
+  if (gold && kind !== 'Peace' && !roadTo(view, team)) return 'refused';
   return gold > 0 && (!quote.affordable || gold > freeGold(view, withoutOrdersTo(view, orders, team))) ? 'refused' : gold;
 }
 

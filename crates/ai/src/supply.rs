@@ -821,7 +821,8 @@ mod tests {
         use legatum_core::{Event, PlayerId, TeamId, TechId, UnitKind};
 
         let make_state = |p0_iron: usize, p1_iron: usize, p2_iron: usize| {
-            let mut setup = GameSetup::all_ai(11);
+            // P0 can still supply P2 without crossing P1's territory during war.
+            let mut setup = GameSetup::all_ai(14);
             setup.deals = true;
             setup.players.truncate(3);
             setup.players[0].faction = Faction::Athens;

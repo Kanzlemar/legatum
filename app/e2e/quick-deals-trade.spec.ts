@@ -144,6 +144,10 @@ for (const [width, height] of [[1440, 900], [1000, 600]] as const) {
     await dealTable.getByTestId('deal-you-give-add-food').click();
     await expect(dealTable.getByTestId('deal-you-give')).toContainText('Food a turn, 30 turns');
     await expect(dealTable.getByTestId('deal-they-give-add-food')).toHaveCount(0);
+    const removeFood = dealTable.getByRole('button', { name: 'Remove You give: Food a turn' });
+    await expect(removeFood).toBeInViewport({ ratio: 1 });
+    await expect(dealTable.getByTestId('deal-kind-Peace')).toBeInViewport({ ratio: 1 });
+    expect(await dealTable.locator('.dt-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     if (process.env.LEGATUM_SHOTS) {
       await page.screenshot({ path: `${process.env.LEGATUM_SHOTS}/deal-table-trade-${width}x${height}.png` });
     }

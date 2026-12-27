@@ -1466,16 +1466,24 @@ fn validate_treaty_orders(
                     }
                 }
                 let food_offer = match o {
-                    Order::ProposeTreaty {to,food_per_turn,..} if *food_per_turn > 0 => Some((*to,*food_per_turn)),
-                    Order::RespondToProposal {proposal,accept:true,..} => state.diplomacy.as_ref()
-                        .and_then(|d| d.proposals.iter().find(|p| p.id == *proposal && p.food_per_turn<0))
-                        .map(|p| (p.from,-p.food_per_turn)),
-                    _=>None,
+                    Order::ProposeTreaty { to, food_per_turn, .. } if *food_per_turn > 0 => {
+                        Some((*to, *food_per_turn))
+                    }
+                    Order::RespondToProposal { proposal, accept: true, .. } => state
+                        .diplomacy
+                        .as_ref()
+                        .and_then(|d| d.proposals.iter().find(|p| p.id == *proposal))
+                        .filter(|p| p.food_per_turn < 0)
+                        .map(|p| (p.from, -p.food_per_turn)),
+                    _ => None,
                 };
-                if let Some((other,amount)) = food_offer {
+                if let Some((other, amount)) = food_offer {
                     let next = food_committed.saturating_add(amount);
-                    check_trade_route(state,player,other,next,true)?;
-                    food_committed=next;
+                    // The single-order validation above already covers the first offer.
+                    if food_committed > 0 {
+                        check_trade_route(state, player, other, next, true)?;
+                    }
+                    food_committed = next;
                 }
                 if out_gpt > 0 {
                     gpt_committed = gpt_committed.saturating_add(out_gpt);
@@ -1995,12 +2003,15 @@ pub(crate) fn view_detail_with_public(
     };
     let mut commercial_partners = Vec::new();
     let mut exportable_food = Vec::new();
-    if state.setup.deals && state.map.has_roads() {
+    if state.setup.deals && state.cities_of(me).any(|c| state.map.is_road(c.pos)) {
         for q in state
             .players
             .iter()
             .filter(|q| q.alive && q.team != team && d.met(team, q.team))
         {
+            if !state.cities_of(q.id).any(|c| state.map.is_road(c.pos)) {
+                continue;
+            }
             let market = trade_market(state, team, q.team);
             if crate::roads::commercial_connected_visible(&market, me, q.id, me) {
                 commercial_partners.push(q.id);
@@ -3174,24 +3185,13 @@ pub fn resolve_boundary(
                         &mut d,
                         DiplomacyState::new(std::iter::empty()),
                     ));
-                    let result = check_trade_route(after, player, other, food_per_turn, false);
+                    let result = check_trade_route(after, player, other, food_per_turn, false)
+                        .and_then(|()| {
+                            let live_d = after.diplomacy.as_ref().expect("diplomacy");
+                            check_resource_terms_propose(after, live_d, player, other, &resources)
+                        });
                     d = after.diplomacy.take().expect("diplomacy");
                     if let Err(reason) = result {
-                        events.push(Event::OrderFailed { player, reason });
-                        continue;
-                    }
-                }
-                if !resources.is_empty() {
-                    after.diplomacy = Some(std::mem::replace(
-                        &mut d,
-                        DiplomacyState::new(std::iter::empty()),
-                    ));
-                    let res_err = {
-                        let live_d = after.diplomacy.as_ref().expect("diplomacy");
-                        check_resource_terms_propose(after, live_d, player, other, &resources).err()
-                    };
-                    d = after.diplomacy.take().expect("diplomacy");
-                    if let Some(reason) = res_err {
                         events.push(Event::OrderFailed { player, reason });
                         continue;
                     }
@@ -3510,6 +3510,8 @@ fn trade_market(state: &GameState, a: TeamId, b: TeamId) -> std::borrow::Cow<'_,
     std::borrow::Cow::Owned(market)
 }
 
+/// Treaty talks and one-off peace reparations stay possible without a road.
+/// Bundling economic terms into another treaty cannot bypass route checks.
 pub fn requires_route(
     kind: TreatyKind,
     gold: i32,

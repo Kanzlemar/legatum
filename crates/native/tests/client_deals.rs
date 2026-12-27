@@ -1,6 +1,9 @@
 //! The deal table, the coalition's call and the Score ledger played only through the native screens' session
 //! requests, the way the SwiftUI pages do (`crates/native/src/deal.rs`, `NativeDeals.swift`).
 
+#[path = "support/trade.rs"]
+mod trade;
+
 use legatum_native::session::ClientSession;
 use serde_json::{Value, json};
 
@@ -19,19 +22,7 @@ fn with_deals(save: &str) -> ClientSession {
     let mut envelope: Value = serde_json::from_str(save).unwrap();
     let mut game: Value = serde_json::from_str(envelope["game"].as_str().unwrap()).unwrap();
     game["setup"]["deals"] = json!(true);
-    // This turn-20 position predates Roadworks. Give the partners an explored
-    // road so these price and draft tests exercise legal commercial terms.
-    let mut state: legatum_core::GameState = serde_json::from_value(game.clone()).unwrap();
-    let us = legatum_core::PlayerId(0);
-    let india = legatum_core::PlayerId(INDIA as u8);
-    let capital = state.cities_of(us).next().unwrap().pos;
-    let other = state.cities_of(india).next().unwrap().pos;
-    legatum_core::roads::connect(&mut state.map, capital, &[other]);
-    for player in [us, india] {
-        legatum_core::visibility::reveal_all_to_team(&mut state, player);
-    }
-    game["map"] = json!(state.map);
-    game["players"] = json!(state.players);
+    trade::connect(&mut game, INDIA);
     envelope["game"] = json!(game.to_string());
     ClientSession::load(&envelope.to_string()).expect("the save loads")
 }
@@ -285,4 +276,35 @@ fn the_score_ledger_opens_from_the_race_yours_first() {
     assert!(pages.iter().any(|p| p["name"] == "Switzerland"));
     let back = call(&mut s, json!({ "m": "open_rivals" }));
     assert!(back["ledger"].is_null() && back["rivals"].is_object());
+}
+
+#[test]
+fn a_food_request_reaches_the_engine_and_appears_in_the_turn_summary() {
+    let mut session = with_deals(ALLIANCE_LOOP);
+    let draft = call(
+        &mut session,
+        json!({"m":"open_deal","team":INDIA,"kind":"Trade"}),
+    );
+    assert!(
+        draft["deal"]["they_give"]["add"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|term| term["key"] == "food")
+    );
+    let edited = call(
+        &mut session,
+        json!({"m":"deal_term","key":"food","mine":false,"amount":2}),
+    );
+    assert_eq!(edited["deal"]["they_give"]["terms"][0]["value"], 2);
+    assert_eq!(
+        edited["deal"]["they_give"]["terms"][0]["forecast"]["tone"],
+        "gain"
+    );
+    let queued = call(&mut session, json!({"m":"offer_deal"}));
+    assert_eq!(orders_of(&queued, "ProposeTreaty")[0]["food_per_turn"], -2);
+    assert_eq!(
+        queued["empire"]["deal_queued"]["spoken"],
+        "Offering Trade: they give 2 Food a turn for 30 turns"
+    );
 }

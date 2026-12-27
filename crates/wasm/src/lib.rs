@@ -2109,6 +2109,9 @@ mod tests {
 
         let mut setup = GameSetup::standard(7, [Faction::Athens, Faction::Byzantium]);
         setup.deals = true;
+        // Exploring the road exposes both capitals. Keep the proposer on a solo
+        // team so a stronger nearby army does not veto the Open Borders offer.
+        setup.players[1].team = TeamId(6);
         setup.players[2].difficulty = legatum_core::AiDifficulty::Hard;
         let mut game = Game::from_setup_json(&json::setup_to_value(&setup).to_string()).unwrap();
         // Ensure team 0 and player 2's team have met and can afford an Open Borders deal.

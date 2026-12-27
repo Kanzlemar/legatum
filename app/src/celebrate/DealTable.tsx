@@ -56,6 +56,10 @@ function Term({ termKey, label, unit, value, max, step, resource, syncVersion = 
   termKey: string; label: string; unit: string; value: number; max: number; step: number; resource?: Resource; syncVersion?: number;
   onChange(n: number): void; onRemove(): void; onInvalidChange(key: string, error: string | null): void;
 }) {
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (termKey === 'food') row.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [termKey]);
   const [input, setInput] = useState<TermInputState>({ status: 'synced', value });
   const [shown, setShown] = useState({ value, syncVersion });
   if (value !== shown.value || syncVersion !== shown.syncVersion) {
@@ -77,7 +81,7 @@ function Term({ termKey, label, unit, value, max, step, resource, syncVersion = 
     if (input.status === 'synced') setInput({ status: 'synced', value });
   };
   const text = input.status === 'synced' ? String(input.value) : input.text;
-  return <li className="dt-term" data-testid="deal-term">
+  return <li ref={row} className="dt-term" data-testid="deal-term">
     <GoldStepper value={text} onChange={set} onBlur={onBlur} max={max} step={step} label={label} resource={resource} food={termKey === 'food'} />
     <span className="dt-term-unit">{unit}</span>
     <button type="button" className="dt-remove" aria-label={`Remove ${label}`} onClick={onRemove}>×</button>
