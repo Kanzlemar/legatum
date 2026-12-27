@@ -64,6 +64,21 @@ MOVED = (  # doors, their canopies, the sign and the wall's joints, which go wit
 TRUCK = ([(5004, 5076)], [(1616, 1656)])  # parked against the west block's corner
 ROOFS = ([(184, 188), (1738, 1742)], [(152, 156), (631, 635)])  # the front blocks' roofs
 
+# The two front blocks stay pale. The halls behind them and the link between them go darker, so the blocks read as a pair.
+# Corners in fours, one face each: (near, far) for each patch.
+DARKER = {
+    "roof": (  # the halls' walls, the rims round their roofs and their stair towers
+        [(112, 120), (124, 136), (188, 212), (216, 232), (236, 240), (380, 404), (652, 656), (1666, 1674), (1678, 1690)]
+        + [(1742, 1766), (1770, 1786), (1790, 1794), (1934, 1958), (2126, 2130)],
+        [(88, 108), (156, 188), (192, 196), (256, 276), (567, 587), (635, 667), (671, 675), (735, 755)],
+    ),
+    "cap": (  # the halls' roofs, then both bridges and their posts
+        [(136, 140), (1690, 1694), (328, 332), (1882, 1886), (3204, 3500)],
+        [(108, 112), (587, 591), (1034, 1046), (1054, 1066), (1074, 1086), (1090, 1110)]
+        + [(1114, 1126), (1134, 1146), (1154, 1166), (1170, 1190)],
+    ),
+}
+
 
 def source(name):
     return subprocess.check_output(["git", "show", f"{SOURCE}:{PACK}/{name}"])
@@ -116,7 +131,7 @@ class Parts:
             }[f]
             self.quad(p, n, self.patch(top) if f == "t" and top else side)
 
-    def pipe(self, name, path, r, cap=False):
+    def pipe(self, name, path, r, cap=False, paint="pipe"):
         """A round pipe near by and a square one far off, along straight runs with mitred bends."""
         path = np.asarray(path, float)
         way = np.diff(path, axis=0)
@@ -128,7 +143,7 @@ class Parts:
         n = 4 if self.far else 8
         a = (np.arange(n) + 0.5) * 2 * np.pi / n
         wide = r / np.cos(np.pi / n)
-        u0, v0, u1, v1 = self.patch("pipe")
+        u0, v0, u1, v1 = self.patch(paint)
         for k in range(len(way)):
             for j in range(n):
                 b = (j + 1) % n
@@ -239,7 +254,7 @@ def block(far):
 def link(far):
     """The trunk pipe on top of the front bridge, into both blocks."""
     b = Parts(far)
-    b.pipe("link pipe", [(-9.4, 11.9, 8.5), (9.4, 11.9, 8.5)], 0.6)
+    b.pipe("link pipe", [(-9.4, 11.9, 8.5), (9.4, 11.9, 8.5)], 0.6, paint="cap")
     return b
 
 
@@ -258,9 +273,17 @@ def rebuild(v, faces, far):
     u0, v0, u1, v1 = PAINT["roof"][far]
     x, y = np.abs(v["p"][roofs, 0]), v["p"][roofs, 1]
     v["uv"][roofs] = texels(np.where(x < 16, u0, u1), np.where(y < 10, v0, v1))
-    # Nothing else may change, to the last bit.
     same = keep.copy()
     same[np.concatenate([moved, truck, roofs])] = False
+    for name, ranges in DARKER.items():
+        part, (u0, v0, u1, v1) = span(ranges[far]), PAINT[name][far]
+        assert same[part].all(), "a part is painted twice, or is gone"
+        uv = v["uv"][part].astype(float).reshape(-1, 4, 2)
+        share = ((uv - uv.min(1, keepdims=True)) / np.ptp(uv, axis=1, keepdims=True)).reshape(-1, 2)
+        v["uv"][part] = texels(u0 + (u1 - u0) * share[:, 0], v0 + (v1 - v0) * share[:, 1])
+        assert all((v[k][part] == old[k][part]).all() for k in ("p", "n", "extra"))
+        same[part] = False
+    # Nothing else may change, to the last bit.
     assert (v[same] == old[same]).all()
     whole = keep[faces]
     assert (whole.all(1) | ~whole.any(1)).all(), "a part was cut in two"

@@ -16,3 +16,6 @@
 - **Look at what lies on a roof before darkening it.** At 1.25x a fresh reader still saw one U-shaped building. The new roofs were dark, but
   a pale roof unit covered most of each. With the units dark too, both roofs come out at about 70 to 95 of 255 in a preview, against about
   155 for the yard and the link (before: 95 to 120). That changes paint coordinates only, so the shape and its clearances stand.
+- **Two things of one tone, joined by a third, read as one.** With dark roofs a second fresh reader still saw a U: the halls behind and the
+  link were as pale as the front blocks. Now only the front blocks are pale. In the preview the link falls from 130 to 66 and the sunlit hall
+  walls from 193 to 114, against about 150 to 170 for the blocks. The price is the painting's teal strips on the link.
