@@ -130,7 +130,7 @@ impl Planner<'_> {
                     .any(|e| e.military && e.pos == c.pos)
                 && self
                     .melee_forecast(u, c.pos)
-                    .is_some_and(|f| f.loss_chance > 50 && f.win_chance < 50)
+                    .is_none_or(|f| f.loss_chance > 50)
             {
                 lethal = true;
             } else {

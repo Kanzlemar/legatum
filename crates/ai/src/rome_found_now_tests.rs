@@ -748,34 +748,74 @@ fn hard_rome_sparta_capital_rush_prioritizes_masonry_and_releases_melee_stream()
 }
 
 #[test]
-fn wounded_rome_founder_avoids_lethal_garrison_but_can_take_empty_city() {
-    for guard in [false, true] {
+fn wounded_rome_founder_retreats_before_assault_only_when_garrison_is_lethal() {
+    for (hp, guard_hp, retreat) in [
+        (20, 0, false),
+        (20, 100, true),
+        (5, 1, true),
+        (50, 1, false),
+    ] {
         let at = Hex::new(FALLEN.q - 1, FALLEN.r);
         let mut b = rome(1).city(50, ENEMY, FALLEN, 3);
-        if guard {
-            b = b.unit(60, ENEMY, UnitKind::Spearman, FALLEN);
+        if guard_hp > 0 {
+            b = b.unit_hp(60, ENEMY, UnitKind::Spearman, FALLEN, guard_hp);
         }
-        let mut v = veteran(b, 1, at, 20).build();
+        if retreat {
+            b = b
+                .unit(2, ME, UnitKind::Spearman, Hex::new(FALLEN.q, FALLEN.r - 1))
+                .unit(3, ME, UnitKind::Spearman, Hex::new(FALLEN.q + 1, FALLEN.r));
+        }
+        let mut v = veteran(b, 1, at, hp).build();
         let city = v.cities.iter_mut().find(|c| c.pos == FALLEN).unwrap();
         city.hp = 0;
         city.visible = true;
         let mut p = hard(&v, 1);
         p.decisions.rome_opening_finish = 1;
         p.decisions.recover_hp = 55;
+        p.decisions.veteran_value_percent = 50;
         p.campaigns.rome_opening_target = Some(legatum_core::CityId(50));
         let u = v.units.iter().find(|u| u.id == UnitId(1)).unwrap();
-        assert_eq!(p.rome_wounded_fights_on(u), !guard);
+        if guard_hp > 0 {
+            let f = p.melee_forecast(u, FALLEN).unwrap();
+            assert_eq!(f.loss_chance > 50, retreat, "{hp} vs {guard_hp}");
+            if guard_hp == 1 {
+                assert_eq!(f.win_chance, 100);
+            }
+        }
         p.plan_settlers();
-        p.plan_military();
-        let to = walks(&p, 1).expect("a capture or withdrawal");
-        if guard {
+        let early = walks(&p, 1);
+        let rest = Order::SkipUnit { unit: u.id };
+        assert_eq!(
+            p.has_acted(u.id),
+            retreat,
+            "{hp} vs {guard_hp} {:?}",
+            p.orders
+        );
+        if guard_hp == 100 {
             assert!(
-                p.unit_exposure_key(u, to) < p.unit_exposure_key(u, at),
-                "{:?}",
+                early.is_some(),
+                "exposed founder must withdraw before assault"
+            );
+        }
+        p.plan_military();
+        if retreat {
+            assert_eq!(early, walks(&p, 1));
+            if let Some(to) = early {
+                assert!(
+                    p.unit_exposure_key(u, to) < p.unit_exposure_key(u, at),
+                    "{:?}",
+                    p.orders
+                );
+            } else {
+                assert!(p.orders.contains(&rest), "{:?}", p.orders);
+            }
+        } else {
+            assert_eq!(
+                walks(&p, 1),
+                Some(FALLEN),
+                "{hp} vs {guard_hp} {:?}",
                 p.orders
             );
-        } else {
-            assert_eq!(to, FALLEN);
         }
     }
 }
