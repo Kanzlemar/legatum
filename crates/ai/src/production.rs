@@ -3234,6 +3234,113 @@ impl Planner<'_> {
         }
     }
 
+    /// Train a field defender before starting Walls at a sheltered first expansion.
+    /// Once the empire grows, protect only substantial work already invested.
+    fn roman_second_city_recruit(&self, ci: usize, c: &CityView) -> Option<ProductionItem> {
+        if self.faction != Faction::Rome
+            || !self.hard_defense()
+            || c.is_capital
+            || c.walls
+            || c.hp != c.max_hp
+            || self.view().turn > 75
+        {
+            return None;
+        }
+        let d = c.detail.as_ref()?;
+        let spear = ProductionItem::Unit {
+            unit: UnitKind::Spearman,
+        };
+        let recruit = d.options.iter().find(|o| o.item == spear)?;
+        let walls = d.options.iter().find(|o| {
+            o.item
+                == ProductionItem::Building {
+                    building: BuildingKind::Walls,
+                }
+        })?;
+        let continuing = d.producing == Some(spear) && d.production_stored > 0;
+        if continuing {
+            if self.planned_runway(1) == Some(0)
+                || (self.ctx.own_cities.len() != 2 && d.production_stored * 3 < recruit.cost)
+            {
+                return None;
+            }
+        } else if d.producing.is_some()
+            || c.population != 1
+            || self.ctx.own_cities.len() != 2
+            || self.assessed_border_threat(c.pos)
+            || self.troop_unfunded(ci, c, UnitKind::Spearman)
+        {
+            return None;
+        }
+        let v = self.view();
+        let home = self.ctx.capital()?;
+        // The capital's faster recruit is already committed. A second line can
+        // replace melee spent founding cities while that recruit takes the field.
+        if !continuing {
+            let capital_build = self
+                .orders
+                .iter()
+                .rev()
+                .find_map(|o| match o {
+                    Order::SetProduction { city, item } if *city == home.id => Some(*item),
+                    _ => None,
+                })
+                .or(home.detail.as_ref()?.producing);
+            if capital_build != Some(spear)
+                || self
+                    .ctx
+                    .own_units
+                    .iter()
+                    .filter(|u| composition::is_melee_line(u.kind))
+                    .count()
+                    > self.ctx.own_cities.len()
+                || self.planned_net_gold(2) < 0
+            {
+                return None;
+            }
+        }
+        if d.captured
+            || d.resistance > 0
+            || d.walls_blocked
+            || walls.production_banked != 0
+            || recruit.turns <= 0
+            || recruit.turns >= walls.turns
+            || recruit.resource_blocker.is_some()
+            || !v
+                .rule_experiments
+                .available_to_player(self.faction, v.era_of(v.me), spear)
+            || data::unit_era_tier(UnitKind::Spearman) < self.city_combat_floor(c)
+            || !home.walls
+            || home.pos.distance(c.pos) > 5
+            || !self.ctx.reachable(home.pos, c.pos)
+            || self.ctx.threat[ci] > 0
+            || self.threat_exposure(c) >= 2
+            || self.conqueror_alarm(c) > self.local_defense(c)
+            || self.defense_risk(c, None).threatened
+        {
+            return None;
+        }
+        let nearby = |owner: legatum_core::PlayerId, kind, pos: Hex| {
+            kind != UnitKind::Scout
+                && !owner.is_barbarian()
+                && pos.distance(c.pos) <= 6
+                && !v.same_team(v.me, owner)
+                && !v.allied(v.me, owner)
+        };
+        if v.units
+            .iter()
+            .any(|u| u.military && nearby(u.owner, u.kind, u.pos))
+            || self
+                .ctx
+                .remembered_threats
+                .iter()
+                .any(|o| v.turn.saturating_sub(o.seen_turn) <= 5 && nearby(o.owner, o.kind, o.pos))
+        {
+            return None;
+        }
+        Some(spear)
+    }
+
     fn choose_item(&self, ci: usize, c: &CityView, tally: &Tally) -> Option<ProductionItem> {
         if let Some(trace) = &self.production_trace {
             trace.borrow_mut().push(ProductionTrace {
@@ -3880,6 +3987,12 @@ impl Planner<'_> {
                     .is_some_and(|d| !d.walls_blocked && d.options.iter().any(|o| o.item == walls))
                     .then_some(walls)
             }) {
+                if item == walls
+                    && let Some(unit) = self.roman_second_city_recruit(ci, c)
+                {
+                    return self
+                        .early_choice(unit, "Roman expansion: finish defender before Walls");
+                }
                 return self.early_choice(item, "anticipatory defense: shooter or Walls");
             }
             if self.faction == Faction::Mongols
@@ -4236,6 +4349,24 @@ impl Planner<'_> {
             if best.is_none_or(|(s, _)| score > s) {
                 best = Some((score, opt.item));
             }
+        }
+        if matches!(
+            best,
+            Some((
+                _,
+                ProductionItem::Building {
+                    building: BuildingKind::Walls
+                }
+            ))
+        ) && let Some(unit) = self.roman_second_city_recruit(ci, c)
+        {
+            if let Some(trace) = &self.production_trace
+                && let Some(last) = trace.borrow_mut().last_mut()
+            {
+                last.options.clear();
+                last.gates.clear();
+            }
+            return self.early_choice(unit, "Roman expansion: train defender before Walls");
         }
         best.map(|(_, item)| item)
             .or_else(|| self.idle_project_when_full(d))
@@ -10322,6 +10453,135 @@ mod obsolete_and_thrashing_tests {
     use crate::Knobs;
     use crate::fixture::{ENEMY, ME, ViewBuilder, off};
     use legatum_core::{Order, TechId};
+
+    #[test]
+    fn roman_second_city_recruit_respects_defense_and_existing_work() {
+        let spear = ProductionItem::Unit {
+            unit: UnitKind::Spearman,
+        };
+        let walls = ProductionItem::Building {
+            building: BuildingKind::Walls,
+        };
+        for (case, expected) in [
+            ("quiet", true),
+            ("idle capital", false),
+            ("capital redirected", false),
+            ("new capital order", true),
+            ("spare melee", false),
+            ("deficit", false),
+            ("normal", false),
+            ("damaged", false),
+            ("banked", false),
+            ("captured", false),
+            ("hostile", false),
+            ("scout", true),
+            ("empty", false),
+            ("new third", false),
+            ("committed", true),
+            ("late", false),
+        ] {
+            let mut builder = ViewBuilder::new(28, 18)
+                .faction(Faction::Rome)
+                .gold(300)
+                .city(1, ME, off(5, 8), 5)
+                .walled(1)
+                .city(2, ME, off(10, 8), 1);
+            if matches!(case, "new third" | "committed") {
+                builder = builder.city(3, ME, off(6, 13), 1);
+            }
+            if matches!(case, "hostile" | "scout") {
+                builder = builder.unit(
+                    9,
+                    ENEMY,
+                    if case == "scout" {
+                        UnitKind::Scout
+                    } else {
+                        UnitKind::Horseman
+                    },
+                    off(16, 8),
+                );
+            }
+            if case == "spare melee" {
+                for id in 1..=3 {
+                    builder = builder.unit(id, ME, UnitKind::Spearman, off(4 + id as i32, 9));
+                }
+            }
+            let mut v = builder.build();
+            if case == "deficit" {
+                v.economy.gold_per_turn.total = -1;
+            }
+            v.turn = if case == "late" { 76 } else { 52 };
+            v.cities[0].detail.as_mut().unwrap().producing =
+                (!matches!(case, "idle capital" | "new capital order")).then_some(spear);
+            let c = &mut v.cities[1];
+            if case == "damaged" {
+                c.hp -= 1;
+            }
+            let d = c.detail.as_mut().unwrap();
+            let template = d.options[0].clone();
+            d.options = [(spear, 80, 17), (walls, 100, 33)]
+                .into_iter()
+                .map(|(item, cost, turns)| {
+                    let mut o = template.clone();
+                    o.item = item;
+                    o.cost = cost;
+                    o.turns = turns;
+                    o.production_banked = if case == "banked" && item == walls {
+                        10
+                    } else {
+                        0
+                    };
+                    o.resource_blocker = None;
+                    o
+                })
+                .collect();
+            d.captured = case == "captured";
+            if matches!(case, "new third" | "committed" | "empty") {
+                d.producing = Some(spear);
+                d.production_stored = match case {
+                    "new third" => 6,
+                    "committed" => 30,
+                    _ => 0,
+                };
+            }
+            let mut p = Planner::new(&v, Knobs::for_faction(Faction::Rome), Faction::Rome, 7);
+            p.difficulty = if case == "normal" {
+                AiDifficulty::Normal
+            } else {
+                AiDifficulty::Hard
+            };
+            if matches!(case, "capital redirected" | "new capital order") {
+                p.orders.push(Order::SetProduction {
+                    city: v.cities[0].id,
+                    item: if case == "capital redirected" {
+                        walls
+                    } else {
+                        spear
+                    },
+                });
+            }
+            if case == "quiet" {
+                p.production_trace = Some(Default::default());
+                let mut tally = empty_tally();
+                tally.army = p.desired_army();
+                assert_eq!(p.choose_item(1, &v.cities[1], &tally), Some(spear));
+                let trace = p.production_trace.as_ref().unwrap().borrow();
+                let decision = trace.last().unwrap();
+                assert_eq!(decision.chosen, Some(spear));
+                assert!(
+                    decision
+                        .early_gate
+                        .is_some_and(|gate| gate.starts_with("Roman expansion"))
+                );
+                assert!(decision.options.is_empty() && decision.gates.is_empty());
+            }
+            assert_eq!(
+                p.roman_second_city_recruit(1, &v.cities[1]),
+                expected.then_some(spear),
+                "{case}"
+            );
+        }
+    }
 
     fn sparta_industrial_view(home: Hex, units_offered: &[(UnitKind, i32, i32)]) -> PlayerView {
         let mut v = ViewBuilder::new(28, 18)
