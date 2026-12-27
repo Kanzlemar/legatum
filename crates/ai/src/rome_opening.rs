@@ -240,17 +240,25 @@ impl Planner<'_> {
 
     /// Gene `sparta_opening_search`: with no rival city known, up to two melee units that are
     /// not a city's only defender walk to the nearest unexplored land within the gene's radius
-    /// of the capital, so the opening finds its victim. Return a possible third
-    /// Roman search only for use after defense, combat and campaign orders.
-    pub(crate) fn sparta_opening_search<'u>(
+    /// of the capital. After other assignments, Hard Rome may send one spare
+    /// recruit to a separate safe frontier using the first two destinations.
+    pub(crate) fn sparta_opening_search(
         &mut self,
-        army: &[&'u legatum_core::view::UnitView],
-    ) -> Option<(&'u legatum_core::view::UnitView, Hex)> {
-        if !self.sparta_opening_seeking() {
-            return None;
+        army: &[&legatum_core::view::UnitView],
+        taken: &mut Vec<Hex>,
+    ) {
+        let spare = !taken.is_empty();
+        if !self.sparta_opening_seeking()
+            || (spare
+                && (taken.len() != 2
+                    || self.faction != Faction::Rome
+                    || self.ctx.own_cities.len() != 1
+                    || self.ctx.threat[0] != 0))
+        {
+            return;
         }
         let Some(home) = self.ctx.capital().map(|c| c.pos) else {
-            return None;
+            return;
         };
         let radius = if self.faction == Faction::Rome {
             10
@@ -282,23 +290,12 @@ impl Planner<'_> {
                     && (self.faction != Faction::Rome || u.occupation_lock.is_none())
                     && !alone(self, u)
             })
-            // A third healthy recruit can cover a separate frontier while the
-            // garrison stays home. Keep the two original searches first.
-            .enumerate()
-            .filter(|(index, u)| {
-                *index < 2
-                    || (self.faction == Faction::Rome
-                        && self.ctx.own_cities.len() == 1
-                        && self.ctx.threat[0] == 0
-                        && u.level == 0
-                        && u.hp == data::UNIT_HP
-                        && self.roman_unit_can_leave(u))
+            .filter(|u| {
+                !spare || (u.level == 0 && u.hp == data::UNIT_HP && self.roman_unit_can_leave(u))
             })
-            .map(|(_, u)| u)
-            .take(3)
+            .take(if spare { 1 } else { 2 })
             .collect();
-        let mut taken: Vec<Hex> = Vec::new();
-        for (i, u) in searchers.into_iter().enumerate() {
+        for u in searchers {
             if self.has_acted(u.id) {
                 continue;
             }
@@ -308,19 +305,16 @@ impl Planner<'_> {
                 .filter(|h| {
                     *h != u.pos
                         && taken.iter().all(|t| t.distance(*h) > 3)
+                        && (!spare || self.safe_campaign_tile(*h))
                         && self.free_tile_for(u, *h)
                         && self.ctx.reachable(u.pos, *h)
                 })
                 .min_by_key(|h| (u.pos.distance(*h) + h.distance(home), *h));
             if let Some(goal) = goal {
-                if i == 2 {
-                    return Some((u, goal));
-                }
                 taken.push(goal);
                 self.go_to(u, goal);
             }
         }
-        None
     }
 
     fn rome_opening_distance(&self, target: Hex) -> i32 {
@@ -671,20 +665,38 @@ mod tests {
             view.units[3].hp = hp;
             let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
             p.difficulty = AiDifficulty::Hard;
-            let spare = p.sparta_opening_search(&view.units.iter().collect::<Vec<_>>());
-            assert_eq!(p.orders.len(), 2);
-            assert!(!p.has_acted(UnitId(1)) && !p.has_acted(UnitId(4)));
+            p.plan_military();
+            let target = |id| {
+                p.orders.iter().find_map(|o| match *o {
+                    Order::MoveUnit { unit, to } if unit == UnitId(id) => Some(to),
+                    _ => None,
+                })
+            };
+            assert_eq!(target(1), None);
+            let first = [target(2).unwrap(), target(3).unwrap()];
             if hp < data::UNIT_HP {
-                assert!(spare.is_none());
-                original = Some(p.orders.clone());
+                assert_eq!(target(4), None);
+                original = Some(first);
             } else {
-                let (u, goal) = spare.unwrap();
-                assert_eq!(u.id, UnitId(4));
-                assert_eq!(Some(&p.orders), original.as_ref());
-                assert!(p.orders.iter().all(|o| matches!(o,
-                    Order::MoveUnit { to, .. } if to.distance(goal) > 3)));
+                let goal = target(4).expect("idle recruit explores");
+                assert_eq!(Some(first), original);
+                assert!(first.iter().all(|to| to.distance(goal) > 3));
             }
         }
+
+        // Without the garrison, the same healthy recruit must fill the city first.
+        view.units.remove(0);
+        let mut p = Planner::new(&view, Knobs::for_faction(Faction::Rome), Faction::Rome, 1);
+        p.difficulty = AiDifficulty::Hard;
+        p.plan_military();
+        assert!(
+            p.orders.contains(&Order::MoveUnit {
+                unit: UnitId(4),
+                to: home
+            }),
+            "{:?}",
+            p.orders
+        );
     }
 
     #[test]

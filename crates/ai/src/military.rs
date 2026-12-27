@@ -235,7 +235,8 @@ impl Planner<'_> {
         self.pass("rome_finish_search");
         self.rome_finish_search(&army);
         self.pass("sparta_opening_search");
-        let spare_search = self.sparta_opening_search(&army);
+        let mut opening_goals = Vec::new();
+        self.sparta_opening_search(&army, &mut opening_goals);
         self.pass("avoid_free_damage");
         self.avoid_free_damage(&army);
         self.pass("defend_cities");
@@ -306,13 +307,11 @@ impl Planner<'_> {
         self.scout_front(&army);
         self.pass("dual_fire");
         self.dual_fire(&army);
-        self.pass("rest");
-        if let Some((u, goal)) = spare_search
-            && !self.has_acted(u.id)
-            && self.free_tile_for(u, goal)
-        {
-            self.go_to(u, goal);
+        if opening_goals.len() == 2 && self.faction == Faction::Rome {
+            self.pass("rome_spare_opening_search");
+            self.sparta_opening_search(&army, &mut opening_goals);
         }
+        self.pass("rest");
         self.rest(&army);
         // Gene `gather_hold`: stragglers stop short of the enemy's reach.
         self.pass("hold_stragglers");
