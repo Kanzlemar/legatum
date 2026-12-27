@@ -238,9 +238,8 @@ impl Planner<'_> {
         });
     }
 
-    /// Gene `sparta_opening_search`: with no rival city known, up to two melee units that are
-    /// not a city's only defender walk to the nearest unexplored land within the gene's radius
-    /// of the capital, so the opening finds its victim.
+    /// Before contact, send up to two spare melee units to nearby frontiers.
+    /// Sparta favors proximity to home. Rome values discoveries like a scout.
     pub(crate) fn sparta_opening_search(&mut self, army: &[&legatum_core::view::UnitView]) {
         if !self.sparta_opening_seeking() {
             return;
@@ -631,6 +630,41 @@ mod tests {
         planner.difficulty = AiDifficulty::Hard;
         planner.choose_rome_opening();
         assert!(!planner.sparta_opening_seeking());
+    }
+
+    #[test]
+    fn only_hard_rome_diverts_a_field_searcher_to_a_frontier_ruin() {
+        let home = off(4, 6);
+        let ruin = off(8, 8);
+        for (faction, difficulty, seeks_ruin) in [
+            (Faction::Rome, AiDifficulty::Hard, true),
+            (Faction::Sparta, AiDifficulty::Hard, false),
+            (Faction::Rome, AiDifficulty::Normal, false),
+        ] {
+            let view = ViewBuilder::new(16, 14)
+                .faction(faction)
+                .unexplored_from_col(9)
+                .city(1, ME, home, 2)
+                .unit(1, ME, UnitKind::Spearman, home)
+                .unit(2, ME, UnitKind::Spearman, off(6, 6))
+                .ruin(ruin)
+                .build();
+            let mut p = Planner::new(&view, Knobs::for_faction(faction), faction, 1);
+            p.difficulty = difficulty;
+            p.decisions.sparta_opening_search = 10;
+            let army = p.ctx.own_units.clone();
+            p.sparta_opening_search(&army);
+            assert!(!p.has_acted(UnitId(1)));
+            assert_eq!(p.has_acted(UnitId(2)), difficulty == AiDifficulty::Hard);
+            assert_eq!(
+                p.orders.iter().any(|o| matches!(o,
+                    Order::MoveUnit { to, .. } | Order::MoveUnitPath { to, .. } if *to == ruin
+                )),
+                seeks_ruin,
+                "{faction:?} {difficulty:?} {:?}",
+                p.orders
+            );
+        }
     }
 
     #[test]
