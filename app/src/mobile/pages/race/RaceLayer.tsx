@@ -6,7 +6,7 @@
 // in war mode, or `warPrompt` from the coalition button or an attack at Peace) is the full-screen war plate.
 import { useEffect, useMemo, useState } from 'react';
 import { cancelWarPrompt, declareWarAndAttack } from '../../../commands';
-import { incomingCalls, incomingOffers, queueDiplomacy } from '../../../diplomacy';
+import { incomingCalls, incomingOffers, proposalCounterparty, queueDiplomacy } from '../../../diplomacy';
 import { hiddenEmpire } from '../../../offerStatus';
 import { useGame } from '../../../store';
 import type { PlayerView } from '../../../types';
@@ -60,8 +60,14 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
     {empire && team !== null && <EmpirePage key={team} view={view} team={team} onAnswer={setAnswering}
       onBack={() => set({ diplomacyOpen: false, diplomacyTeam: null })} />}
     {deal && <DealPage key={`${deal.team}:${deal.kind ?? ''}:${deal.gold ?? 0}:${deal.gpt ?? 0}`} view={view} team={deal.team} kind={deal.kind} gold={deal.gold} gpt={deal.gpt}
-      resources={deal.resources} onClose={() => set({ diplomacyTakeover: null })} />}
-    {answering !== null && <OfferSheet key={answering} view={view} id={answering} onClose={() => setAnswering(null)} />}
+      resources={deal.resources} offer={incomingOffers(view).find((p) => proposalCounterparty(view, p, view.team) === deal.team)}
+      onClose={(sent) => {
+        if (sent) setAnswering(null);
+        set({ diplomacyTakeover: !sent && deal.from !== undefined ? { mode: 'offer', id: deal.from } : null });
+      }} />}
+    {/* A counter-offer covers the sheet it came from; going back shows it again. */}
+    {answering !== null && !deal && <OfferSheet key={answering} view={view} id={answering} onClose={() => setAnswering(null)}
+      onCounter={(from) => set({ diplomacyTakeover: { mode: 'deal', team: from } })} />}
     {prompt && promptTerms ? <WarPeacePlate view={prompt.view} team={prompt.team} attackText={promptTerms.attackText} confirmLabel={promptTerms.confirmLabel} allies={promptTerms.allies}
       orders={orders} onClose={cancelWarPrompt} onConfirm={() => declareWarAndAttack(prompt.unit, prompt.target, prompt.team, !!prompt.ranged, !!prompt.air, promptTerms.allies)} />
       : warTeam !== null && <WarPeacePlate view={view} team={warTeam} orders={orders} onClose={() => set({ diplomacyTakeover: null })} onConfirm={() => {
@@ -76,6 +82,7 @@ export function RaceLayer({ view, under }: { view: PlayerView; under?: string })
 /** Peace talks: each incoming Peace offer opens once as the full-screen plate, after the turn's story (`usePeaceOffer`). */
 export function PeaceTalksLayer({ view, storyHolds }: { view: PlayerView; storyHolds: boolean }) {
   const { offer, close } = usePeaceOffer(storyHolds);
-  if (!offer || view.finished) return null;
-  return <PeaceTalksPlate key={offer.id} view={view} proposal={offer} onClose={close} />;
+  if (!offer || view.finished || (offer.kind ?? 'Peace') !== 'Peace') return null;
+  return <PeaceTalksPlate key={offer.id} view={view} proposal={offer} onClose={close}
+    onCounter={() => useGame.getState().set({ diplomacyTakeover: { mode: 'deal', team: proposalCounterparty(view, offer, view.team), from: offer.id } })} />;
 }

@@ -2968,11 +2968,14 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
             proposal, reason, ..
         } => dip(
             &offer_teams(proposal),
-            format!(
-                "{} invalidated: {}",
-                offer(ctx, proposal),
-                ctx.rename(reason)
-            ),
+            if reason == legatum_core::diplomacy::COUNTERED {
+                format!(
+                    "{} answered with a counter-offer",
+                    offer_from(ctx, proposal)
+                )
+            } else {
+                format!("{} ended: {}", offer(ctx, proposal), ctx.rename(reason))
+            },
         )
         .weight(1),
         Event::OrderSuperseded { decision: d } => line(

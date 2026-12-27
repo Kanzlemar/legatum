@@ -162,7 +162,7 @@
     },
     {
      "k": "p",
-     "t": "For other diplomacy, you can queue one order per empire each turn. A new offer, declaration or reply to an offer replaces the previous order for that empire. While one offer between you waits for an answer, neither side can make another."
+     "t": "For other diplomacy, you can queue one order per empire each turn. A new offer, declaration or reply to an offer replaces the previous order for that empire. While your offer to an empire waits for an answer, you can’t send it another. If an empire has made you an offer, you can send a counter-offer: any offer of yours replaces theirs, so theirs ends."
     },
     {
      "k": "p",

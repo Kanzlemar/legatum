@@ -3,7 +3,8 @@
 // ×, and `+` chips to add terms, with what a term means under it. The dock matches the iPhone app's (`NativeDeals.swift`):
 // their answer, at most two terms that can't go, when it starts, then `Offer deal`, the one filled button. Only when they
 // want more does `What would it take?` show, filled, with a quiet `Offer deal` beside it. A doomed offer (they refuse, or
-// want more Gold than you have) leaves `Offer deal` quiet under the red answer. When they would take less than you put on the
+// want more Gold than you have) leaves `Offer deal` quiet under the red answer; when countering, a filled `Back to their
+// offer` sits beside it. When they would take less than you put on the
 // table, or pay you, a quiet `Use their price` sits beside it. The draft, the answer and the forecasts are
 // `dealDraft.ts`, shared with the desktop plate.
 import { useEffect, useRef } from 'react';
@@ -12,12 +13,12 @@ import { resourceArtUrl } from '../../../icons';
 import { clampDealGold, DEAL_GOLD_STEP, DEAL_GPT_STEP, FOOD_DEAL_TURNS, MAX_DEAL_GOLD, MAX_DEAL_GPT, RESOURCE_DEAL_TURNS, type DealForecast } from '../../../deals';
 import { dealName, dealSubject, kindReasons, useDealDraft, type AddableResource, type SideFood, type SideResource } from '../../../dealDraft';
 import { relationWith, treatyLabel } from '../../../diplomacy';
-import { agreeLines } from '../../../diplomacyTerms';
+import { agreeLines, goldTerm } from '../../../diplomacyTerms';
 import { empireMembers } from '../../../empires';
 import { continuingWars } from '../../../peaceScope';
 import { feel } from '../../../feel';
 import { treatyDefinition } from '../../../treaties';
-import type { Faction, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from '../../../types';
+import type { Faction, PeaceProposal, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from '../../../types';
 import { Icon } from '../../../ui/index';
 import { PageNav, Portrait, TreatyMark } from './parts';
 
@@ -27,18 +28,23 @@ const SWAP_GUARD_MS = 400;
 /** The first `n` sentences of a definition: the phone shows the rule, the Guide the rest. */
 export const firstSentences = (text: string, n = 2) => text.split(/(?<=[.!?])\s+/).slice(0, n).join(' ');
 
-export function DealPage({ view, team, kind, gold, gpt, resources, onClose }: {
-  view: PlayerView; team: TeamId; kind?: TreatyKind | null; gold?: number; gpt?: number; resources?: ResourceTerm[]; onClose: () => void;
+export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs, onClose }: {
+  view: PlayerView; team: TeamId; kind?: TreatyKind | null; gold?: number; gpt?: number; resources?: ResourceTerm[];
+  /** Their open offer to you: the page opens on its terms, and sending changed ones is a counter-offer that ends it. */
+  offer?: PeaceProposal; onClose: (sent: boolean) => void;
 }) {
-  const d = useDealDraft(view, team, { kind, gold, gpt, resources, phone: true });
+  const d = useDealDraft(view, team, { kind, gold, gpt, resources, offer: theirs });
   const name = dealName(view, team);
   const they = dealSubject(view, team);
+  const title = theirs ? 'Your counter-offer' : `Deal with ${name}`;
+  // Their own terms still on the table: nothing to send yet.
+  const unchanged = !!theirs && !d.countering;
   useEffect(() => { feel.sheet(); }, []);
   const page = useRef<HTMLElement>(null), offerButton = useRef<HTMLButtonElement>(null);
   const takenAt = useRef(-Infinity);
   const offer = () => {
     if (performance.now() - takenAt.current < SWAP_GUARD_MS) return;
-    if (d.propose()) { feel.queue(); onClose(); }
+    if (d.propose()) { feel.queue(); onClose(true); }
   };
   const takeIt = () => {
     takenAt.current = performance.now();
@@ -50,19 +56,21 @@ export function DealPage({ view, team, kind, gold, gpt, resources, onClose }: {
   const atWar = relationWith(view, team)?.state === 'War';
   // Peace is a chip only while at War: at Peace or allied it can't be offered, and saying so is noise.
   const kinds = d.kinds.filter((k) => k.kind !== 'Peace' || atWar);
+  // Countering a Peace: nothing else can be agreed first, so there is no agreement to choose.
+  const peaceOnly = theirs?.kind === 'Peace';
   // Why an agreement can't be offered, once per reason: at War every one but Peace has the same.
   const whyLines = kindReasons(kinds).map((r) => r.text);
   // Their price is more Gold than you have: What would it take? can't meet it, so it isn't shown.
   const short = d.overBudget && d.price !== null;
-  const more = d.answer === 'more' && !short;
+  const more = d.answer === 'more' && !short && !d.bestIsTheirs;
   // They would take less than you put on the table, or pay you: the quiet button beside Offer deal sets their price.
-  const usePrice = d.deals && d.goldBoth && !d.engineBlocked && !short && d.answer === 'yes' && d.price !== null && clampDealGold(d.price) < d.gold;
+  const usePrice = !unchanged && d.deals && d.goldBoth && !d.engineBlocked && !short && d.answer === 'yes' && d.price !== null && clampDealGold(d.price) < d.gold;
   // Their yes reads green only while the offer can go: a forecast error (more Gold than you have) speaks instead.
-  const verdict = d.verdict?.tone === 'yes' && d.blocked ? null : d.verdict;
+  const verdict = unchanged || (d.verdict?.tone === 'yes' && d.blocked) ? null : d.verdict;
   const shortText = short ? `${they} want ${d.price!.toLocaleString('en-US')} Gold from you; you have ${d.freeGold.toLocaleString('en-US')}.` : null;
-  const doomed = short || d.answer === 'no';
+  const doomed = short || d.answer === 'no' || d.bestIsTheirs;
   const errors = [...new Set(d.forecasts.flatMap((f) => f.error ?? []))].slice(0, 2);
-  const sent = d.action && !d.blocked;
+  const sent = d.action && !d.blocked && !unchanged;
   // What a screen reader hears on Offer deal: why it is quiet or greyed, then when it is sent and answered.
   const hint = [d.blocked ?? (doomed ? shortText ?? [d.verdict?.strong, d.verdict?.text].filter(Boolean).join(' ') : null),
     sent && `Sent when you end the turn; ${name} answer within 3 turns. If they accept, it can start on turn ${d.action!.effective_turn}.`].filter(Boolean).join(' ');
@@ -72,16 +80,17 @@ export function DealPage({ view, team, kind, gold, gpt, resources, onClose }: {
   const consequences = d.consequences.filter((t) => !peaceNote.has(t.text));
   const otherWars = d.kind === 'Peace' && continuingWars(view, view.team, team).length > 0;
   const face = (t: TeamId): Faction | undefined => (t === view.team ? view.players.find((p) => p.id === view.me)?.faction : empireMembers(view, t)[0]?.faction);
-  return <section ref={page} tabIndex={-1} className="m-rpage m-deal" role="dialog" aria-label={`Deal with ${name}`} data-testid="deal-page" data-game-overlay="">
-    <PageNav title={`Deal with ${name}`} onBack={onClose} backLabel="Close the deal" />
+  return <section ref={page} tabIndex={-1} className="m-rpage m-deal" role="dialog" aria-label={title} data-testid="deal-page" data-game-overlay="">
+    <PageNav title={title} onBack={() => onClose(false)} backLabel={theirs ? 'Back to their offer' : 'Close the deal'} />
     <div className="m-vr-body">
-      <div className="m-chips m-dl-kinds" role="group" aria-label="Agreement">
+      {theirs && <p className="m-dl-theirs" data-testid="deal-theirs">{they} offer: {[`${treatyLabel(theirs.kind)}.`, ...goldTerm(theirs, view).map((t) => t.text)].join(' ')}</p>}
+      {!peaceOnly && <div className="m-chips m-dl-kinds" role="group" aria-label="Agreement">
         {kinds.map(({ kind: k, why }) => <button key={k} type="button" className={`m-chip${d.kind === k ? ' on' : ''}`} aria-pressed={d.kind === k} disabled={!!why}
           data-testid={`deal-kind-${k}`} onClick={() => { d.setKind(k); feel.select(); }}>
           <TreatyMark kind={k} size={16} />{treatyLabel(k)}
         </button>)}
-      </div>
-      {whyLines.length > 0 && <p className="m-vr-why" data-testid="deal-kinds-why">{whyLines.join(' ')}</p>}
+      </div>}
+      {!peaceOnly && whyLines.length > 0 && <p className="m-vr-why" data-testid="deal-kinds-why">{whyLines.join(' ')}</p>}
       {d.engineBlocked && !(atWar && whyLines.length && d.kind !== 'Peace') && <p className="m-vr-why" data-testid="deal-blocked">{d.engineBlocked}</p>}
       {d.deals ? <>
         <Side title="You give" faction={face(view.team)} testId="deal-you-give" food={d.ourFood} gold={Math.max(0, d.gold)} gpt={Math.max(0, d.gpt)} resources={d.ours} addable={d.ourAddable} goldForecast={d.goldForecast} gptForecast={d.gptForecast}
@@ -103,19 +112,21 @@ export function DealPage({ view, team, kind, gold, gpt, resources, onClose }: {
       {d.replaces && <p className="m-vr-why" data-testid="deal-replaces">{d.replaces}</p>}
     </div>
     <footer className="m-vr-dock m-dl-dock">
-      {short ? <p className="m-dl-verdict no" role="status" data-testid="deal-verdict" data-verdict="short">{shortText}</p>
+      {short && !unchanged ? <p className="m-dl-verdict no" role="status" data-testid="deal-verdict" data-verdict="short">{shortText}</p>
         : verdict && <p className={`m-dl-verdict ${verdict.tone}`} role="status" data-testid="deal-verdict" data-verdict={verdict.tone === 'muted' ? undefined : verdict.tone}>
           {verdict.tone === 'yes' && <Icon name="ui-check" size={14} className="m-vr-check" />}
           {verdict.strong && <b>{verdict.strong} </b>}{verdict.text}
           {verdict.retry && <> <button type="button" className="m-link" onClick={d.retry}>Ask again</button></>}
         </p>}
       {errors.map((e) => <p key={e} className="m-dl-line error" role="alert" data-testid="deal-error">{e}</p>)}
-      {sent && !doomed && <p className="m-dl-when">If accepted, can start on turn {d.action!.effective_turn}.</p>}
+      {sent && !doomed && !theirs && <p className="m-dl-when">If accepted, can start on turn {d.action!.effective_turn}.</p>}
+      {theirs && <p className="m-dl-when" data-testid="deal-ends-theirs">{unchanged ? 'Change any term to make a counter-offer.' : 'Sending a counter-offer ends their offer.'}</p>}
       <div className="m-vr-dock-row">
         {usePrice && <button type="button" className="m-btn grow" data-testid="deal-use-price" onClick={takeIt}>Use their price</button>}
-        <button type="button" className={`m-btn grow${more || doomed || d.blocked ? '' : ' pri'}`} data-testid="deal-propose" disabled={!!d.blocked} aria-describedby="deal-hint" ref={offerButton}
-          onKeyDown={(e) => { if (e.repeat) e.preventDefault(); }} onClick={offer}>Offer deal</button>
-        {d.deals && more && <button type="button" className="m-btn grow pri" data-testid="deal-suggest" onClick={takeIt}>What would it take?</button>}
+        <button type="button" className={`m-btn grow${(more && !unchanged) || doomed || d.blocked || unchanged ? '' : ' pri'}`} data-testid="deal-propose" disabled={!!d.blocked || unchanged} aria-describedby="deal-hint" ref={offerButton}
+          onKeyDown={(e) => { if (e.repeat) e.preventDefault(); }} onClick={offer}>{theirs ? 'Send counter-offer' : 'Offer deal'}</button>
+        {theirs && !unchanged && doomed && <button type="button" className="m-btn grow pri" data-testid="deal-back-to-offer" onClick={() => onClose(false)}>Back to their offer</button>}
+        {d.deals && more && !unchanged && <button type="button" className="m-btn grow pri" data-testid="deal-suggest" onClick={takeIt}>What would it take?</button>}
       </div>
       <span id="deal-hint" hidden>{hint}</span>
     </footer>
