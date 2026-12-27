@@ -136,6 +136,33 @@ impl SeatBrain {
 }
 
 impl Brain for SeatBrain {
+    fn plan_profile(&self) -> Option<legatum_ai::BrainProfile> {
+        self.inner.plan_profile()
+    }
+
+    fn opponent_memory(&self) -> Option<legatum_ai::OpponentMemory> {
+        self.inner.opponent_memory()
+    }
+
+    fn restore_opponent_memory(&mut self, memory: legatum_ai::OpponentMemory) {
+        self.inner.restore_opponent_memory(memory);
+    }
+
+    fn plan_events(&self) -> &[PlanEvent] {
+        self.inner.plan_events()
+    }
+
+    fn search_events(&self) -> &[legatum_ai::search::SearchEvent] {
+        self.inner.search_events()
+    }
+
+    fn protected_units(
+        &self,
+        view: &PlayerView,
+    ) -> std::collections::BTreeSet<legatum_core::UnitId> {
+        self.inner.protected_units(view)
+    }
+
     fn plan(&mut self, view: &PlayerView) -> Vec<Order> {
         self.inner.plan(view)
     }
