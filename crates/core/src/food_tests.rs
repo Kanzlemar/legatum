@@ -241,3 +241,109 @@ fn voluntary_sales_rotate_across_eligible_donors() {
         assert_eq!(net.cities[1 - (turn % 2) as usize].retained_sale, 0);
     }
 }
+
+#[test]
+fn buyers_private_orders_never_change_export_or_contract_capacity() {
+    use crate::types::{BuildingKind, ProductionItem};
+    let (mut s, y) = fixture(&[A, B, C], &[10, 0, 0]);
+    let seller = s.cities.get_mut(&CityId(1)).unwrap();
+    seller.population = 1;
+    seller.buildings.insert(BuildingKind::Granary);
+    for i in 0..s.map.len() {
+        s.player_mut(A).explored.set(i);
+    }
+    let capacity = exportable(&s, A, B);
+    assert!(capacity > 0);
+    let assert_capacity = |state: &GameState| {
+        assert_eq!(exportable(state, A, B), capacity);
+        assert_eq!(exportable_visible(state, A, B, A), capacity);
+        let mut active = state.clone();
+        contract(&mut active, A, B, 1);
+        assert_eq!(exportable(&active, A, C), capacity - 1);
+        assert_eq!(exportable_visible(&active, A, C, A), capacity - 1);
+        assert_eq!(Plan::new(&active, &y, None).transfers, vec![(A, B, 1)]);
+        assert_eq!(
+            adjustments(&active, &y, None),
+            BTreeMap::from([(CityId(1), -1)])
+        );
+    };
+    s.player_mut(B).tomb_work = true;
+    assert_capacity(&s);
+    s.player_mut(B).tomb_work = false;
+    s.player_mut(B).food_tribute = Some(crate::objectives::Treatise {
+        era: 2,
+        price: 100,
+        paid: 5,
+    });
+    assert_capacity(&s);
+    s.player_mut(B).food_tribute = None;
+    s.player_mut(B).faction = Faction::Egypt;
+    s.setup
+        .rule_experiments
+        .faction_rules_off
+        .insert(crate::experiments::FactionRule::EgyptNile);
+    s.cities.get_mut(&CityId(2)).unwrap().producing = Some(ProductionItem::Building {
+        building: BuildingKind::Granary,
+    });
+    assert_capacity(&s);
+}
+
+#[test]
+fn pending_and_queued_peace_food_compete_with_trade() {
+    use crate::{
+        Order,
+        diplomacy::{self, PeaceProposal, ProposalId, TreatyKind},
+    };
+    let (mut s, _) = fixture(&[A, B, C], &[0, 0, 0]);
+    let seller = s.cities.get_mut(&CityId(1)).unwrap();
+    seller.population = 1;
+    seller.buildings.insert(crate::types::BuildingKind::Granary);
+    let teams = s.teams();
+    s.diplomacy.as_mut().unwrap().meet_all(&teams);
+    for i in 0..s.map.len() {
+        s.player_mut(A).explored.set(i);
+    }
+    transit_war(&mut s, A, C);
+    let cap = exportable(&s, A, B);
+    assert!(cap > 0);
+    let sale = |to, kind, food_per_turn| Order::ProposeTreaty {
+        to,
+        kind,
+        gold: 0,
+        gold_per_turn: 0,
+        food_per_turn,
+        resources: vec![],
+    };
+    let peace = sale(s.team_of(C), TreatyKind::Peace, cap);
+    let trade = sale(s.team_of(B), TreatyKind::Trade, 1);
+    assert!(diplomacy::check_order(&s, A, &peace).is_ok());
+    assert!(diplomacy::check_order(&s, A, &trade).is_ok());
+    let errors = diplomacy::validate_orders(&s, A, &[peace, trade.clone()]);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("Food"), "{errors:?}");
+    let from = s.team_of(A);
+    let to = s.team_of(C);
+    s.diplomacy.as_mut().unwrap().proposals.push(PeaceProposal {
+        explanation: None,
+        id: ProposalId(1),
+        kind: TreatyKind::Peace,
+        from,
+        to,
+        proposer: A,
+        created_turn: 1,
+        respond_by: 2,
+        relation_version: 0,
+        gold: 0,
+        gold_per_turn: 0,
+        food_per_turn: cap,
+        resources: vec![],
+        consents: vec![from],
+        needs: vec![],
+        required_teams: vec![],
+    });
+    assert!(
+        diplomacy::check_order(&s, A, &trade)
+            .unwrap_err()
+            .contains("Food")
+    );
+}

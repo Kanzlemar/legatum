@@ -115,51 +115,35 @@ pub fn food_for_viewer(view: &PlayerView, p: &PeaceProposal) -> i32 {
 }
 
 /// Core supplies each route’s export capacity after signed and pending deals.
-pub fn free_food(view: &PlayerView, team: TeamId, orders: &[Order]) -> i32 {
-    let spare = view
-        .diplomacy
-        .exportable_food
+/// The draft replaces the queued offer for this team. Other buyers may use
+/// separate harvests, so core checks competing orders against the road graph.
+pub fn free_food(view: &PlayerView, team: TeamId, resources: &[ResourceTerm]) -> i32 {
+    eligible_team_recipients(view, team, resources)
         .iter()
-        .filter(|(id, _)| {
-            view.players
+        .filter_map(|p| {
+            view.diplomacy
+                .exportable_food
                 .iter()
-                .any(|p| p.id == *id && p.team == team && p.alive)
+                .find(|(id, _)| *id == p.id)
+                .map(|(_, n)| *n)
         })
-        .map(|(_, n)| *n)
         .max()
-        .unwrap_or(0);
-    let promised: i32 = orders
-        .iter()
-        .map(|o| match o {
-            Order::ProposeTreaty { food_per_turn, .. } => (*food_per_turn).max(0),
-            Order::RespondToProposal {
-                proposal,
-                accept: true,
-                ..
-            } => view
-                .diplomacy
-                .proposals
-                .iter()
-                .find(|p| p.id == *proposal)
-                .map_or(0, |p| (-food_for_viewer(view, p)).max(0)),
-            _ => 0,
-        })
-        .sum();
-    (spare - promised).max(0)
+        .unwrap_or(0)
+        .clamp(0, MAX_DEAL_FOOD)
 }
 
 pub fn offer_food_forecast(
     view: &PlayerView,
     team: TeamId,
     food: i32,
-    orders: &[Order],
+    resources: &[ResourceTerm],
 ) -> Option<Forecast> {
     let amount = clamp_food(food);
     if amount == 0 {
         return None;
     }
     let turns = legatum_core::diplomacy::FOOD_DEAL_TURNS;
-    let cap = free_food(view, team, orders);
+    let cap = free_food(view, team, resources);
     let verb = if amount > 0 { "supply" } else { "get" };
     Some(Forecast {
         tone: if amount > 0 { "cost" } else { "gain" },

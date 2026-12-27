@@ -142,14 +142,14 @@ impl IndustrySupply {
 
 /// Compute continuous Steel and Machines supply for `player`.
 pub fn supply_summary(state: &GameState, player: PlayerId) -> IndustrySupply {
-    supply_summary_for(state, player, None)
+    supply_summary_for(
+        state,
+        player,
+        resources::supplied(state, player, Resource::Oil),
+    )
 }
 
-fn supply_summary_for(
-    state: &GameState,
-    player: PlayerId,
-    viewer: Option<PlayerId>,
-) -> IndustrySupply {
+fn supply_summary_for(state: &GameState, player: PlayerId, oil_supply: i32) -> IndustrySupply {
     let mut factory_cities: Vec<CityId> = state
         .cities_of(player)
         .filter(|c| city_has_working_factory(state, c))
@@ -157,7 +157,7 @@ fn supply_summary_for(
         .collect();
     factory_cities.sort();
     let steel_supply = factory_cities.len() as i32 * STEEL_PER_FACTORY;
-    let oil_supply = resources::supply_for(state, player, Resource::Oil, viewer);
+
     let machines_supply = steel_supply.min(oil_supply);
 
     let ground_used = state
@@ -190,7 +190,23 @@ fn supply_summary_for(
 /// Spare `Machines` supply for `player`, returning the reservation held by `except` if that city
 /// is currently producing a `Machines`-using item.
 pub fn machines_spare(state: &GameState, player: PlayerId, except: Option<CityId>) -> i32 {
-    let summary = supply_summary(state, player);
+    machines_spare_with_supply(state, player, except, None)
+}
+
+fn oil(state: &GameState, player: PlayerId, supply: Option<&resources::ViewSupply>) -> i32 {
+    supply.map_or_else(
+        || resources::supplied(state, player, Resource::Oil),
+        |s| s.supplied(player, Resource::Oil),
+    )
+}
+
+pub(crate) fn machines_spare_with_supply(
+    state: &GameState,
+    player: PlayerId,
+    except: Option<CityId>,
+    supply: Option<&resources::ViewSupply>,
+) -> i32 {
+    let summary = supply_summary_for(state, player, oil(state, player, supply));
     let returned = except
         .and_then(|id| state.cities.get(&id))
         .filter(|c| c.owner == player && c.producing.is_some_and(item_machines_need))
@@ -202,12 +218,17 @@ pub fn machines_spare(state: &GameState, player: PlayerId, except: Option<CityId
 /// `Machines` allocation so it may upgrade into another `Machines`-using form without requiring
 /// a second Machine (false when Oil is unrevealed, `machines_supply < 1`, or the unit is
 /// currently idle for Oil or Steel).
-pub fn existing_machines_covered(state: &GameState, player: PlayerId, unit_id: UnitId) -> bool {
+pub(crate) fn existing_machines_covered(
+    state: &GameState,
+    player: PlayerId,
+    unit_id: UnitId,
+    supply: Option<&resources::ViewSupply>,
+) -> bool {
     let p = state.player(player);
     if !resources::known_to(Resource::Oil, &p.techs) {
         return false;
     }
-    if supply_summary(state, player).machines_supply < 1 {
+    if supply_summary_for(state, player, oil(state, player, supply)).machines_supply < 1 {
         return false;
     }
     let oil_idle = resources::is_idle_for(
@@ -221,20 +242,21 @@ pub fn existing_machines_covered(state: &GameState, player: PlayerId, unit_id: U
 
 /// Refusal when an existing `Machines`-using unit or aircraft (`unit_id`) cannot upgrade into
 /// another `Machines`-using form because its current Machine allocation is uncovered.
-pub fn existing_machines_blocker(
+pub(crate) fn existing_machines_blocker(
     state: &GameState,
     player: PlayerId,
     unit_id: UnitId,
+    supply: Option<&resources::ViewSupply>,
 ) -> Option<String> {
-    if existing_machines_covered(state, player, unit_id) {
+    if existing_machines_covered(state, player, unit_id, supply) {
         return None;
     }
     let p = state.player(player);
     if !resources::known_to(Resource::Oil, &p.techs) {
         return Some("Needs Machines: Combustion reveals Oil on the map".into());
     }
-    let summary = supply_summary(state, player);
-    let oil_supply = resources::supplied(state, player, Resource::Oil);
+    let summary = supply_summary_for(state, player, oil(state, player, supply));
+    let oil_supply = oil(state, player, supply);
     if summary.steel_supply < 1 || p.steel_idle.binary_search(&unit_id).is_ok() {
         Some(if summary.steel_supply == 0 {
             "Needs 1 Machines: build a working Factory for Steel.".into()
@@ -242,7 +264,7 @@ pub fn existing_machines_blocker(
             "No Machines to spare: build another working Factory.".into()
         })
     } else if oil_supply == 0 {
-        if let Some(text) = resources::levy_text(state, player, Resource::Oil) {
+        if let Some(text) = resources::levy_text_for(state, player, Resource::Oil, supply) {
             Some(format!("Needs 1 Machines: {text}"))
         } else {
             Some(format!(
@@ -264,11 +286,12 @@ pub fn existing_machines_blocker(
 
 /// Supply refusal when `player` cannot spare `1 + earlier` `Machines` supply (excluding any
 /// reservation held by `except`).
-pub fn machines_shortage<R: Reason>(
+pub(crate) fn machines_shortage<R: Reason>(
     state: &GameState,
     player: PlayerId,
     except: Option<CityId>,
     earlier: i32,
+    supply: Option<&resources::ViewSupply>,
 ) -> Option<R> {
     let p = state.player(player);
     if !resources::known_to(Resource::Oil, &p.techs) {
@@ -276,17 +299,17 @@ pub fn machines_shortage<R: Reason>(
             "Needs Machines: Combustion reveals Oil on the map".into()
         }));
     }
-    if machines_spare(state, player, except) - earlier >= 1 {
+    if machines_spare_with_supply(state, player, except, supply) - earlier >= 1 {
         return None;
     }
     Some(R::word(|| {
-        let summary = supply_summary(state, player);
+        let summary = supply_summary_for(state, player, oil(state, player, supply));
         let returned = except
             .and_then(|id| state.cities.get(&id))
             .filter(|c| c.owner == player && c.producing.is_some_and(item_machines_need))
             .map_or(0, |_| 1);
         let needed = summary.machines_used + summary.machines_reserved - returned + earlier + 1;
-        let oil_supply = resources::supplied(state, player, Resource::Oil);
+        let oil_supply = oil(state, player, supply);
         if summary.steel_supply < needed {
             if summary.steel_supply == 0 {
                 "Needs 1 Machines: build a working Factory for Steel.".into()
@@ -294,7 +317,7 @@ pub fn machines_shortage<R: Reason>(
                 "No Machines to spare: build another working Factory.".into()
             }
         } else if oil_supply == 0 {
-            if let Some(text) = resources::levy_text(state, player, Resource::Oil) {
+            if let Some(text) = resources::levy_text_for(state, player, Resource::Oil, supply) {
                 format!("Needs 1 Machines: {text}")
             } else {
                 format!(
@@ -600,7 +623,11 @@ pub(crate) fn view_with_vision(
     visible: &crate::bitset::BitSet,
     wonders: Option<&[(usize, crate::wonders::Wonder)]>,
 ) -> IndustryView {
-    let summary = supply_summary_for(state, player, Some(player));
+    let summary = supply_summary_for(
+        state,
+        player,
+        resources::supply_for(state, player, Resource::Oil, Some(player)),
+    );
     let active_corridors = if state.map.has_roads() && summary.steel_spare() > 0 {
         let owned_wonders;
         let wonders = match wonders {

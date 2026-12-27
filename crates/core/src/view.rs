@@ -4926,13 +4926,15 @@ fn city_detail(
         let walls = ProductionItem::Building {
             building: BuildingKind::UpgradeWalls,
         };
-        let preview = yields_for(Some(walls));
         if crate::rules::cities::egypt_building(state, c, walls) {
-            (preview.total.food - FOOD_PER_POP * c.population)
+            // UpgradeWalls stands in for a generic build even when the city has
+            // no walls to upgrade. Only the local harvest buys construction.
+            let local = economy::city_yields_for_item(state, c, Some(walls), &base, false);
+            (local.total.food - FOOD_PER_POP * c.population)
                 .max(0)
                 .saturating_mul(2)
         } else {
-            preview.total.production
+            yields_for(Some(walls)).total.production
         }
     };
     CityDetail {

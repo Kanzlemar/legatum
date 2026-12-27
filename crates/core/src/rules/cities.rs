@@ -149,6 +149,7 @@ fn check_order(
     player: PlayerId,
     order: &Order,
     bought: &BTreeSet<CityId>,
+    planning: bool,
 ) -> Result<(), String> {
     if !is_city_order(order) {
         return Ok(());
@@ -159,6 +160,13 @@ fn check_order(
     if !p.alive {
         return Err(format!("{} has been eliminated", p.name));
     }
+    let supply = || {
+        if planning {
+            crate::resources::ViewSupply::planning(state, player)
+        } else {
+            None
+        }
+    };
     match *order {
         Order::SetCityAutomation { city, picked, .. } => {
             owned_city(state, player, city)?;
@@ -202,7 +210,12 @@ fn check_order(
                 ));
             }
             if c.producing != Some(item)
-                && let Some(reason) = crate::resources::start_blocker(state, c, item)
+                && let Some(reason) = crate::resources::start_check_with_supply::<String>(
+                    state,
+                    c,
+                    item,
+                    supply().as_ref(),
+                )
             {
                 return Err(format!(
                     "{} cannot start {}: {reason}",
@@ -236,7 +249,12 @@ fn check_order(
                 // Only the head starts now; later items pay when they start.
                 if index == 0
                     && !continuing
-                    && let Some(reason) = crate::resources::start_blocker(state, c, item)
+                    && let Some(reason) = crate::resources::start_check_with_supply::<String>(
+                        state,
+                        c,
+                        item,
+                        supply().as_ref(),
+                    )
                 {
                     return Err(format!(
                         "{} cannot start {}: {reason}",
@@ -279,7 +297,13 @@ fn check_order(
             if bought.contains(&city) {
                 return Err(format!("{} already bought something this turn", c.name));
             }
-            if let Some(reason) = economy::buy_blocker(state, c, item) {
+            if let Some((_, reason)) = economy::buy_check_with_supply::<String>(
+                state,
+                c,
+                item,
+                economy::buy_cost_for(state, c, item),
+                supply().as_ref(),
+            ) {
                 return Err(reason);
             }
         }
@@ -525,7 +549,7 @@ pub fn validate_city_order(
     player: PlayerId,
     order: &Order,
 ) -> Result<(), String> {
-    check_order(state, player, order, &BTreeSet::new())
+    check_order(state, player, order, &BTreeSet::new(), true)
 }
 
 /// Validate a player's whole order list the way `apply_city_orders` will apply it: in order,
@@ -560,7 +584,7 @@ pub(crate) fn validate_city_orders_with_evacuations(
     let mut bought = BTreeSet::new();
     let mut errors = Vec::new();
     for (index, order) in orders.iter().enumerate() {
-        match check_order(&sim, player, order, &bought) {
+        match check_order(&sim, player, order, &bought, true) {
             Ok(()) => {
                 apply_order(&mut sim, player, order, &mut bought, &mut Vec::new());
             }
@@ -929,7 +953,7 @@ pub(crate) fn apply_city_orders_with_manual(
 ) {
     let mut bought = BTreeSet::new();
     for order in orders {
-        match check_order(state, player, order, &bought) {
+        match check_order(state, player, order, &bought, false) {
             Ok(()) => {
                 if let Order::SetProduction { city, .. } | Order::SetProductionQueue { city, .. } =
                     order

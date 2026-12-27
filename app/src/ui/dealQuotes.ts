@@ -2,7 +2,7 @@
 // the leader screen and Quick deals). Local games ask the engine at once; online games ask the
 // host (`requestDealGold`) and show each price when it arrives.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { aiDealTarget, aiDealTargetForTerms, ASKING_FOR_PRICE, buildQuickTradeRows, canQuoteDeal, NO_HOST_REPLY, TRADE_TREATIES, type TradeRow } from '../quickTrade';
+import { aiDealTargetForTerms, ASKING_FOR_PRICE, buildQuickTradeRows, canQuoteDeal, NO_HOST_REPLY, TRADE_TREATIES, type TradeRow } from '../quickTrade';
 import { thousands } from '../score';
 import { useGame } from '../store';
 import type { DealSuggestion, Order, PlayerView, ResourceTerm, TeamId, TreatyKind } from '../types';
@@ -122,7 +122,7 @@ export function useHostQuotes(view: PlayerView, kind: TreatyKind): ((to: number)
     if (!sameQuoteScope(inFlight.current.scope, reqScope)) inFlight.current = { scope: reqScope, pending: new Map() };
     const reqPending = inFlight.current.pending;
     for (const s of view.standings) {
-      const to = s.team === view.team ? undefined : aiDealTarget(view, s.team)?.id;
+      const to = s.team === view.team ? undefined : aiDealTargetForTerms(view, s.team)?.id;
       if (to === undefined) continue;
       const k = `${reqScope.turn}:${kind}:${to}`;
       const existing = getCachedQuote(cacheRef.current, reqScope, k);

@@ -138,14 +138,10 @@ export function useDealDraft(view: PlayerView, team: TeamId, init: { kind?: Trea
   const gptForecast = offerGptForecast(view, gpt, rest);
   const resForecasts = offerResourcesForecast(view, team, resources, rest);
   const partners = eligibleTeamRecipients(view, team, resources);
-  const promisedFood = rest.reduce((sum, order) => {
-    if (order.type === 'ProposeTreaty') return sum + Math.max(0, order.food_per_turn ?? 0);
-    if (order.type !== 'RespondToProposal' || !order.accept) return sum;
-    const offer = view.diplomacy.proposals.find((p) => p.id === order.proposal);
-    return sum + Math.max(0, -(offer?.food_per_turn ?? 0));
-  }, 0);
+  // This draft replaces the order for this team. Other buyers may use entirely
+  // separate harvests. Core checks competing orders against the actual roads.
   const spareFood = Math.min(MAX_DEAL_FOOD, Math.max(0, ...partners.map((p) =>
-    (view.diplomacy.exportable_food?.find(([id]) => id === p.id)?.[1] ?? 0) - promisedFood)));
+    view.diplomacy.exportable_food?.find(([id]) => id === p.id)?.[1] ?? 0)));
   const foodForecast: DealForecast | null = food === 0 ? null : {
     tone: food > 0 ? 'cost' : 'gain',
     text: `You ${food > 0 ? 'supply' : 'get'} ${Math.abs(food)} Food a turn for ${FOOD_DEAL_TURNS} turns.`,

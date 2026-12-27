@@ -1099,8 +1099,9 @@ pub fn spare(state: &GameState, p: PlayerId, resource: Resource, except: Option<
 }
 
 /// Counts for one player's view of one fixed state. City options ask about the same resources
-/// repeatedly; resolution and order validation continue to use the uncached functions.
+/// repeatedly. Planning orders use the viewer’s road access, resolution uses the true map.
 pub(crate) struct ViewSupply {
+    viewer: Option<PlayerId>,
     player: PlayerId,
     supplied: [i32; Resource::ALL.len()],
     in_use: [i32; Resource::ALL.len()],
@@ -1109,6 +1110,20 @@ pub(crate) struct ViewSupply {
 }
 
 impl ViewSupply {
+    /// Rebuild against each successive order projection so earlier purchases,
+    /// upgrades and released reservations are reflected. Resolution passes None.
+    pub(crate) fn planning(state: &GameState, player: PlayerId) -> Option<Self> {
+        state
+            .diplomacy
+            .as_ref()
+            .is_some_and(|d| {
+                d.resource_deals
+                    .iter()
+                    .any(|deal| deal.from == player || deal.to == player)
+            })
+            .then(|| Self::visible(state, player))
+    }
+
     pub(crate) fn new(state: &GameState, player: PlayerId) -> Self {
         Self::build(state, player, None)
     }
@@ -1217,6 +1232,7 @@ impl ViewSupply {
         }
         Self {
             player,
+            viewer,
             supplied: supplied_counts,
             in_use: used_counts,
             reserved: reserved_counts,
@@ -1224,7 +1240,7 @@ impl ViewSupply {
         }
     }
 
-    fn supplied(&self, player: PlayerId, resource: Resource) -> i32 {
+    pub(crate) fn supplied(&self, player: PlayerId, resource: Resource) -> i32 {
         debug_assert_eq!(self.player, player);
         self.supplied[resource as usize]
     }
@@ -1646,7 +1662,7 @@ pub(crate) fn start_check_with_supply<R: crate::economy::Reason>(
     let rules = state.setup.rule_experiments;
     if rules.industry && crate::industry::item_machines_need(item) {
         if let Some(reason) =
-            crate::industry::machines_shortage::<R>(state, city.owner, Some(city.id), 0)
+            crate::industry::machines_shortage::<R>(state, city.owner, Some(city.id), 0, supply)
         {
             return Some(reason);
         }
@@ -1716,7 +1732,9 @@ pub(crate) fn buy_check_with_supply<R: crate::economy::Reason>(
         // Buying a unit does NOT cancel `city.producing` (`rules/cities.rs`), so preserve any
         // active training reservation on `city` and require another Machines (and Silicon) slot
         // for the separate purchase.
-        if let Some(reason) = crate::industry::machines_shortage::<R>(state, city.owner, None, 0) {
+        if let Some(reason) =
+            crate::industry::machines_shortage::<R>(state, city.owner, None, 0, supply)
+        {
             return Some(reason);
         }
         if let Some(need) = item_need_in(rules, state.player(city.owner), item)
@@ -1767,12 +1785,18 @@ pub(crate) fn upgrade_blocker_with_fn(
     let rules = state.setup.rule_experiments;
     if rules.industry && crate::industry::unit_machines_need(to) {
         if crate::industry::unit_machines_need(unit.kind) {
-            if let Some(reason) = crate::industry::existing_machines_blocker(state, p, unit.id) {
+            if let Some(reason) =
+                crate::industry::existing_machines_blocker(state, p, unit.id, supply)
+            {
                 return Some(reason);
             }
-        } else if let Some(reason) =
-            crate::industry::machines_shortage::<String>(state, p, None, earlier(Resource::Oil))
-        {
+        } else if let Some(reason) = crate::industry::machines_shortage::<String>(
+            state,
+            p,
+            None,
+            earlier(Resource::Oil),
+            supply,
+        ) {
             return Some(reason);
         }
         if let Some(need) = unit_upgrade_need_to_in(rules, unit, to)
@@ -1799,14 +1823,17 @@ pub(crate) fn upgrade_has_supply_with(
     let rules = state.setup.rule_experiments;
     if rules.industry && crate::industry::unit_machines_need(to) {
         if crate::industry::unit_machines_need(unit.kind) {
-            if !crate::industry::existing_machines_covered(state, p, unit.id) {
+            if !crate::industry::existing_machines_covered(state, p, unit.id, supply) {
                 return false;
             }
         } else {
             if !known_to(Resource::Oil, &state.player(p).techs) {
                 return false;
             }
-            if crate::industry::machines_spare(state, p, None) - earlier(Resource::Oil) < 1 {
+            if crate::industry::machines_spare_with_supply(state, p, None, supply)
+                - earlier(Resource::Oil)
+                < 1
+            {
                 return false;
             }
         }
@@ -1937,9 +1964,18 @@ pub fn fix_clause(resource: Resource, any: bool, mine_gain: i32) -> String {
 /// until when ("the Levy takes all your Coal until turn 170."), in place of advice to find or improve
 /// a deposit. The same condition as the supply table's "Given up for the Levy" row.
 pub fn levy_text(state: &GameState, p: PlayerId, resource: Resource) -> Option<String> {
+    levy_text_for(state, p, resource, None)
+}
+
+pub(crate) fn levy_text_for(
+    state: &GameState,
+    p: PlayerId,
+    resource: Resource,
+    supply: Option<&ViewSupply>,
+) -> Option<String> {
     let levy = state.player(p).levy.as_ref()?;
-    let before_levy =
-        supplied_ignoring_levy(state, p, resource) + net_resource_transfer(state, p, resource);
+    let before_levy = supplied_ignoring_levy(state, p, resource)
+        + net_transfer(state, p, resource, supply.and_then(|s| s.viewer));
     (levied(state, p, resource) && before_levy > 0).then(|| {
         format!(
             "the Levy takes all your {} until turn {}.",
@@ -1961,7 +1997,7 @@ fn shortage_text(
     let supply =
         view_supply.map_or_else(|| supplied(state, p, resource), |s| s.supplied(p, resource));
     if supply == 0 {
-        if let Some(text) = levy_text(state, p, resource) {
+        if let Some(text) = levy_text_for(state, p, resource, view_supply) {
             return format!("Needs 1 {r}: {text}");
         }
         // Not levied, so deposits that leave no supply are leased out in full.

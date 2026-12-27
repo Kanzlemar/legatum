@@ -5,10 +5,10 @@
 //! (`app/src/mobile/pages/race/`, `diplomacyTerms.ts`, `quickTrade.ts`).
 
 use legatum_client::diplomacy::{
-    Slot, ai_deal_target, borders_open, call_ending, can_gift_to, diplomacy_slot, empire_name,
-    free_gold, gift_recipient, gold_for_viewer, incoming_offers, is_score_game, joined_first,
-    offer_ending, player_name, race, relation_misfit, relation_with, team_orders, treaty_name,
-    unmet_team, uses_gold, verb_for, war_declaration,
+    Slot, borders_open, call_ending, can_gift_to, diplomacy_slot, empire_name, free_gold,
+    gift_recipient, gold_for_viewer, incoming_offers, is_score_game, joined_first, offer_ending,
+    player_name, race, relation_misfit, relation_with, team_orders, treaty_name, unmet_team,
+    uses_gold, verb_for, war_declaration,
 };
 use legatum_client::report::{cap, with_the};
 use legatum_core::diplomacy::{
@@ -664,7 +664,7 @@ pub fn offer_row(
         food_per_turn: 0,
         resources: Vec::new(),
     };
-    let Some(ai) = ai_deal_target(view, team) else {
+    let Some(ai) = legatum_client::deals::ai_deal_target_for_terms(view, team, &[]) else {
         // A human empire answers for itself: offer it free.
         return Some((row("ask", None, note), Some(order(0))));
     };

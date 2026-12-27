@@ -227,7 +227,7 @@ pub fn deal_page(view: &PlayerView, orders: &[Order], d: &Draft, quote: &mut Ask
     let gold_both = gold_both_ways(view, team);
     let gold_f = deals::offer_gold_forecast(view, d.gold, &rest);
     let gpt_f = deals::offer_gpt_forecast(view, d.gpt, &rest);
-    let food_f = deals::offer_food_forecast(view, team, d.food, &rest);
+    let food_f = deals::offer_food_forecast(view, team, d.food, &d.resources);
     let res_f = deals::offer_resources_forecast(view, team, &d.resources, &rest);
     let empty_trade = d.kind == Some(TreatyKind::Trade)
         && d.gold == 0
@@ -602,7 +602,7 @@ fn sides(
             });
         }
         if d.food == 0 && connected {
-            let spare = deals::free_food(view, d.team, rest);
+            let spare = deals::free_food(view, d.team, &d.resources);
             if !mine || spare > 0 {
                 add.push(AddChip {
                     key: "food".into(),
@@ -689,7 +689,7 @@ pub fn offer_order(view: &PlayerView, orders: &[Order], d: &Draft) -> Result<Ord
     let error = [
         deals::offer_gold_forecast(view, d.gold, &rest),
         deals::offer_gpt_forecast(view, d.gpt, &rest),
-        deals::offer_food_forecast(view, d.team, d.food, &rest),
+        deals::offer_food_forecast(view, d.team, d.food, &d.resources),
     ]
     .into_iter()
     .flatten()
@@ -1011,7 +1011,20 @@ mod tests {
     }
 
     #[test]
-    fn food_trade_uses_connected_surplus_and_counts_queued_exports() {
+    fn treaty_row_prices_the_connected_seat_of_an_ai_team() {
+        let mut v = view();
+        v.players[2].team = TeamId(1);
+        v.diplomacy.commercial_partners = vec![PlayerId(2)];
+        let mut asked = None;
+        crate::rivals::offer_row(&v, &[], TeamId(1), TreatyKind::OpenBorders, &mut |ai, _| {
+            asked = Some(ai);
+            None
+        });
+        assert_eq!(asked, Some(PlayerId(2)));
+    }
+
+    #[test]
+    fn food_trade_uses_the_buyers_connected_surplus() {
         let mut v = view();
         let team = TeamId(1);
         v.diplomacy.exportable_food = vec![(PlayerId(1), 4)];
@@ -1038,9 +1051,11 @@ mod tests {
             food_per_turn: 2,
             resources: vec![],
         };
+        assert!(offer_order(&v, &[other], &d).is_ok());
+        d.food = 5;
         assert_eq!(
-            offer_order(&v, &[other], &d).unwrap_err(),
-            "You can supply up to 2 Food a turn."
+            offer_order(&v, &[], &d).unwrap_err(),
+            "You can supply up to 4 Food a turn."
         );
         d.food = -2;
         let order = offer_order(&v, &[], &d).unwrap();

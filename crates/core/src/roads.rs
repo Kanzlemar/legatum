@@ -731,6 +731,118 @@ mod tests {
         );
     }
 
+    fn assert_hidden_cutoff(state: &mut GameState, orders: &[crate::Order]) {
+        use crate::rules::{resolve_turn, validate_orders};
+        for i in 0..state.map.len() {
+            state.player_mut(P1).explored.set(i);
+        }
+        state.player_mut(P1).gold = 10_000;
+        for order in orders {
+            let errors = validate_orders(state, P1, std::slice::from_ref(order));
+            assert!(errors.is_empty(), "open {order:?}: {errors:?}");
+        }
+        let before = crate::player_view(state, P1);
+        crate::game::spawn_unit(state, P2, UnitKind::Spearman, at(9, 6));
+        let fog = crate::player_view(state, P1);
+        assert_eq!(before.industry, fog.industry);
+        assert_eq!(before.cities, fog.cities);
+        for order in orders {
+            let errors = validate_orders(state, P1, std::slice::from_ref(order));
+            assert!(errors.is_empty(), "fog {order:?}: {errors:?}");
+            let (_, events) = resolve_turn(
+                state,
+                &std::collections::BTreeMap::from([(P1, vec![order.clone()])]),
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, crate::events::Event::OrderFailed { .. })),
+                "actual {order:?}: {events:?}"
+            );
+        }
+        crate::game::spawn_unit(state, P1, UnitKind::Scout, at(10, 6));
+        for order in orders {
+            assert!(
+                !validate_orders(state, P1, std::slice::from_ref(order)).is_empty(),
+                "visible {order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn planning_iron_orders_does_not_probe_the_fog() {
+        use crate::{Order, ProductionItem};
+        let mut s = trade_world();
+        connect(&mut s.map, at(3, 6), &[at(15, 6)]);
+        transit_war(&mut s);
+        add_iron_sale(&mut s);
+        s.player_mut(P1).techs.insert(TechId::Mathematics);
+        let city = s.city_at(at(15, 6)).unwrap().id;
+        let unit = crate::game::spawn_unit(&mut s, P1, UnitKind::Spearman, at(15, 6));
+        let item = ProductionItem::Unit {
+            unit: UnitKind::Phalangite,
+        };
+        assert_hidden_cutoff(
+            &mut s,
+            &[
+                Order::SetProduction { city, item },
+                Order::SetProductionQueue {
+                    city,
+                    queue: vec![item],
+                },
+                Order::BuyItem { city, item },
+                Order::UpgradeUnit { unit },
+                Order::UpgradeSiege { unit },
+            ],
+        );
+    }
+
+    #[test]
+    fn planning_machines_and_aircraft_uses_visible_oil() {
+        use crate::{BuildingKind, Order, ProductionItem};
+        let mut s = trade_world();
+        s.setup.industry = true;
+        s.setup.rule_experiments.industry = true;
+        connect(&mut s.map, at(3, 6), &[at(15, 6)]);
+        transit_war(&mut s);
+        add_iron_sale(&mut s);
+        s.diplomacy.as_mut().unwrap().resource_deals[0].resource = Resource::Oil;
+        s.map.get_mut(at(3, 6)).unwrap().resource = Some(Resource::Oil);
+        s.map.get_mut(at(15, 6)).unwrap().resource = Some(Resource::Iron);
+        s.map.get_mut(at(16, 6)).unwrap().resource = Some(Resource::Coal);
+        s.player_mut(P0).techs.insert(TechId::Combustion);
+        s.player_mut(P1).techs.extend(TechId::ALL);
+        for u in [UnitKind::JetFighter, UnitKind::JetBomber] {
+            s.player_mut(P1)
+                .techs
+                .remove(&crate::data::unit_stats(u).requires.unwrap());
+        }
+        let city = s.city_at(at(15, 6)).unwrap().id;
+        crate::economy::install_building(s.cities.get_mut(&city).unwrap(), BuildingKind::Factory);
+        crate::resources::update_supply(&mut s, &mut Vec::new());
+        let item = ProductionItem::Unit {
+            unit: UnitKind::Tank,
+        };
+        assert_hidden_cutoff(
+            &mut s.clone(),
+            &[
+                Order::SetProduction { city, item },
+                Order::BuyItem { city, item },
+            ],
+        );
+        // A Biplane already holds the one available Machine.
+        crate::rules::air::base_new(&mut s, city, UnitKind::Biplane);
+        let plane = s.aircraft[0].id;
+        crate::resources::update_supply(&mut s, &mut Vec::new());
+        assert_hidden_cutoff(
+            &mut s,
+            &[Order::UpgradeAircraft {
+                plane,
+                to: Some(UnitKind::Fighter),
+            }],
+        );
+    }
+
     #[test]
     fn peaceful_transit_needs_no_treaty_and_a_detour_restores_both_halves_of_trade() {
         let mut s = trade_world();

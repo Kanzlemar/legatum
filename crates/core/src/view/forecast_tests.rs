@@ -564,6 +564,11 @@ fn switching_to_egyptian_construction_cannot_spend_the_network_harvest() {
     }
     let city = detail(&s, town);
     assert!(city.shared_food > 0);
+    let mut isolated = s.clone();
+    for tile in &mut isolated.map.tiles {
+        tile.road = 0;
+    }
+    assert_eq!(city.building_rate, detail(&isolated, town).building_rate);
     let granary = ProductionItem::Building {
         building: BuildingKind::Granary,
     };

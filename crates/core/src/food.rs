@@ -214,34 +214,28 @@ impl Plan {
                 })
                 .collect::<BTreeSet<_>>()
         };
+        // A public endpoint receives a promised shipment even if its private
+        // production choice prevents growth. Keep the debit (and reservation)
+        // on the seller. A city spending its surplus on Tribute, a Tomb or
+        // Egyptian construction can never turn imports into progress.
+        let mut destinations: BTreeMap<_, _> =
+            endpoints(to).into_iter().map(|l| (l, None)).collect();
+        for (&key, net) in &self.networks {
+            if key.0 == to {
+                for l in net.cities.iter().filter_map(|c| label(&c.id)) {
+                    destinations.insert(l, Some(key));
+                }
+            }
+        }
         if foreign(from) {
             let origins = endpoints(from);
-            for (&(owner, _), net) in &mut self.networks {
-                if owner == to
-                    && net
-                        .cities
-                        .iter()
-                        .any(|c| label(&c.id).is_some_and(|l| origins.contains(&l)))
-                {
-                    net.bought += amount;
-                    return amount;
+            if let Some(destination) = origins.iter().find_map(|l| destinations.get(l)) {
+                if let Some(key) = destination {
+                    self.networks.get_mut(key).expect("destination").bought += amount;
                 }
+                return amount;
             }
             return 0;
-        }
-        let mut destinations = BTreeMap::new();
-        if foreign(to) {
-            for l in endpoints(to) {
-                destinations.insert(l, None);
-            }
-        } else {
-            for (&key, net) in &self.networks {
-                if key.0 == to {
-                    for l in net.cities.iter().filter_map(|c| label(&c.id)) {
-                        destinations.insert(l, Some(key));
-                    }
-                }
-            }
         }
         let mut left = amount;
         let mut orders = Vec::new();
@@ -289,27 +283,6 @@ pub fn adjustments(
         network.distribute(state.turn, &mut out);
     }
     out
-}
-
-/// Only sellers and buyers of relevant contracts can affect a forecast.
-/// Include every competing destination of a seller to honor signing order.
-fn participants(state: &GameState, player: PlayerId) -> BTreeSet<PlayerId> {
-    let mut players = BTreeSet::from([player]);
-    if let Some(d) = &state.diplomacy {
-        let mut sellers = BTreeSet::from([player]);
-        sellers.extend(
-            d.food_deals
-                .iter()
-                .filter(|f| f.to == player)
-                .map(|f| f.from),
-        );
-        for deal in &d.food_deals {
-            if sellers.contains(&deal.from) {
-                players.extend([deal.from, deal.to]);
-            }
-        }
-    }
-    players
 }
 
 /// Reproduce the engine's pre-growth harvest, including Production already
@@ -412,14 +385,9 @@ pub fn exportable_with_reservations(
     if !state.map.has_roads() || state.at_war(from, to) || viewer.is_some_and(|v| v != from) {
         return 0;
     }
-    let mut players = if viewer.is_some() {
-        BTreeSet::from([from])
-    } else {
-        participants(state, from)
-    };
-    players.insert(to);
-    players.extend(reservations.iter().map(|p| p.0));
-    let yields = harvest(state, &players, viewer, None);
+    // Only the seller's own harvest affects its available supply. Inbound
+    // contracts cannot be resold and a buyer's orders are private.
+    let yields = harvest(state, &BTreeSet::from([from]), viewer, None);
     let mut plan = Plan::new(state, &yields, viewer);
     // Reserve disrupted commitments only on the physical network that
     // could supply them if the route reopened, never on unrelated roads.
@@ -431,7 +399,11 @@ pub fn exportable_with_reservations(
         }
     }
     for &(buyer, amount) in reservations {
-        plan.ship(state, from, buyer, amount);
+        // A Peace offer reserves the route that will exist on signing,
+        // independently of the diplomatic state with the new buyer.
+        let market =
+            crate::diplomacy::trade_market(state, state.team_of(from), state.team_of(buyer));
+        plan.ship(&market, from, buyer, amount);
     }
     plan.ship(state, from, to, i32::MAX)
 }

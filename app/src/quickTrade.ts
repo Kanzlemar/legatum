@@ -88,7 +88,7 @@ const prices = new WeakMap<PlayerView, Map<string, DealSuggestion>>();
  */
 export function dealPrice(client: Pick<GameClient, 'suggestDealGold'> | null | undefined, view: PlayerView, orders: readonly Order[], team: TeamId, kind: TreatyKind): number | 'refused' | null {
   if (typeof client?.suggestDealGold !== 'function') return null;
-  const target = aiDealTarget(view, team);
+  const target = aiDealTargetForTerms(view, team);
   if (!target) return null;
   const known = prices.get(view) ?? new Map<string, DealSuggestion>();
   prices.set(view, known);
@@ -289,7 +289,7 @@ export function buildQuickTradeRows(
       upkeep: action.upkeep && !isNoGoldPlayer(view) ? action.upkeep : undefined,
       waiver: upkeepWaiver(view, team),
     };
-    const aiTarget = aiDealTarget(view, team);
+    const aiTarget = aiDealTargetForTerms(view, team);
 
     if (!aiTarget) {
       return { ...row, status: 'human', reason: 'Human empire — negotiate directly.' };

@@ -727,6 +727,36 @@ fn grant_iron_deposit(s: &mut GameState, player: PlayerId, at: Hex) {
 }
 
 #[test]
+fn the_same_teammate_must_have_both_the_road_and_the_requested_iron() {
+    let mut s = game(3, true);
+    s.players[2].team = TeamId(1);
+    for p in &mut s.players {
+        p.techs.insert(TechId::IronWorking);
+    }
+    grant_iron_deposit(&mut s, PlayerId(2), h(3, 2));
+    let ask = propose_trade(
+        1,
+        TreatyKind::Trade,
+        0,
+        0,
+        vec![diplomacy::ResourceTerm {
+            resource: Resource::Iron,
+            amount: -1,
+        }],
+    );
+    assert!(errors(&s, 0, std::slice::from_ref(&ask)).is_empty());
+    // The road still reaches P1 but only P2 can provide Iron.
+    s.map.get_mut(h(8, 11)).unwrap().road = 0;
+    assert!(roads::commercial_connected(&s, PlayerId(0), PlayerId(1)));
+    assert!(!roads::commercial_connected(&s, PlayerId(0), PlayerId(2)));
+    assert!(
+        errors(&s, 0, &[ask])
+            .iter()
+            .any(|e| e.contains("No single empire"))
+    );
+}
+
+#[test]
 fn trade_resource_lease_transfers_for_thirty_turns_and_idles_users_on_expiry() {
     let mut s = game(3, true);
     // Over 30 turns barbarians would raid the cities and kill the Phalangite the test watches.
@@ -1764,4 +1794,159 @@ fn accepting_an_alliance_can_close_an_earlier_trade_offer_before_payment() {
     assert!(events.iter().any(
         |e| matches!(e,Event::ProposalInvalidated{reason,..} if reason==diplomacy::NO_TRADE_ROUTE)
     ));
+}
+
+#[test]
+fn a_withdrawn_trade_cannot_move_an_earlier_acceptance_ahead_of_defensive_joins() {
+    let (s, _) = deal(&game(4, true), 1, 3, TreatyKind::Alliance, 0);
+    let (before, _) = step(
+        &s,
+        &[
+            (
+                2,
+                vec![
+                    propose(0, TreatyKind::Trade, 40),
+                    propose(1, TreatyKind::Trade, 15),
+                ],
+            ),
+            (3, vec![propose(2, TreatyKind::Trade, 10)]),
+        ],
+    );
+    let offers = &before.diplomacy.as_ref().unwrap().proposals;
+    assert_eq!(offers.len(), 3);
+    let orders = [
+        (PlayerId(0), vec![war(3), accept(offers[0].id)]),
+        (PlayerId(1), vec![accept(offers[1].id)]),
+        (
+            PlayerId(2),
+            vec![
+                Order::WithdrawProposal {
+                    proposal: offers[1].id,
+                },
+                accept(offers[2].id),
+            ],
+        ),
+    ];
+    let mut after = before.clone();
+    let mut events = Vec::new();
+    diplomacy::resolve_boundary(
+        &before,
+        &mut after,
+        &orders.iter().map(|(p, o)| (*p, o.as_slice())).collect(),
+        None,
+        &mut events,
+    );
+    assert!(after.at_war(PlayerId(0), PlayerId(1)));
+    assert_eq!(
+        after.player(PlayerId(0)).gold,
+        before.player(PlayerId(0)).gold
+    );
+    assert_eq!(
+        after.player(PlayerId(2)).gold,
+        before.player(PlayerId(2)).gold + 10
+    );
+    assert!(
+        events.iter().any(
+            |e| matches!(e,Event::ProposalInvalidated{proposal,..} if proposal.id==offers[0].id)
+        )
+    );
+}
+
+#[test]
+fn economic_treaties_are_atomic_when_a_defender_closes_the_road() {
+    for kind in [TreatyKind::Peace, TreatyKind::Alliance] {
+        let (mut s, _) = deal(&game(4, true), 1, 3, TreatyKind::Alliance, 0);
+        if kind == TreatyKind::Peace {
+            s = step(&s, &[(0, vec![war(2)])]).0;
+        }
+        let (before, _) = step(&s, &[(2, vec![propose_gpt(0, kind, 35, 1)])]);
+        let id = proposal_id(&before);
+        let orders = [war(3), accept(id)];
+        let mut after = before.clone();
+        let mut events = Vec::new();
+        diplomacy::resolve_boundary(
+            &before,
+            &mut after,
+            &[(PlayerId(0), orders.as_slice())].into_iter().collect(),
+            None,
+            &mut events,
+        );
+        assert!(after.at_war(PlayerId(0), PlayerId(1)));
+        assert_eq!(
+            after.player(PlayerId(2)).gold,
+            before.player(PlayerId(2)).gold
+        );
+        let d = after.diplomacy.as_ref().unwrap();
+        assert_eq!(
+            d.relation(TeamId(0), TeamId(2)),
+            before
+                .diplomacy
+                .as_ref()
+                .unwrap()
+                .relation(TeamId(0), TeamId(2))
+        );
+        assert!(d.gpt_deals.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e,Event::ProposalAccepted{proposal,..} if proposal.id==id))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e,Event::ProposalInvalidated{proposal,..} if proposal.id==id))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_later_alliance_cannot_leave_an_unfunded_peace_trade_or_its_truce() {
+    // Two unrelated wars. 0 must defend 3 against 1 if their Alliance is signed,
+    // but 1 is also the only transit country for 2's offer of Peace with Food.
+    let (s, _) = step(&game(4, true), &[(1, vec![war(3)]), (0, vec![war(2)])]);
+    let mut peace = grain(0, 1);
+    if let Order::ProposeTreaty { kind, .. } = &mut peace {
+        *kind = TreatyKind::Peace;
+    }
+    let (before, _) = step(
+        &s,
+        &[
+            (2, vec![peace]),
+            (3, vec![propose(0, TreatyKind::Alliance, 0)]),
+        ],
+    );
+    let offers = &before.diplomacy.as_ref().unwrap().proposals;
+    assert_eq!(offers.len(), 2);
+    let answers = [accept(offers[0].id), accept(offers[1].id)];
+    let mut after = before.clone();
+    let mut events = Vec::new();
+    diplomacy::resolve_boundary(
+        &before,
+        &mut after,
+        &[(PlayerId(0), answers.as_slice())].into_iter().collect(),
+        None,
+        &mut events,
+    );
+    assert!(after.at_war(PlayerId(0), PlayerId(1)));
+    assert!(after.at_war(PlayerId(0), PlayerId(2)));
+    let d = after.diplomacy.unwrap();
+    assert!(d.food_deals.is_empty());
+    assert_eq!(
+        d.relation(TeamId(0), TeamId(3)).unwrap().state,
+        RelationState::Alliance
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::ProposalAccepted { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::PeaceEstablished { .. }))
+    );
 }
