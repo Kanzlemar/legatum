@@ -1479,7 +1479,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       // Idle life (idleLife.ts) redraws the map a few times a second, never every frame, with map animations on.
       const idleLife = !still;
       const spriteIdleActive = idleLife && spriteEnabled && spriteCfg.idle && spriteIdleInView;
-      const idleTick = idleLife && (idleInView || spriteIdleActive) && t - lastIdle > 1000 / IDLE_FPS;
+      const tableIdle = onTable && (idleInView || cam.current.table!.board.ambient);
+      const idleTick = idleLife && (idleInView || tableIdle || spriteIdleActive) && t - lastIdle > 1000 / IDLE_FPS;
       if (idleTick) lastIdle = t;
       // Damaged cities smoulder while Map animations are on (about 20 frames a second is enough for smoke).
       let smoulderTick = false;
@@ -1508,9 +1509,8 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       // WebGPU discards the presented texture. Only a fresh draw in this
       // same animation callback can be composited into an observer video.
       const recording3d = !!surface.current && canvas.hasAttribute('data-map-recording');
-      // The water shader uses the full frame clock. Let the existing idle
-      // cadence advance it only when water is visible in 3D.
-      const surfaceTick = idleTick && idleInView && onTable;
+      // Water and visible solid pieces share one slow tick. A clipped repaint leaves the GPU picture alone.
+      const surfaceTick = idleTick && tableIdle;
       const selectedAir = f.selection?.kind === 'air' ? f.selection.id : null;
       const pulseOnly = (!standing.current || standing.current.view === f.view) && !recording3d && !surfaceTick && !(spriteIdleActive && idleTick) && (pulse || siegePulse || smoulderTick || idleTick || hoverMoved || orderConfirmLive || confirmClean || fogRevealLive || fogRevealClean) && !dirty.current && !animating && !motionEnding && !cueLive && !arrowLive && !pingLive && !ribbonLive && !celebrating
         && (!pulse || !!lastRing) && (!(siegePulse || smoulderTick) || lastAmbient.length > 0);

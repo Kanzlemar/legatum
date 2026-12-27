@@ -102,6 +102,8 @@ pub struct Board {
     gaits: BTreeMap<u32, Gait>,
     /// The clock at the last frame.
     drawn: f32,
+    /// A visible effect requested another slow frame. Rebuilt during each draw.
+    ambient: bool,
     /// What grows on each hex, and the hexes that have to be planted again.
     growth: Vec<Growth>,
     bare: BTreeSet<u32>,
@@ -303,6 +305,7 @@ impl Board {
             poses: vec![],
             gaits: BTreeMap::new(),
             drawn: 0.,
+            ambient: false,
             growth: vec![],
             bare: BTreeSet::new(),
             feet: None,
@@ -903,6 +906,11 @@ impl Board {
 
     // ---- a frame
 
+    /// Does anything in the camera view need the ambient clock?
+    pub fn ambient(&self) -> bool {
+        self.drawn > 0. && self.ambient
+    }
+
     /// Whether the last frame left ground to paint, so that another should follow though nothing moves.
     pub fn painting(&self) -> bool {
         self.pages.waiting()
@@ -1133,6 +1141,7 @@ impl Board {
         let (sees, sun) = (view.sees(), light::Sun::over(&view, bounds));
         let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
         self.lamp[0] = glide(self.lamp, passed);
+        self.ambient = false;
         self.crowd(&view, density, passed, &sees, &sun.sees());
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
         self.hexes(d, q, &view, density, &sees, &sun.sees());
