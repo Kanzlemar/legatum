@@ -33,7 +33,7 @@ with no worthwhile founding site may take a nearby own-border ruin on a short, s
 threatened city garrison retains its high defensive value (`crates/ai/src/military.rs::collect_ruins`,
 `crates/ai/src/civilians.rs::idle_settler_ruin`, `crates/ai/src/civilians.rs::choose_frontier`).
 
-**Vision**: unit sight is 2 by default, city sight 3 (4 with Flight); Hills give either source +1 sight. The Mongol
+**Vision**: unit sight is 2 by default, city sight 3 (4 with Flight); Hills give either source +1 sight, and a Mountain gives a unit +2 (`data::sight_bonus`; only Swiss units stand there, rules 179). The Mongol
 Scout no longer sees further (the Mongol Outrider and its sight 3 were removed with the Keshig, 2026-10-17):
 every unit sees `data::UNIT_SIGHT` (2). No technology extends sight (Salvage Protocols was removed).
 Each team always sees every tile owned by any of its members and every tile within one hex of that
@@ -42,7 +42,8 @@ land, regardless of terrain, line of sight or distance (`visibility.rs::native_v
 visibility, a tile within the radius is visible only when its hex line is unblocked. The blocking
 tile itself remains visible, and every
 tile adjacent to the sight source is always visible. This governs fog, including which targets a walled city may strike; a visible target within two tiles needs no separate line of sight for the city shot (§4 City strike). Mountains block everyone; Forest and Hills
-block beyond themselves from low ground; a Hills viewer sees over Forest and Hills. Edge-aligned
+block beyond themselves from low ground; a viewer on Hills or a Mountain sees over Forest and Hills (`los.rs::sees`).
+A shot from a Mountain does not gain this: Forest and Hills still block it (`los.rs::blocker`). Edge-aligned
 lines are blocked only when both edge tiles block. The line uses integer cube-coordinate
 interpolation and opposite fixed tie-break nudges (`crates/core/src/los.rs::blocker,rounded_step`,
 `visibility.rs::native_visible_tiles`, `data.rs::UNIT_SIGHT`, `CITY_SIGHT` (one more for an empire that knows Flight, rules 120, `visibility::city_sight`), `view.rs::unit_view`). On every explored
