@@ -10,8 +10,8 @@ name: CI
 #   pre-generated `THIRD_PARTY_LICENSES.txt` in `wasm-map` so downstream browser jobs skip `rustup` and
 #   crates.io downloads; production `deploy-web.yml` still ships full `wasm-release` + `wasm-opt`),
 #   5 snake-balanced arm64 Vitest shards, master-saved pruned WebP cache, and parallel Playwright workers
-#   (`--workers=4` + `mode: 'parallel'` for `e2e-smoke`; dedicated 1-worker `match` shard + 3 x 2-worker
-#   shards with `--trace off` for `map-3d` to stay within the 5-macOS concurrency cap).
+#   (2 x `--workers=4` shards + `mode: 'parallel'` for `e2e-smoke`; dedicated 1-worker `match` shard +
+#   3 x 2-worker shards with `--trace off` for `map-3d` to stay within the 5-macOS concurrency cap).
 on:
   push:
     branches: [master]
@@ -365,6 +365,19 @@ jobs:
     # online host and join, turn flow, label contrast. The full Playwright suite runs nightly (e2e-nightly.yml).
     needs: [wasm-engine, wasm-map]
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: game
+            label: 1 of 2
+            relay: true
+            specs: e2e/game.spec.ts e2e/exit-to-title.spec.ts
+          - id: ui
+            label: 2 of 2
+            relay: false
+            specs: e2e/contrast.spec.ts e2e/turn-flow.spec.ts
+    name: e2e-smoke (${{ matrix.label }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -393,12 +406,14 @@ jobs:
       - name: Install app, relay, and Chromium
         run: |
           npm ci --prefer-offline --no-audit --no-fund --prefix app
-          npm ci --prefer-offline --no-audit --no-fund --prefix infra/relay &
-          pid_relay=$!
           (cd app && npx playwright install --with-deps chromium) &
           pid_pw=$!
           rc=0
-          wait "$pid_relay" || rc=$?
+          if [ "${{ matrix.relay }}" = "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund --prefix infra/relay &
+            pid_relay=$!
+            wait "$pid_relay" || rc=$?
+          fi
           wait "$pid_pw" || rc=$?
           exit "$rc"
       - name: Restore WebP art conversion cache
@@ -419,19 +434,19 @@ jobs:
           LEGATUM_WEBP_CACHE_DIR: ${{ github.workspace }}/app/.webp-cache
           LEGATUM_WEBP_CACHE_PRUNE: 1
       - name: Save pruned WebP cache on master
-        if: github.ref == 'refs/heads/master' && steps.webp-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && matrix.id == 'game' && steps.webp-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: app/.webp-cache
           key: ${{ steps.webp-cache.outputs.cache-primary-key }}
-      - name: Browser smoke tests
+      - name: Browser smoke tests (${{ matrix.label }})
         # Only game.spec.ts uses the relay fixture on port 8787; the other three specs use ephemeral static servers.
-        run: npx playwright test --workers=4 --trace off --reporter=list e2e/game.spec.ts e2e/exit-to-title.spec.ts e2e/turn-flow.spec.ts e2e/contrast.spec.ts
+        run: npx playwright test --workers=4 --trace off --reporter=list ${{ matrix.specs }}
         working-directory: app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: e2e-smoke-results
+          name: e2e-smoke-results-${{ matrix.id }}
           path: app/test-results
           retention-days: 7
 
@@ -505,6 +520,7 @@ jobs:
         env:
           LEGATUM_RELAY_URL: none
           LEGATUM_SKIP_LICENSES: 1
+          LEGATUM_SKIP_VERSION_ARCHIVE: 1
           LEGATUM_WEBP_CACHE_DIR: ${{ github.workspace }}/app/.webp-cache
       - name: 3D map tests (${{ matrix.label }})
         run: npm run e2e:hosted -- mapSurface ${{ matrix.args }} --trace off --reporter=list

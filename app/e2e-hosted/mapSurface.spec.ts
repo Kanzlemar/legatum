@@ -197,7 +197,7 @@ const holdable = (page: Page) => page.addInitScript(() => {
     const hold = new Promise<void>(resolve => { w.releaseGpu = () => { q.onSubmittedWorkDone = done; resolve(); }; });
     q.onSubmittedWorkDone = async function () { waiting++; await done.call(this); await hold; };
     const s = w.legatum.getState(), own = s.views![s.seat].units.find(u => u.owner === s.views![s.seat].me);
-    for (let i = 0; i < 20 && waiting < 2; i++) {
+    for (let i = 0; i < 240 && waiting < 2; i++) {
       // A changed selection takes the slot an unchanged frame leaves free.
       if (own && !s.observer.active) w.legatum.getState().select(i % 2 ? null : { kind: 'unit', id: own.id });
       w.legatumMap.redraw();
@@ -941,12 +941,14 @@ test.describe('optional Rust map surface', () => {
         const at = await screen(pos);
         await page.mouse.click(at.x, at.y);
         await expect.poll(async () => (await snapshot(page)).selection).toEqual({ kind: 'unit', id: open.first });
+        await expect.poll(async () => { const p = await screen(open.pos); await page.waitForTimeout(100); return JSON.stringify(p) === JSON.stringify(await screen(open.pos)); }).toBe(true);
         const city = await screen(open.pos);
         await page.mouse.move(city.x, city.y, { steps: 3 });
         const card = page.getByTestId('forecast-assault');
         await expect(card).toContainText('The whole fight at');
         const forecast = await card.innerText();
-        await page.mouse.click(city.x, city.y, { button: 'right' });
+        const clickAt = await screen(open.pos);
+        await page.mouse.click(clickAt.x, clickAt.y, { button: 'right' });
         await expect.poll(async () => (await snapshot(page)).orders[0]).toContainEqual(
           expect.objectContaining({ type: 'MoveUnit', unit: open.first, to: open.pos }),
         );
