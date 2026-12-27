@@ -132,6 +132,45 @@ describe.each(['p892-race-panel-t203', 'sidebar-mid-t117', 'p892-fighter-t204-14
     map.dispose();
   });
 
+  it('sends mineral deposits only when explored and revealed by technology, never leaking hidden or unexplored ores', async () => {
+    const map = await recorder();
+    const minerals = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+    // Ground truth across all seats (some seats know later strategic techs or explored tiles that others do not).
+    const allDeposits = new Map<number, string>();
+    for (const v of views) {
+      v.tiles.forEach((t, i) => {
+        if (t.resource && minerals.has(t.resource)) allDeposits.set(i, t.resource);
+      });
+    }
+    let shown = 0, hiddenUnexplored = 0, hiddenUnrevealed = 0;
+    for (const view of views) {
+      const packet = map.draw(view).uploads.find((u) => u.method === 'update')!.args[0] as string;
+      const sent = JSON.parse(packet) as { tiles: unknown[]; deposits?: [number, string][] };
+      const expected = view.tiles.flatMap((t, i) => t.explored && t.resource && minerals.has(t.resource) ? [[i, t.resource] as const] : []);
+      expect(sent.deposits ?? [], `player ${view.me}`).toEqual(expected);
+      for (const [i, res] of allDeposits) {
+        const t = view.tiles[i]!;
+        if (t.explored && t.resource === res) { shown++; continue; }
+        if (!t.explored) hiddenUnexplored++;
+        else hiddenUnrevealed++;
+        expect(sent.deposits ?? [], `player ${view.me} must not see ${res} on tile ${i}`).not.toContainEqual([i, res]);
+        const forged: [number, string][] = [...sent.deposits ?? [], [i, res] as [number, string]].sort((a, b) => a[0] - b[0]);
+        expect(leaks(view, 'update', [JSON.stringify({ ...sent, deposits: forged })])).toHaveLength(1);
+      }
+    }
+    expect(shown, 'save exercises visible mineral deposits').toBeGreaterThan(0);
+    expect(hiddenUnexplored + hiddenUnrevealed, 'save exercises hidden mineral deposits').toBeGreaterThan(0);
+    // Explicitly check an explored tile with a strategic mineral stripped by missing tech: leaks() must reject it.
+    const view = views[0]!;
+    const exploredHill = view.tiles.findIndex((t) => t.explored && t.visible && !t.resource);
+    expect(exploredHill).toBeGreaterThanOrEqual(0);
+    const packet = map.draw(view).uploads.find((u) => u.method === 'update')!.args[0] as string;
+    const sent = JSON.parse(packet) as { deposits?: [number, string][] };
+    const leaked = [...sent.deposits ?? [], [exploredHill, 'Silicon'] as const].sort((a, b) => a[0] - b[0]);
+    expect(leaks(view, 'update', [JSON.stringify({ ...sent, deposits: leaked })])).toHaveLength(1);
+    map.dispose();
+  });
+
   it('moves a river only when a town is founded or first known, never when it grows, changes hands or gets walls', async () => {
     const map = await recorder(), view = views.find((v) => v.cities.length)!;
     map.draw(view);

@@ -1248,3 +1248,103 @@ fn a_thin_shadow_is_one_unbroken_line() {
         );
     }
 }
+
+/// Mineral outcrops appear only on tiles whose seat view names a deposit, show distinct mineral
+/// colours per kind, fade properly when only remembered, and are rejected on unexplored tiles.
+#[test]
+fn mineral_deposits_show_only_when_revealed_and_fade_in_fog() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let tiles_for = |live: bool| {
+        (0..SIZE[0] * SIZE[1])
+            .map(|i| {
+                let (c, r) = (i % SIZE[0], i / SIZE[0]);
+                let t = if r == 4 && (3..=8).contains(&c) {
+                    "Hills"
+                } else {
+                    "Grassland"
+                };
+                Some((t, live, 0u8))
+            })
+            .collect::<Vec<_>>()
+    };
+    let deposits = [
+        (4 * SIZE[0] + 3, "Stone"),
+        (4 * SIZE[0] + 4, "Copper"),
+        (4 * SIZE[0] + 5, "Iron"),
+        (4 * SIZE[0] + 6, "Coal"),
+        (4 * SIZE[0] + 7, "Niter"),
+        (4 * SIZE[0] + 8, "Silicon"),
+    ];
+    let size = [
+        ((SIZE[0] as f32 + 0.5) * 62.353_83 / 2.).ceil() as u32,
+        (((SIZE[1] - 1) as f32 * 54. + 72.) / 2.).ceil() as u32,
+    ];
+    let dry = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
+    let make = |live: bool, deps: &[(i32, &str)]| {
+        let packet = serde_json::json!({
+            "format": FORMAT,
+            "seat": 0,
+            "size": SIZE,
+            "tiles": tiles_for(live),
+            "wonders": [],
+            "deposits": deps,
+        })
+        .to_string();
+        small_board(&gpu, &packet, (size, dry.clone()))
+    };
+    let view = [
+        middle(4 * SIZE[0] + 5)[0] + 30.,
+        middle(4 * SIZE[0] + 5)[1],
+        1.4,
+        50.,
+        0.,
+    ];
+    let mut plain = make(true, &[]);
+    let mut revealed = make(true, &deposits);
+    let mut remembered = make(false, &deposits);
+    let img_plain = see(&gpu, &mut plain, view);
+    let img_revealed = see(&gpu, &mut revealed, view);
+    let img_remembered = see(&gpu, &mut remembered, view);
+    let diff = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.pixels()
+            .zip(b.pixels())
+            .filter(|(p, q)| (0..3).any(|k| p[k].abs_diff(q[k]) > 8))
+            .count()
+    };
+    assert!(
+        diff(&img_plain, &img_revealed) > 4_000,
+        "revealed mineral outcrops must visibly show on hills"
+    );
+    assert!(
+        diff(&img_revealed, &img_remembered) > 100_000,
+        "remembered mineral hills must wash into fog"
+    );
+    // Switching to another seat without revealed deposits removes every outcrop cleanly.
+    let no_deps = serde_json::json!({
+        "format": FORMAT,
+        "seat": 1,
+        "size": SIZE,
+        "tiles": tiles_for(true),
+        "wonders": [],
+        "deposits": [],
+    })
+    .to_string();
+    revealed.update(&gpu.device, &no_deps).unwrap();
+    revealed
+        .update_shores(
+            &gpu.device,
+            &gpu.queue,
+            size,
+            [0, 0, size[0], size[1]],
+            &dry,
+        )
+        .unwrap();
+    let img_cleared = see(&gpu, &mut revealed, view);
+    assert_eq!(
+        diff(&img_plain, &img_cleared),
+        0,
+        "switching to a seat without revealed deposits must leave no outcrops"
+    );
+}

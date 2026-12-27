@@ -115,10 +115,10 @@ export function leaks(view: PlayerView, method: string, args: readonly unknown[]
     return found;
   }
   if (method === 'update') {
-    const sent = JSON.parse(args[0] as string) as { seat: number; size: number[]; tiles: unknown[]; wonders?: [number, string][] };
+    const sent = JSON.parse(args[0] as string) as { seat: number; size: number[]; tiles: unknown[]; wonders?: [number, string][]; deposits?: [number, string][] };
     seat(sent.seat);
     if (sent.size[0] !== width || sent.size[1] !== height || sent.tiles.length !== tiles.length) return [...found, 'terrain of another map'];
-    const extra = Object.keys(sent).filter((k) => !['format', 'seat', 'size', 'tiles', 'wonders'].includes(k));
+    const extra = Object.keys(sent).filter((k) => !['format', 'seat', 'size', 'tiles', 'wonders', 'deposits'].includes(k));
     if (extra.length) found.push('terrain fields ' + extra.join());
     tiles.forEach((t, i) => {
       const known = t.explored ? JSON.stringify([t.terrain, t.visible, sides(t.river)]) : 'null';
@@ -126,6 +126,9 @@ export function leaks(view: PlayerView, method: string, args: readonly unknown[]
     });
     const known = tiles.flatMap((t, i) => t.explored && t.wonder ? [[i, t.wonder]] : []);
     if (JSON.stringify(sent.wonders ?? []) !== JSON.stringify(known)) found.push(`natural wonders ${JSON.stringify(sent.wonders)}, the view has ${JSON.stringify(known)}`);
+    const minerals = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+    const knownDeposits = tiles.flatMap((t, i) => t.explored && t.resource && minerals.has(t.resource) ? [[i, t.resource]] : []);
+    if (JSON.stringify(sent.deposits ?? []) !== JSON.stringify(knownDeposits)) found.push(`mineral deposits ${JSON.stringify(sent.deposits)}, the view has ${JSON.stringify(knownDeposits)}`);
     return found;
   }
   if (method === 'update_roads') {
