@@ -80,11 +80,80 @@ on:
         required: false
         default: false
         type: boolean
+      use_profile:
+        description: "Compile with the speed profile trained on master (about 10% faster games, same results). Turn off when comparing the speed of two engines"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
+env:
+  # The profile only fits the same compile settings, so training and both builds share these.
+  SIM_RUSTFLAGS: -C target-cpu=neoverse-n2
+  SIM_LTO: profile.release.lto="thin"
+
 jobs:
+  profile:
+    # Trains the speed profile (PGO) that later runs compile with. No job waits for it, so it never
+    # holds up this run: once per simulator tree on master, on its own runner, about 5 minutes.
+    # It trains on the workflow's own ref (master), never on a benchmarked ref.
+    name: Train speed profile
+    if: inputs.use_profile
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve profile key
+        id: key
+        run: |
+          set -euo pipefail
+          tree=$(git ls-tree -r --full-tree HEAD -- \
+            crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis \
+            .cargo Cargo.toml Cargo.lock | sha256sum | cut -c1-24)
+          echo "key=ai-bench-pgo-v1-$(sha256sum rust-toolchain.toml | cut -c1-12)-$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Look for this profile
+        id: cached
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ai-bench-pgo/sim.profdata
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build, train and merge
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rustup show >/dev/null
+          rustup component add llvm-tools
+          RUSTFLAGS="$SIM_RUSTFLAGS -Cprofile-generate=/tmp/pgo-raw" \
+            cargo build --release --config "$SIM_LTO" -p legatum-sim --bin legatum-sim
+          rm -rf /tmp/pgo-raw # written by build scripts
+          # The census workload. One process per core: the counters are not atomic.
+          pids=()
+          for s in 1000 2000 3000 4000; do
+            target/release/legatum-sim --players 6 --difficulty hard --random-all-factions \
+              --games 2 --seed "$s" --threads 1 --out-dir "/tmp/train-$s" >/dev/null &
+            pids+=($!)
+          done
+          for p in "${pids[@]}"; do wait "$p"; done
+          mkdir -p /tmp/ai-bench-pgo
+          "$(ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-profdata)" \
+            merge -o /tmp/ai-bench-pgo/sim.profdata /tmp/pgo-raw/*.profraw
+
+      - name: Save profile
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ai-bench-pgo/sim.profdata
+          key: ${{ steps.key.outputs.key }}
+
   build:
     # The two simulators build at the same time, each on its own runner.
     name: Build ${{ matrix.role }} legatum-sim
@@ -139,6 +208,7 @@ jobs:
             .cargo Cargo.toml Cargo.lock rust-toolchain.toml | sha256sum | cut -c1-24)
           test -n "$sim_hash"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$(sha256sum rust-toolchain.toml | cut -c1-12)" >> "$GITHUB_OUTPUT"
           echo "sim_hash=$sim_hash" >> "$GITHUB_OUTPUT"
           echo "$ROLE=$sha" >> "$GITHUB_OUTPUT"
           echo "${ROLE}_sim_hash=$sim_hash" >> "$GITHUB_OUTPUT"
@@ -252,16 +322,26 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/ai-bench-cache/legatum-sim
-          key: ai-bench-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
+          key: ai-bench-bin-v4-${{ inputs.use_profile && 'pgo' || 'plain' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sim_hash }}
+
+      # The newest profile trained on master for this compiler. It never matches a key exactly here.
+      - name: Restore speed profile
+        if: steps.bin_cache.outputs.cache-hit != 'true' && inputs.use_profile
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ai-bench-pgo/sim.profdata
+          key: ai-bench-pgo-v1-${{ steps.ref.outputs.toolchain }}-newest
+          restore-keys: ai-bench-pgo-v1-${{ steps.ref.outputs.toolchain }}-
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.bin_cache.outputs.cache-hit != 'true'
         with:
-          key: ai-bench-sim-thinlto
+          key: ai-bench-sim-thinlto-${{ inputs.use_profile && 'pgo' || 'plain' }}
 
       - name: Build legatum-sim
         env:
           CACHED: /tmp/ai-bench-cache/legatum-sim
+          PROFILE: /tmp/ai-bench-pgo/sim.profdata
           BIN: /tmp/ai-bench-bins/legatum-sim-${{ matrix.role }}
           BIN_HIT: ${{ steps.bin_cache.outputs.cache-hit }}
           SHA: ${{ steps.ref.outputs.sha }}
@@ -274,8 +354,14 @@ jobs:
           else
             # Parallel ThinLTO (~9-11% faster 6p Hard sims) + Neoverse N2 codegen on Cobalt 100.
             # Uses `--config` rather than a named profile so older baseline_ref commits also build.
-            export RUSTFLAGS="-C target-cpu=neoverse-n2"
-            cargo build --release --config 'profile.release.lto="thin"' -p legatum-sim --bin legatum-sim
+            export RUSTFLAGS="$SIM_RUSTFLAGS"
+            # A speed profile changes how the code is laid out, never what it computes. Code changed
+            # since it was trained just goes without; the last flag drops one warning per such function.
+            if [ -s "$PROFILE" ]; then
+              echo "[profile] compiling with the speed profile trained on master"
+              RUSTFLAGS+=" -Cprofile-use=$PROFILE -Cllvm-args=-pgo-warn-missing-function=false -Cllvm-args=-no-pgo-warn-mismatch"
+            fi
+            cargo build --release --config "$SIM_LTO" -p legatum-sim --bin legatum-sim
             cp target/release/legatum-sim "$CACHED"
           fi
           cp "$CACHED" "$BIN"
