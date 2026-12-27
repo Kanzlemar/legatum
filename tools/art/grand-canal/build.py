@@ -21,7 +21,8 @@ import numpy as np
 
 SOURCE = "db42803e11116f4ed74a2ba2ae29102f2fbd2680"
 PACK = Path("assets/tabletop/landmark-grandcanal")
-LIMITS = json.loads(Path(__file__).with_name("parts.json").read_text())["limits"]
+PARTS = json.loads(Path(__file__).with_name("parts.json").read_text())
+LIMITS = PARTS["limits"]
 CORNER = np.dtype([("p", "<f4", 3), ("n", "i1", 4), ("uv", "<u2", 2), ("extra", "u1", 4)])
 SHEET = np.array([2048, 1024])
 DENSITY = 7.6  # texels a unit, as on the older parts
@@ -29,9 +30,11 @@ DENSITY = 7.6  # texels a unit, as on the older parts
 ANGLE = np.radians(120)
 FRAME = np.array([[np.cos(ANGLE), np.sin(ANGLE), 0], [np.sin(ANGLE), -np.cos(ANGLE), 0], [0, 0, 1]])
 CORNER_OF_HALL = np.array([18.2, 5.0, 0])  # where s, t = 0 lies
-SIZE = (10, 6)  # with the eaves
+SIZE = PARTS["model"]["footprint_with_eaves"]
 GROUND = 3.3
+FOOT = 0.35  # the footing's top over the ground
 RIDGE = 10
+TOUCH = 0.01  # two faces this near are joined
 UNIT = np.array([7.3, -13.4])  # `place` in the manifest: the middle of the open yard
 # The end of the bridge: along its line, and across it. The way off it is kept clear up to 4 from its foot.
 BRIDGE = np.array([[0.866, -0.5], [0.5, 0.866]])
@@ -70,10 +73,11 @@ class Model:
     """Flat faces, each with corners of its own."""
 
     def __init__(self):
-        self.corners, self.faces, self.parts = [], [], []
+        # `tags` says of every triangle which part it belongs to and what it is there. `ridges` has the way each roof runs.
+        self.corners, self.faces, self.tags, self.ridges = [], [], [], {}
 
     def part(self, name):
-        self.parts.append((name, len(self.corners)))
+        self.name, self.kind = name, "wall"
 
     def face(self, points, patch, out, shift=0):
         """One flat triangle or four-cornered face. `out` is a direction it must look in; corners go in any one order round."""
@@ -81,7 +85,7 @@ class Model:
         n = np.cross(p[1] - p[0], p[2] - p[0])
         n /= np.linalg.norm(n)
         if n @ np.array(out, float) < 0:
-            p, n = p[::-1], -n
+            p, n = np.roll(p[::-1], 1, 0), -n
         # Along the face, level, and up its slope.
         along = np.cross([0, 0, 1], n)
         along = along / np.linalg.norm(along) if np.linalg.norm(along) > 0.05 else np.array([1.0, 0, 0])
@@ -96,6 +100,7 @@ class Model:
         # Front faces are clockwise. The frame mirrors, so it turns these about.
         for j in range(1, len(p) - 1):
             self.faces.append((k, k + j, k + j + 1))
+            self.tags.append((self.name, self.kind))
 
     def box(self, s, t, z, sides, top=None, open_=""):
         """An upright box. `sides` is its patch, or one for each of the four sides in `open_` order w, e, n, s."""
@@ -111,52 +116,86 @@ class Model:
                 patch = sides[key] if isinstance(sides, dict) else sides
                 self.face([(*a, z0), (*b, z0), (*b, z1), (*a, z1)], patch, out, shift=7 * len(self.faces))
         if top:
+            self.kind = "top"
             self.face([(s0, t0, z1), (s1, t0, z1), (s1, t1, z1), (s0, t1, z1)], top, (0, 0, 1))
+            self.kind = "wall"
 
-    def roof(self, along, across, eave, ridge, line, near, shift=0, ends=(True, True)):
-        """A gabled roof over `along` and `across`, swept up at its corners. `line` is 0 if its ridge runs with s."""
+    def roofed(self, along, across, walls, eave, ridge, line, near, sides, shift=0, stop=None, cap=False):
+        """Walls and the gabled roof on them, over `along` and `across`. `line` is 0 if the ridge runs with s. `walls` is how
+        far the walls stand in from the edges of the roof: at its ends, and at its eaves. They rise as far as the roof's
+        own surface. With `stop` the far end has no gable: its walls stop there, at a neighbour's, and its roof runs on in."""
 
         def at(x, y, z):
             return (x, y, z) if line == 0 else (y, x, z)
 
+        self.ridges[self.name] = line
         a, b = along
         middle, half = sum(across) / 2, (across[1] - across[0]) / 2
-        rise = ridge - eave
-        cuts = [a, a + 1.3, b - 1.3, b] if near else [a, b]
+        # Across the roof, from the eave to the ridge, each as shares of its half width and of its rise.
         rows = [(1, 0), (0.55, 0.33), (0, 1)] if near else [(1, 0), (0, 1)]
 
-        def height(x, w, h):
-            return eave + rise * h + (0.3 if near and w == 1 and x in along else 0)
+        def surface(y):
+            """The height of the roof this far from its middle."""
+            w, h = zip(*rows[::-1])
+            return eave + (ridge - eave) * np.interp(y / half, w, h)
+
+        ends = (True, stop is None)
+        inset, reach = walls
+        floor = GROUND + FOOT
+        x0, x1 = a + inset, b - inset if ends[1] else b
+        y0, y1 = across[0] + reach, across[1] - reach
+        out, top = half - reach, surface(half - reach)
+        gables, eaves = ("ns", "we") if line == 0 else ("we", "ns")
+        box = ((x0, x1), (y0, y1)) if line == 0 else ((y0, y1), (x0, stop or x1))
+        self.box(*box, (floor, top), sides, open_="" if ends[1] else gables[1])
+        # A gable follows the roof up from the wall under it.
+        knees = [half * w for w, _ in rows if 0 < w * half < out]
+        for x, way, shown in zip((x0, x1), (-1, 1), ends):
+            if shown:
+                edge = [-out, *(-k for k in knees), 0, *knees[::-1], out]
+                ring = [at(x, middle + y, surface(abs(y))) for y in edge]
+                self.face([at(x, middle, top), *ring] if near else ring, sides[gables[way > 0]], at(way, 0, 0))
+
+        # The corners sweep up, outside the walls only.
+        cuts = [a, x0, x1, b] if near and ends[1] else [a, x0, b] if near else [a, b]
+        swept = [x for x, shown in zip(along, ends) if near and shown]
+
+        def height(x, w):
+            return surface(w * half) + (0.3 if w == 1 and x in swept else 0)
 
         for side in (-1, 1):
-            edge = middle + side * half
-            for (w0, h0), (w1, h1) in zip(rows, rows[1:]):
+            self.kind = "roof"
+            for (w0, _), (w1, _) in zip(rows, rows[1:]):
                 y0, y1 = middle + side * half * w0, middle + side * half * w1
                 for x0, x1 in zip(cuts, cuts[1:]):
                     # Two triangles, as the swept corners are not flat.
-                    q = [(x0, y0, w0, h0), (x1, y0, w0, h0), (x1, y1, w1, h1), (x0, y1, w1, h1)]
-                    q = [at(x, y, height(x, w, h)) for x, y, w, h in q]
+                    q = [at(x, y, height(x, w)) for x, y, w in [(x0, y0, w0), (x1, y0, w0), (x1, y1, w1), (x0, y1, w1)]]
                     self.face(q[:3], SLATE, (0, 0, 1), shift + (x0 - a) * DENSITY)
                     self.face([q[0], q[2], q[3]], SLATE, (0, 0, 1), shift + (x0 - a) * DENSITY)
-                if near:
+                for x, way in zip(along, (-1, 1)):
                     # The edge of the tiles over each gable.
-                    for x, out, shown in zip(along, (-1, 1), ends):
-                        if shown:
-                            z0, z1 = height(x, w0, h0), height(x, w1, h1)
-                            self.face([at(x, y0, z0 - 0.28), at(x, y1, z1 - 0.28), at(x, y1, z1), at(x, y0, z0)], SHADE, at(out, 0, 0))
-            # The soffit, dark, from the eave back past the wall.
-            back = middle + side * (half - 0.7)
-            self.face([at(a, edge, eave), at(b, edge, eave), at(b, back, eave), at(a, back, eave)], SHADE, (0, 0, -1))
-            if near:
-                # A ridge of darker tiles.
-                foot = middle + side * 0.2
-                self.face([at(a, foot, ridge - 0.12), at(b, foot, ridge - 0.12), at(b, middle, ridge + 0.4),
-                           at(a, middle, ridge + 0.4)], SLATE, at(0, side, 0.2), 90)  # fmt: skip
-
-    def gable(self, x, across, eave, ridge, line, out):
-        middle = sum(across) / 2
-        tri = [(x, across[0], eave), (x, across[1], eave), (x, middle, ridge)]
-        self.face(tri if line == 0 else [(b, a, z) for a, b, z in tri], PLASTER, out)
+                    if x in swept:
+                        self.kind = "edge"
+                        z0, z1 = height(x, w0), height(x, w1)
+                        self.face([at(x, y0, z0 - 0.28), at(x, y1, z1 - 0.28), at(x, y1, z1), at(x, y0, z0)], SHADE, at(way, 0, 0))
+                        self.kind = "roof"
+            # The soffit, dark, from the edge of the eave back past the wall.
+            self.kind = "soffit"
+            edge, back = middle + side * half, middle + side * (out - 0.1)
+            for x0, x1 in zip(cuts, cuts[1:]):
+                q = [at(x0, edge, height(x0, 1)), at(x1, edge, height(x1, 1)), at(x1, back, eave), at(x0, back, eave)]
+                if height(x0, 1) == height(x1, 1):
+                    self.face(q, SHADE, (0, 0, -1))
+                else:
+                    self.face(q[:3], SHADE, (0, 0, -1))
+                    self.face([q[0], q[2], q[3]], SHADE, (0, 0, -1))
+            if cap:
+                # A ridge of darker tiles, set a little into the roof.
+                self.kind = "cap"
+                foot, low = middle + side * 0.2, surface(0.2) - 0.03
+                self.face([at(a, foot, low), at(b, foot, low), at(b, middle, ridge + 0.4), at(a, middle, ridge + 0.4)],
+                          SLATE, at(0, side, 0.2), 90)  # fmt: skip
+        self.kind = "wall"
 
     def placed(self):
         out = np.zeros(len(self.corners), CORNER)
@@ -171,32 +210,25 @@ class Model:
 def hall(near):
     """An L of two halls: the rear one along t at low s, the side one along s at high t. Low walls close the court."""
     m = Model()
-    floor = GROUND + 0.35
+    floor = GROUND + FOOT
     m.part("footing")
     m.box((0.5, 9.5), (0.45, 5.55), (GROUND - 0.05, floor), FOOTING, PAVING)
 
     m.part("side hall")
-    eave, wall = 6.75, 7.0
-    m.box((0.6, 9.4), (3.2, 5.45), (floor, wall), {"w": TIMBER, "e": PLASTER, "n": PLASTER, "s": PLASTER})
-    m.gable(0.6, (3.2, 5.45), wall, 8.55, 0, (-1, 0, 0))
-    m.gable(9.4, (3.2, 5.45), wall, 8.55, 0, (1, 0, 0))
-    m.roof((0, 10), (2.65, 6), eave, 8.8, 0, near)
-
+    sides = {"w": TIMBER, "e": PLASTER, "n": PLASTER, "s": PLASTER}
+    m.roofed((0, 10), (2.65, 6), (0.6, 0.55), 6.75, 8.8, 0, near, sides, cap=near)
     m.part("rear hall")
-    eave, wall = 6.35, 6.6
-    m.box((0.6, 3.0), (0.55, 3.3), (floor, wall), {"w": PLASTER, "n": PLASTER, "s": TIMBER}, open_="e")
-    m.gable(0.55, (0.6, 3.0), wall, 8.1, 1, (0, -1, 0))
-    m.roof((0, 4.3), (0.05, 3.55), eave, 8.35, 1, near, 40, ends=(True, False))
+    sides = {"w": PLASTER, "n": PLASTER, "s": TIMBER}
+    m.roofed((0.05, 4.3), (0.05, 3.55), (0.5, 0.55), 6.35, 8.35, 1, near, sides, 40, stop=3.2, cap=near)
 
     m.part("court wall")
     top = 5.1
     m.box((2.9, 5.2), (0.5, 0.9), (floor, top), PLASTER, SLATE, open_="n")
     m.box((6.9, 9.45), (0.5, 0.9), (floor, top), PLASTER, SLATE)
     m.box((9.05, 9.45), (0.9, 3.3), (floor, top), PLASTER, SLATE, open_="we")
+    m.part("gate")
     if near:
-        m.part("gate")
-        m.box((5.1, 7.0), (0.55, 0.85), (floor, 5.6), TIMBER)
-        m.roof((4.8, 7.3), (0.1, 1.3), 5.5, 6.25, 0, False, 20)
+        m.roofed((4.8, 7.3), (0.1, 1.3), (0.3, 0.45), 5.5, 6.25, 0, False, dict.fromkeys("wens", TIMBER), 20)
         # Pale piers between the doors of the two fronts.
         m.part("piers")
         for x in (4.0, 5.4, 6.8, 8.2):
@@ -218,7 +250,7 @@ def heights(tris, at):
     w = ((b[..., 0] - a[..., 0]) * y - (b[..., 1] - a[..., 1]) * x) / area
     z = a[..., 2] + v * (b[..., 2] - a[..., 2]) + w * (c[..., 2] - a[..., 2])
     inside = (v >= -1e-6) & (w >= -1e-6) & (v + w <= 1 + 1e-6) & np.isfinite(area)
-    return np.where(inside, z, -1).max(0)
+    return np.where(inside, z, -1).max(0, initial=-1)
 
 
 def reach(tris, at):
@@ -307,6 +339,101 @@ def land(v, f, near):
     return whole
 
 
+def columns(tris, axis, at):
+    """The heights upright triangles cover at each place `at` along one axis, as joined spans from the lowest up."""
+    out = []
+    for x in at:
+        spans = []
+        for t in tris:
+            zs = []
+            for p, q in zip(t, np.roll(t, -1, 0)):
+                if min(p[axis], q[axis]) <= x <= max(p[axis], q[axis]) and abs(p[axis] - q[axis]) > 1e-4:
+                    zs.append(p[2] + (x - p[axis]) / (q[axis] - p[axis]) * (q[2] - p[2]))
+            if len(zs) > 1:
+                spans.append((min(zs), max(zs)))
+        whole = []
+        for low, high in sorted(spans):
+            if whole and low <= whole[-1][1] + TOUCH:
+                whole[-1][1] = max(whole[-1][1], high)
+            else:
+                whole.append([low, high])
+        out.append(whole)
+    return out
+
+
+def joins(tris, tags, ridges, level):
+    """Every join of the hall, measured on the finished mesh turned back to s and t: feet on the footing, walls and
+    gables up to the roof over them, ridge tiles in the roof, edges and soffits closed, and the rear roof run in under
+    the side roof. Nothing here uses the numbers the parts were built from."""
+
+    def of(name, *kinds):
+        return tris[[n == name and k in kinds for n, k in tags]]
+
+    def along_edges(t, count=9):
+        k = np.linspace(0, 1, count)[:, None, None, None]
+        return t[None] * (1 - k) + np.roll(t, -1, 1)[None] * k
+
+    footing = of("footing", "top")
+    names = dict.fromkeys(n for n, _ in tags)
+    assert [n for n in names if n in ("side hall", "rear hall")] == ["side hall", "rear hall"], f"{level}: a roof is missing"
+    worst = {"foot": 0.0, "roof": 0.0, "cap": 0.0}
+    for name in names:
+        if name == "footing":
+            continue
+        walls, roof = of(name, "wall"), of(name, "roof")
+        assert len(roof) or name not in ridges, f"{level}: {name} has no roof"
+        planes = {}
+        for t in walls:
+            axis = int(np.ptp(t[:, 0]) < np.ptp(t[:, 1]))
+            assert np.ptp(t[:, 1 - axis]) < 1e-3, f"{level}: {name} has a wall that leans"
+            planes.setdefault((axis, round(t[0, 1 - axis], 2)), []).append(t)
+        for (axis, plane), group in planes.items():
+            ends = np.unique(np.round([(t[:, axis].min(), t[:, axis].max()) for t in group], 3))
+            at = np.unique(np.concatenate([np.linspace(a + 0.002, b - 0.002, 13) for a, b in zip(ends, ends[1:])]))
+            for x, spans in zip(at, columns(group, axis, at)):
+                if not spans:
+                    continue  # between two walls in one line
+                where = f"{level}: {name}, wall at {'ts'[axis]} {plane}, {'st'[axis]} {x:.2f}"
+                assert len(spans) == 1, f"{where}: a gap of {spans[1][0] - spans[0][1]:.3f} in it"
+                point = np.array([[x, plane] if axis == 0 else [plane, x]])
+                foot = spans[0][0] - heights(footing, point)[0]
+                assert abs(foot) <= TOUCH, f"{where}: {foot:.3f} off the footing"
+                worst["foot"] = max(worst["foot"], abs(foot))
+                if len(roof):
+                    gap = heights(roof, point)[0] - spans[0][1]
+                    assert abs(gap) <= TOUCH, f"{where}: {gap:.3f} short of the roof"
+                    worst["roof"] = max(worst["roof"], abs(gap))
+                    if axis == ridges[name]:
+                        under = heights(of(name, "soffit"), point)[0]
+                        assert spans[0][0] < under < spans[0][1], f"{where}: the soffit stops short of it"
+        feet = walls.reshape(-1, 3)
+        for p in of(name, "top").reshape(-1, 3):
+            assert np.linalg.norm(feet - p, axis=1).min() <= TOUCH, f"{level}: the top of {name} is off its walls"
+        for t in of(name, "soffit", "edge"):
+            over = np.linalg.norm(roof.reshape(-1, 1, 3) - t, axis=2).min()
+            assert over <= TOUCH, f"{level}: {name}, an edge {over:.3f} from the roof"
+        cap = of(name, "cap")
+        for side in (-1, 1) if len(cap) else ():
+            across = 1 - ridges[name]
+            middle = cap[:, :, across].mean()
+            half = cap[side * (cap[:, :, across].mean(1) - middle) > 0]
+            points = along_edges(half).reshape(-1, 3)
+            points = points[points[:, 2] < points[:, 2].min() + 1e-3]
+            # Just inside the ends, where the roof stops too.
+            points[:, :2] += 1e-3 * (cap.reshape(-1, 3).mean(0) - points)[:, :2]
+            gap = points[:, 2] - heights(roof, points)
+            assert gap.max() <= 0, f"{level}: {name}, ridge tiles {gap.max():.3f} above the roof"
+            assert gap.min() > -0.1, f"{level}: {name}, ridge tiles {-gap.min():.3f} deep in the roof"
+            worst["cap"] = max(worst["cap"], -gap.min())
+    # The rear roof ends inside the side hall.
+    inner = of("rear hall", "roof", "cap", "soffit").reshape(-1, 3)
+    inner = inner[inner[:, 1] > inner[:, 1].max() - 1e-3]
+    over = (inner[:, 2] - heights(of("side hall", "roof"), inner)).max()
+    assert over <= TOUCH, f"{level}: the end of the rear roof stands {over:.3f} out of the side roof"
+    print(f"{level}: joins open by at most {worst['foot']:.4f} at the feet and {worst['roof']:.4f} at the roofs; "
+          f"ridge tiles sunk {worst['cap']:.3f}")  # fmt: skip
+
+
 def check(whole, m, which, old_v, old_f, tree, near):
     level = "fine" if near else "coarse"
     v, f = whole
@@ -317,17 +444,7 @@ def check(whole, m, which, old_v, old_f, tree, near):
     assert under.min() > GROUND - 0.03 and under.max() < GROUND + 0.03, f"{level}: the footing leaves the level bank"
     over = heights(old, rectangle((0, SIZE[0]), (0, SIZE[1])))
     assert over.min() > 2 and over.max() < 3.6, f"{level}: something older stands under the eaves"
-    # Every part of the hall touches the ground or another part that does.
-    local = [np.array([p for p, _, _ in m.corners[a:b]]) for (_, a), (_, b) in zip(m.parts, m.parts[1:] + [("", len(m.corners))])]
-    boxes = [(p.min(0) - 0.02, p.max(0) + 0.02) for p in local]
-    held = {k for k, (a, _) in enumerate(boxes) if a[2] <= GROUND}
-    while more := {
-        k for k in range(len(boxes)) if k not in held
-        and any((boxes[k][0] <= boxes[j][1]).all() and (boxes[k][1] >= boxes[j][0]).all() for j in held)
-    }:  # fmt: skip
-        held |= more
-    assert len(held) == len(boxes), f"{level}: part of the hall hangs in the air"
-    assert all(p[:, 2].min() <= GROUND + 0.36 for p in local), f"{level}: a wall stops short of the footing"
+    joins((new - CORNER_OF_HALL) @ np.linalg.inv(FRAME), m.tags, m.ridges, level)
     # Clear of a unit in the yard and of the way off the bridge.
     clear = reach(new, UNIT)
     clear_tree = reach(tree, UNIT)

@@ -15,7 +15,7 @@
   "colours": {"roof slate": [80, 83, 76], "walls": "pale plaster and stone", "fronts to the court": "brown timber"},
   "model": {
     "hall": "An L of two gabled halls: the rear one points at the canal, the longer one runs along the outer edge. Low walls close the court towards the canal, and its gate faces the water.",
-    "footprint_with_eaves": [10.5, 7],
+    "footprint_with_eaves": [10, 6],
     "ridge_no_higher_than": 10,
     "ground": 3.3,
     "willows": "Three stood on this bank. The smallest comes back beside the court.",
