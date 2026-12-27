@@ -19,10 +19,10 @@ export function GoldStepper({ value, onChange, onBlur, min = 1, max, step = 10, 
   const move = (by: number) => onChange(String(Math.max(min, Math.min(max, at + by))));
   const resUrl = resource ? resourceArtUrl(resource, 32) : null;
   return <span className="gold-stepper">
-    <button type="button" className="gold-step" aria-label={resource ? `${step} ${resource} less` : `${step} ${food ? 'Food' : 'Gold'} less`} disabled={at <= min} onClick={() => move(-step)}>−</button>
+    <button type="button" className="gold-step" aria-label={resource ? `${step} ${resource} less` : food ? `${step} Food less` : `${step} Gold less`} disabled={at <= min} onClick={() => move(-step)}>−</button>
     <input type="number" inputMode="numeric" min={min} max={Math.max(min, max)} step={step} value={value} aria-label={label}
       onChange={(e) => onChange(e.target.value)} onBlur={onBlur} />
-    <button type="button" className="gold-step" aria-label={resource ? `${step} ${resource} more` : `${step} ${food ? 'Food' : 'Gold'} more`} disabled={at >= max} onClick={() => move(step)}>+</button>
+    <button type="button" className="gold-step" aria-label={resource ? `${step} ${resource} more` : food ? `${step} Food more` : `${step} Gold more`} disabled={at >= max} onClick={() => move(step)}>+</button>
     {resUrl
       ? <img className="amt-icon" src={resUrl} alt="" aria-hidden="true" width={15} height={15} />
       : <Icon name={food ? "yield-food" : "yield-gold"} size={14} color={food ? YIELD_COLORS.food : YIELD_COLORS.gold} />}
