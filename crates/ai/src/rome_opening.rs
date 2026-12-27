@@ -294,7 +294,22 @@ impl Planner<'_> {
                         && self.free_tile_for(u, *h)
                         && self.ctx.reachable(u.pos, *h)
                 })
-                .min_by_key(|h| (u.pos.distance(*h) + h.distance(home), *h));
+                .min_by_key(|h| {
+                    let distance = u.pos.distance(*h);
+                    // The radius already limits Roman searches to the opening
+                    // front. Prefer revealing new land over circling home.
+                    let score = if self.faction == Faction::Rome {
+                        crate::exploration::frontier_score(
+                            &self.ctx,
+                            *h,
+                            distance,
+                            self.decisions.ruin_bonus,
+                        )
+                    } else {
+                        distance + h.distance(home)
+                    };
+                    (score, *h)
+                });
             if let Some(goal) = goal {
                 taken.push(goal);
                 self.go_to(u, goal);
