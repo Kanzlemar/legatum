@@ -179,7 +179,7 @@ def tread_picture(look, kind, rubber):
         h, w = X.shape
         X, Y = X[:, :LINK], Y[:, :LINK]
         at = X / LINK - 0.5
-        c = np.tile(look["steel"] * (0.62 if kind == "bevel" else 0.92), (*X.shape, 1))
+        c = np.tile(look["steel"] * (0.62 if kind == "padside" else 0.92), (*X.shape, 1))
         c = mix(c, MUD, np.clip(0.2 + 0.5 * noise(X.shape, 6, rng), 0, 0.7))
         c = mix(c, SOOT, np.clip((np.abs(at) - 0.36) * 9, 0, 1) * 0.9)
         if kind == "tread":
@@ -219,6 +219,7 @@ class Vehicle:
     # ---- plates
     def plate(self, name, pts, out, marks=(), pair=False, shade=1.0):
         """A flat plate with a picture of its own. `pts` go round it; `out` is about the way it faces. `pair` adds the other side."""
+        assert name not in self.sheet.shared, f"{name} is already a picture that parts share"
         p = self.map(pts)
         n = sum(np.cross(p[i] - p[0], p[i + 1] - p[0]) for i in range(1, len(p) - 1))
         n /= np.linalg.norm(n)
@@ -437,7 +438,7 @@ class Vehicle:
             quad("tread", [p, g, h, q], [(0, *u), (0, *u), (0, *w), (0, *w)], (0, 1))
         if fine:
             (p, q), (g, h) = at(x3, top), at(x1, band)
-            quad("bevel", [p, g, h, q], [(1, *u), (1, *u), (1, *w), (1, *w)], (0, 1))
+            quad("padside", [p, g, h, q], [(1, *u), (1, *u), (1, *w), (1, *w)], (0, 1))
         (p, q), (g, h) = at(x1, band if fine else top), at(x1, 0)
         quad("edge", [p, g, h, q], [(1, 0, 0)] * 4, (0, 1))
 
@@ -492,7 +493,7 @@ def pictures(sheet):
     belt = BELTS[sheet.unit]
     sheet.add("wheel", 96, 96, wheel_picture(look, 0.8, 0, 10))
     sheet.add("drive", 96, 96, wheel_picture(look, 1.2, belt["teeth"], belt["teeth"], patch=False))
-    for kind, high in (("tread", 48), ("bevel", 8), ("edge", 14)):
+    for kind, high in (("tread", 48), ("padside", 8), ("edge", 14)):
         sheet.add(kind, (STRIP + 2) * LINK, high, tread_picture(look, kind, belt["rubber"]))
     sheet.add("gun", 128, 40, tube_picture(look, look["gun"]))
     sheet.add("pipe", 80, 34, tube_picture(look, look["tone"] * 1.05))
@@ -1048,7 +1049,7 @@ def poses(name, m):
         hull = turned(1, 2.0 * sink + shake * 0.6) @ turned(0, 2.7 * sink + 1.8 * math.sin(math.pi * min(t / 0.3, 1)))
         row = body(hull, (0, 0, jolt), 17 * smooth(t, 0.06, 0.6), -8.5 * smooth(t, 0.2, 0.55), 0,
                    moved(turned(2, -75 * smooth(t, 0.05, 0.5)) @ turned(1, 24 * smooth(t, 0.1, 0.45)), head),
-                   moved(turned(1, 34 * smooth(t, 0, 0.12) - 9 * smooth(t, 0.12, 0.3)), hinge))
+                   moved(turned(1, -34 * smooth(t, 0, 0.12) + 9 * smooth(t, 0.12, 0.3)), hinge))
         if tank_:
             # Each up and to its own side, once over, and flat on the stone clear of the belt. The left one swings wider: the
             # turret turns towards it.
