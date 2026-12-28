@@ -943,8 +943,10 @@ def pelta_paint(u, v):
     return mix(out, tone(BRASS, 1.35), .6 * bump(r, .94, .03))
 
 
-def red_sleeve(man, s, level, sheet, less=0.):
+def red_sleeve(man, s, level, sheet, less=0., plates=False):
     rows = [(-.1, 1.4 - less, .4, .8), (.12, 1.72 - less, .6, .4), (.36, 1.95, .9, 0.), (.64, 2.1, 1.15, 0.), (.62, 1.85, 1.05, 0.), (.4, 1.6, .5, 0.)]
+    if plates:  # It goes with the shoulder plates over it, each held partly by the chest.
+        rows = [(t, g, low, chest) for (t, g, low, _), chest in zip(rows, (.92, .7, .42, .2, .2, .42))]
     rows = rows if level == 0 else [rows[i] for i in ((0, 1, 3, 5) if level == 1 else (0, 1, 3))]
     return sleeve(man, s, level, sheet.patch('sleeve', 160, 70, cloth(RED, 7, 47, .9, hem=(.955, .03), trim=CRIMSON)), rows, (12, 8, 6), 5, .06)
 
@@ -1147,9 +1149,9 @@ def legionary(man, level, sheet):
     F.set_up(man, plain)
     limb = []
     for s in 'lr':
-        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.2))
+        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.42))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .6 if s == 'r' else .42)
-        limb.append(red_sleeve(man, s, level, sheet, .13))  # Close under the shoulder plates.
+        limb.append(red_sleeve(man, s, level, sheet, .16, True))
         limb += shoulder(man, s, level, sheet)
     pilum = [(-24.6, .04), (-23.4, .34), (-23.3, .5), (-20., .58), (0, .6), (6.4, .62), (6.5, .95), (9.2, .85), (10., .3), (10.1, .24), (21.4, .2), (21.6, .46), (24., .03)]
     pilum = pilum if level == 0 else [pilum[i] for i in (0, 2, 4, 6, 7, 9, 12)]
