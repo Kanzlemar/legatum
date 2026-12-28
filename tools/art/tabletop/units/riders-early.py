@@ -1153,7 +1153,12 @@ def moves(unit, old, arms, clips):
         rows += [play(rig, i / (n if clip.get('loop') else n - 1)) for i in range(n)]
     clips['strike']['hit'] = .35
     clips.pop('idle', None)
-    return np.array(rows)
+    rows = np.array(rows)
+    for name, clip in clips.items():  # app/src/map/tableStrike.test.ts holds the body's bones to this too.
+        m = rows[clip['first']:clip['first'] + clip['count'], :28, :, :3]
+        far = np.degrees(np.arccos(np.clip((np.einsum('rbij,rbij->rb', m[1:], m[:-1]) - 1) / 2, -1, 1)))
+        assert far.max() < 60, f'{unit} {name}: bone {far.max(0).argmax()} snaps {far.max():.0f} degrees'
+    return rows
 
 
 # --- How they move ----------------------------------------------------------------------
@@ -1284,7 +1289,8 @@ def thrown(row, t, on):
     row.hang('r.calf', c([(0, (0, 0, 0)), (.4, (-12, 0, 0)), (.68, (12, 0, 0)), (1, (8, 0, 0))], t))
 
 
-SHIELD = {'horseman': (-3.5, -1.5, 5.5), 'rider': (-5.5, -8.5, 9.5)}  # Where the shield hand ends up from its standing place, by the chest.
+ELBOW = (1, .4, .4)
+SHIELD = {'horseman': (-3.5, -1.5, 5.5), 'rider': (-2.5, -8.5, 8)}  # Where the shield hand ends up from its standing place, by the chest.
 
 
 def fall(rig, t):
@@ -1312,7 +1318,10 @@ def fall(rig, t):
         row['weapon'] = gone
     if 'faces' in rig.J:  # The shield arm goes up past his head, clear of the horse, and the shield comes down flat over it.
         reach_l = c([(0, (0, 0, 0)), (.12, (0, .5, 1)), (.36, (.6, .5, 4)), (.62, SHIELD[rig.kind]), (1, SHIELD[rig.kind])], t)
-    row.left(R.at(chest, rig.J['l.grip'] + reach_l), chest[:, :3] @ np.array(POLES[rig.kind][1]))
+    elbow = np.array(POLES[rig.kind][1])
+    if rig.knight:  # As the arm goes up, the elbow goes out: it would flip if it went on pointing down.
+        elbow = c([(0, elbow), (.1, elbow), (.42, ELBOW), (1, ELBOW)], t)
+    row.left(R.at(chest, rig.J['l.grip'] + reach_l), chest[:, :3] @ elbow)
     if 'faces' in rig.J:
         m, end = row['l.fore'], rig.J['l.fore']
         way = norm(m[:, :3] @ (rig.J['l.grip'] - end))

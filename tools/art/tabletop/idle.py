@@ -238,7 +238,7 @@ def elephant():
 
 def toss(t):
     """One throw of the head late in the clip, in degrees: it sinks, goes up twice, the second time less, and settles."""
-    return np.interp(t, (.60, .66, .70, .745, .79, .83, .88, .95), (0, -7, 11, -4, 6, -1.5, 1, 0))
+    return np.interp(t, (.48, .55, .615, .68, .745, .81, .88, .95), (0, -7, 11, -4, 6, -1.5, 1, 0))
 
 
 def mounted(poses, grip, chin, tail, hips, chest, head, upper, held, throws=False):
