@@ -1,0 +1,76 @@
+# TEMPORARY: measures the 3D map's Rust tests on hosted runners (issue 3421). Removed before this pull request is ready.
+name: Measure 3D map Rust tests
+on:
+  pull_request:
+    paths: [.github/workflows/measure-render-3d.yml]
+permissions:
+  contents: read
+concurrency:
+  group: measure-render-3d-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  measure:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      TARGETS: --cargo-profile ci-test -p legatum-render --features landscape --lib --test board
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, chip: lavapipe }
+          - { os: ubuntu-24.04-arm, chip: swiftshader }
+          - { os: ubuntu-24.04, chip: lavapipe }
+    name: measure (${{ matrix.os }}, ${{ matrix.chip }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.100,mold
+          fallback: none
+      - name: Compile (no cache)
+        run: |
+          mold_bin="$(command -v mold)"; mold_dir="$(dirname "$mold_bin")"
+          [ -e "$mold_dir/ld.mold" ] || ln -s "$mold_bin" "$mold_dir/ld.mold"
+          nproc
+          time cargo nextest run $TARGETS --no-run
+          printf '[profile.measure]\nslow-timeout = { period = "60s", terminate-after = 10 }\n' > "$RUNNER_TEMP/nextest.toml"
+      - name: As the runner comes, no graphics installed
+        if: always()
+        run: |
+          ls /usr/share/vulkan/icd.d 2>/dev/null || echo "no Vulkan driver installed"
+          time cargo nextest run $TARGETS --no-fail-fast --success-output immediate > "$RUNNER_TEMP/none.log" 2>&1 || true
+          cat "$RUNNER_TEMP/none.log"
+          echo "skipped: $(grep -c 'skipped: no graphics' "$RUNNER_TEMP/none.log")"
+      - name: Install the software chip
+        run: |
+          time (sudo apt-get update -qq && sudo apt-get install -y -qq vulkan-tools ${{ matrix.chip == 'lavapipe' && 'mesa-vulkan-drivers' || 'libvulkan1' }})
+          if [ "${{ matrix.chip }}" = swiftshader ]; then
+            time npx --yes playwright@1.66.0 install chromium-headless-shell
+            icd="$(find ~/.cache/ms-playwright -name vk_swiftshader_icd.json | head -1)"
+          else
+            icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+          fi
+          test -n "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$icd" vulkaninfo --summary
+      - name: Each test on its own (10 minutes at most)
+        run: |
+          rc=0
+          time cargo nextest run $TARGETS --config-file "$RUNNER_TEMP/nextest.toml" --profile measure --no-fail-fast --success-output immediate > "$RUNNER_TEMP/chip.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/chip.log"
+          echo "skipped: $(grep -c 'skipped: no graphics' "$RUNNER_TEMP/chip.log")"
+          exit "$rc"
+      - name: Drawing tests in one process, sharing the unpacked pictures
+        if: always()
+        timeout-minutes: 15
+        run: |
+          time cargo test --profile ci-test -p legatum-render --features landscape --test board -- --nocapture --skip a_game_that_grew --skip a_wood_shows_the_marks
