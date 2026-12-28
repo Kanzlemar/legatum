@@ -20,13 +20,14 @@ it('a first Archer reads as the approved scene', () => {
   expect(numbers(archer)).toEqual(['8 strength', '15 ranged', '2 moves']);
 });
 
-it('guns and aircraft are built, an upgrade is neither, and an aircraft says where it is', () => {
+it('guns and aircraft are built, a purchase is bought, an upgrade is neither, and an aircraft says where it is', () => {
   expect(scene({ id: 'artillery', kind: 'Artillery', faction: 'Rome' }).kicker).toBe('You built your first');
   // The rule does not say how far it shoots, so the numbers do.
   expect(numbers({ id: 'artillery', kind: 'Artillery', faction: 'Rome' })).toContain('2 range');
-  expect(scene({ id: 'musketman', kind: 'Musketman', faction: 'Rome', upgraded: true }).kicker).toBe('You now have your first');
+  expect(scene({ id: 'musketman', kind: 'Musketman', faction: 'Rome', via: 'upgraded' }).kicker).toBe('You now have your first');
+  expect(scene({ id: 'artillery', kind: 'Artillery', faction: 'Rome', via: 'bought' }).kicker).toBe('You bought your first');
   const bomber = { id: 'bomber', kind: 'Bomber', faction: 'Rome' } as const;
-  expect(scene(bomber).line).toContain("Stays in a city's hangar.");
+  expect(scene(bomber).line).toBe("Strikes units or cities within 8 tiles. Stays in a city's hangar.");
   expect(numbers(bomber).join()).not.toMatch(/move/);
   expect(numbers({ id: 'settler', kind: 'Settler', faction: 'Rome' })).toEqual(['2 moves']);
 });
