@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
+#   tools/ci/render_3d_tests.sh [all | build | hidden-land | rest]
+#
 # The 3D map's own Rust tests: crates/render with its `landscape` feature, which no group in rust_test_groups.py turns
-# on. Run by ci.yml (`render-3d`) and local-ci.sh. A new test runs here unless it is named below.
+# on. Run by local-ci.sh (all) and by ci.yml's `render-3d`, which gives the one long test a runner of its own
+# (hidden-land) beside the others (rest). A new test runs here unless it is named below.
 #
 # The drawing tests need a graphics chip; on Linux a software one does (apt-get install mesa-vulkan-drivers). Without
 # one they print "skipped: ..." and pass, so any such line fails this script: green means every test really ran.
@@ -28,14 +31,30 @@ left_out=(
   remembered_land_is_not_mistaken_for_land_in_sight
   small_growth_goes_into_the_fog_with_its_ground
 )
-skips=()
-for name in "${left_out[@]}"; do skips+=(--skip "$name"); done
+hidden_land=unseen_land_changes_no_pixel
+
+cargo_test=(cargo test --profile ci-test -p legatum-render --features landscape --lib --test board --no-fail-fast)
+part="${1:-all}"
+filter=()
+case "$part" in
+  build) exec "${cargo_test[@]}" --no-run ;;
+  hidden-land) filter=(--exact "$hidden_land") ;;
+  rest) left_out+=("$hidden_land") ;;
+  all) ;;
+  *) echo "unknown part: $part" >&2; exit 2 ;;
+esac
+if [ "$part" != hidden-land ]; then
+  for name in "${left_out[@]}"; do filter+=(--skip "$name"); done
+fi
 
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
-cargo test --profile ci-test -p legatum-render --features landscape --lib --test board --no-fail-fast \
-  -- --nocapture "${skips[@]}" 2>&1 | tee "$log"
+"${cargo_test[@]}" -- --nocapture "${filter[@]}" 2>&1 | tee "$log"
 if grep -q 'skipped: ' "$log"; then
   echo "FAILED: $(grep -c 'skipped: ' "$log") tests found no graphics chip and tested nothing" >&2
+  exit 1
+fi
+if ! grep -qE '^test result: ok\. [1-9]' "$log"; then
+  echo "FAILED: no test ran" >&2
   exit 1
 fi

@@ -174,6 +174,11 @@ jobs:
     if: needs.changes.outputs.map3d == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hidden-land, rest]
+    name: render-3d (${{ matrix.part }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -184,10 +189,14 @@ jobs:
         with:
           key: render-3d
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Install the software graphics chip
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers
-      - name: 3D map Rust tests
-        run: tools/ci/render_3d_tests.sh
+      - name: Build the tests and install the software graphics chip
+        run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers) &
+          pid_chip=$!
+          tools/ci/render_3d_tests.sh build
+          wait "$pid_chip"
+      - name: 3D map Rust tests (${{ matrix.part }})
+        run: tools/ci/render_3d_tests.sh ${{ matrix.part }}
 
   wasm-engine:
     needs: changes
