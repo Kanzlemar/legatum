@@ -2085,7 +2085,8 @@ impl Board {
             let gates = towns.iter().map(|c| (c.tile, 0.9 * reach(c))).collect();
             let inside = |p: &scatter::Stand| {
                 towns.iter().any(|c| {
-                    let [x, y] = geom::center(c.tile as i32 % w, c.tile as i32 / w);
+                    let [x, y] =
+                        geom::center(c.tile as i32 % land.width(), c.tile as i32 / land.width());
                     (p.at[0] - x).hypot(p.at[1] - y) < 26.
                 })
             };

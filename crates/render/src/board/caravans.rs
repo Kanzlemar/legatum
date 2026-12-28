@@ -33,8 +33,8 @@ const GAP: f32 = 4.;
 const LEAP: f32 = 0.5;
 /// How many of a road may wait for their moment to set off. With one, a road between busy ones would send too few.
 const AHEAD: usize = 8;
-/// How far from a town's middle one is still inside its gate, and not seen, and from where all of it is.
-const SHUT: [f32; 2] = [10., 26.];
+/// How far from a town's middle one is still inside its gate, and not seen.
+const SHUT: f32 = 10.;
 /// How far apart the places are at which two roads are compared.
 const STEP: f32 = 5.;
 
@@ -473,7 +473,7 @@ impl Caravans {
                     let gate = gate.min(way.long / 2. - 1.);
                     smooth(gate - 8., gate, far)
                 }
-                None => smooth(SHUT[0], SHUT[1], far),
+                None => smooth(SHUT, 26., far),
             };
             Shown {
                 at,
