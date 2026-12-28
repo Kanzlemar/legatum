@@ -100,6 +100,7 @@ class Sheet:
         self.rgb = np.zeros((SHEET[1], SHEET[0], 3))
         self.rgb[:] = (120, 100, 78)
         self.rgb[:OLD[1]] = old
+        self.done = np.zeros(old.shape[:2], bool)
         self.free = list(FREE)
         self.boxes = {}
 
@@ -364,17 +365,31 @@ def over_shoulder(at, left, spans, depth, drop, reach, level, box, paint_rows, l
     return out
 
 
-def skirt(at, rows, level, box, folds, deep, columns, hem=.0, inside=None):
-    """Cloth or strips from waist to thigh. `deep` is how far each fold stands out."""
+def skirt(at, rows, level, box, folds, deep, columns, legs, room=.3):
+    """Cloth or strips from waist to thigh. `deep` is how far each fold stands out. It hangs over
+    whatever of the legs would come through it."""
     n = columns[level]
     a = np.linspace(0, 1, n + 1)
     P = shell(at, rows if level < 2 else [rows[0], rows[-1]], n, 2.15)
     mid = at(0., 0., 0.) * [1, 1, 0]
     way = unit((P - mid) * [1, 1, 0])
+    out = np.linalg.norm((P - mid)[..., :2], axis=2)[:, :-1]
+    under = points(legs, 12) - mid
+    angle, reach = np.arctan2(under[:, 0], under[:, 1]), np.hypot(under[:, 0], under[:, 1])
+    own = np.arctan2(way[..., 0], way[..., 1])[:, :-1]
+    most = out.copy()
+    for i, k in np.ndindex(out.shape):
+        near = (np.abs(np.angle(np.exp(1j * (angle - own[i, k])))) < max(.16, 3.6 / n)) & (np.abs(under[:, 2] - P[i, k, 2]) < 1.1)
+        if near.any():
+            most[i, k] = max(out[i, k], reach[near].max() + room + abs(deep))
+    push = np.maximum.accumulate(most - out, 0)
+    for _ in range(max(n // 16, 1)):
+        push = np.maximum(push, (np.roll(push, 1, 1) + np.roll(push, -1, 1)) / 2 * .97)
+    push = np.c_[push, push[:, 0]]
+    P = P + way * push[..., None]
     wave = np.cos(2 * np.pi * folds * a) if n >= 3 * folds else np.zeros(n + 1)
     share = np.linspace(.25, 1, len(P))[:, None]
     P = P + way * (deep * share * wave)[..., None]
-    P[-1, :, 2] += hem * wave
     return grid(P, box, inside=at(0., 0., rows[0][0]))
 
 
@@ -460,7 +475,10 @@ def greave(level, box, leg, knee, ankle, toe, bone, sides=(12, 8, 6)):
     R = np.c_[R, R[:, 0]]
     P = knee + (ts * long)[:, None, None] * way + R[..., None] * (np.cos(a)[:, None] * ahead + np.sin(a)[:, None] * side)
     P[0] += -way * (.7 * np.maximum(np.cos(a), 0))[:, None]
-    return held(grid(P, box, inside=(knee + ankle) / 2, open_=116, gloss=110), bone)
+    # A lip inside the upper rim, down to the calf, so that no gap shows past the knee.
+    lip = knee + way * (.10 * long) + (P[0] - knee - np.multiply.outer((P[0] - knee) @ way, way)) * .5
+    skin = grid(np.r_[lip[None], P], box, vs=np.r_[0, np.linspace(0, 1, len(P))], inside=(knee + ankle) / 2, open_=116, gloss=110)
+    return held(skin, bone)
 
 
 def bared(part, knee, ankle, bone):
@@ -468,7 +486,7 @@ def bared(part, knee, ankle, bone):
     way = ankle - knee
     t = (part.v['p'] - knee) @ way / (way @ way)
     stiff = (part.h[:, 4:] * (part.h[:, :4] == bone)).sum(1) > 200
-    return part.pick(~((t > .08) & (t < .74) & stiff)[part.f].all(1))
+    return part.pick(~((t > .24) & (t < .74) & stiff)[part.f].all(1))
 
 
 def greave_paint(seed):
@@ -584,7 +602,7 @@ def scarf(at, level, box, ring, thick, knot=None):
 
 def repaint(sheet, old, parts, change):
     """Paint kept parts again, texel by texel. `change` gets place, direction, hollow and old colour."""
-    done = np.zeros(old.shape[:2], bool)
+    done = sheet.done  # What a part covers is never painted over by the rim of another.
     for m in parts:
         p, n = m.v['p'].astype(float), m.v['n'][:, :3] / 127.
         g = np.unique(p.round(4), axis=0, return_inverse=True)[1].ravel()
@@ -734,8 +752,9 @@ def legionary(parts, J, level, sheet, old):
     new.append(grid(shell(chest, belt if level < 2 else belt[1:3], [22, 14, 9][level]),
                     sheet.patch('belt', 250, 26, leather(12, LEATHER, 24)), inside=chest(0., 0., 23.7)))
     new = [hang(m, coat) for m in new]
+    thighs = [p for p in keep if p.bones() & {10, 16}]
     cloth_rows = [(22.6, 4.7, 3.7, 3.9), (19.6, 5.6, 4.6, 4.7), (17., 6.2, 5.4, 5.1), (14.7, 6.5, 5.7, 5.3)]
-    new.append(hang(skirt(chest, cloth_rows, level, sheet.patch('kilt', 330, 100, cloth(RED, 18, 21, .035, CRIMSON)), 18, .26, [54, 28, 12]), kilt))
+    new.append(hang(skirt(chest, cloth_rows, level, sheet.patch('kilt', 330, 100, cloth(RED, 18, 21, .035, CRIMSON)), 18, .26, [54, 28, 12], thighs), kilt))
     strap = sheet.patch('strap', 40, 110, strips(1, LEATHER, BRASS, LEATHER, 23))
     for k in range(4) if level < 2 else ():
         x = -1.95 + 1.3 * k
@@ -797,15 +816,16 @@ def phalangite(parts, J, level, sheet, old):
         new += over_shoulder(chest, s, [(0, 1)], (3.75, 3.85), (2.7, 3.3), (1.9, 4.5, 32.5, 31.0, -.1), level, flap, [(0, 1)], .12)
     red = sheet.patch('scarf', 200, 50, cloth(RED, 11, 27, soft=.6))
     new += scarf(chest, level, red, (32.5, 2.45, 2.65, 2.4, 1.), .85)
+    thighs = [p for p in keep if p.bones() & {10, 16}]
     low_rows = [(22.3, 4.45, 3.7, 3.7), (20.0, 5.2, 4.4, 4.4), (16.9, 5.95, 5.1, 5.05)]
     top_rows = [(22.5, 4.65, 3.9, 3.9), (21.3, 5.2, 4.4, 4.4), (19.4, 5.75, 4.95, 4.9)]
     lower = sheet.patch('strips', 420, 90, strips(20, LINEN, BRONZE, LEATHER, 23, .84))
     upper = sheet.patch('strips2', 420, 66, strips(20, (150, 96, 52), BRONZE, (70, 40, 26), 25))
     many = [60, 20, 10]
     new = [hang(m, coat) for m in new]
-    new += [hang(skirt(chest, q, level, b, 20, -.09, many), kilt) for q, b in ((low_rows, lower), (top_rows, upper))]
+    new += [hang(skirt(chest, q, level, b, 20, -.09, many, thighs, room), kilt) for q, b, room in ((low_rows, lower, .7), (top_rows, upper, .95))]
     cloth_rows = [(19.6, 5.0, 4.2, 4.3), (16.8, 5.75, 4.85, 4.95), (13.8, 6.4, 5.35, 5.45)]
-    new.append(hang(skirt(chest, cloth_rows, level, sheet.patch('kilt', 330, 80, cloth(RED, 18, 21, .035, CRIMSON)), 18, .24, [54, 24, 10]), kilt))
+    new.append(hang(skirt(chest, cloth_rows, level, sheet.patch('kilt', 330, 80, cloth(RED, 18, 21, .035, CRIMSON)), 18, .24, [54, 24, 10], thighs), kilt))
     shin = sheet.patch('greave', 150, 150, greave_paint(91))
     for side, bone in (('l', 11), ('r', 17)):
         leg = points([p for p in parts if p.bones() & {bone} and p.bones() <= {bone - 1, bone, bone + 1} and not p.bones() == {bone + 1}])
