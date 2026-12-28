@@ -33,6 +33,12 @@ export const stackSpacing = (hexPx: number) => tokenHalf(hexPx) * 1.16;
 export const stackOffset = (i: number, hexPx: number, spacing: number) =>
   ({ x: i === 0 ? spacing : -spacing, y: (i === 0 ? -1 : 1) * tokenHalf(hexPx) * STACK_LIFT });
 
+/** The same on the 3D map, in world units: its pieces keep their size, so zoomed out two of them stand no farther apart. */
+export const tableStack = (i: number, zoom: number) => {
+  const scale = Math.max(zoom, tokenHalf(0) / 0.44 / HEX_SIZE), hexPx = HEX_SIZE * scale, o = stackOffset(i, hexPx, stackSpacing(hexPx));
+  return { x: o.x / scale, y: o.y / scale };
+};
+
 /** Corner k (0..5) at angle 60k - 30 degrees, unit radius. Edge e runs from corner e to e+1. */
 export const CORNERS: [number, number][] = Array.from({ length: 6 }, (_, k) => {
   const a = ((60 * k - 30) * Math.PI) / 180;

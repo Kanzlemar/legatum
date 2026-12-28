@@ -149,8 +149,8 @@ pub struct Plan {
     /// The streets of beaten earth between the houses.
     lanes: Vec<Vec<[f32; 2]>>,
     pub walls: Option<Walls>,
-    /// The square a large town keeps open.
-    parade: Option<[f32; 2]>,
+    /// Whether it keeps its middle open, as a large town does.
+    parade: bool,
 }
 
 /// What a town has to fit.
@@ -206,9 +206,9 @@ impl Room<'_> {
     }
 }
 
-/// Ground in a town that a piece takes: all so near a line, both ends counted from the middle of the hex.
+/// Ground in a town that a piece takes: its place, counted from the middle of the hex, and how far round it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Taken(pub [f32; 2], pub [f32; 2], pub f32);
+pub struct Taken(pub [f32; 2], pub f32);
 
 /// Whether a town of this reach goes so far past the sides of its hex that a garrison outside it would stand in the next. The
 /// corners of a small town's Walls go past them too, but their sides don't.
@@ -225,7 +225,7 @@ const APART: f32 = 0.45;
 const BANK: f32 = 1.6;
 /// How far from the end of its room a town without Walls stops.
 const EDGE: f32 = 1.;
-/// The open square a large town keeps for its garrison, from its middle. A small one's stands outside.
+/// The open place in the middle of its hex that a large town keeps for its garrison. A small one's stands outside.
 pub const PARADE: f32 = 11.5;
 
 fn turned([x, y]: [f32; 2], turn: f32) -> [f32; 2] {
@@ -301,9 +301,8 @@ impl Place {
     }
 
     /// Whether it stands on ground that something takes.
-    pub fn under(&self, Taken(from, to, wide): &Taken) -> bool {
-        let at = |k: usize| [0, 1].map(|i| from[i] + (to[i] - from[i]) * k as f32 / 8.);
-        (0..=8).any(|k| self.distance(at(k)) < *wide)
+    pub fn under(&self, &Taken(at, wide): &Taken) -> bool {
+        self.distance(at) < wide
     }
 
     /// How far a place lies from its walls, 0 inside them.
@@ -392,7 +391,7 @@ impl Mason<'_> {
         rnd(self.site.tile as i64, n as i64, 940 + salt) as f32
     }
 
-    /// Whether a lot can stand here: on dry ground, inside the town's room or its Walls, and off the square of a large town.
+    /// Whether a lot can stand here: on dry ground, inside the town's room or its Walls, and off the open middle of a large town.
     fn room(&self, p: &Place) -> bool {
         let site = self.site;
         // Quick to tell for most.
@@ -407,7 +406,7 @@ impl Mason<'_> {
                 .all(|c| site.room.inside(c) > EDGE),
         };
         within
-            && (!site.room.wide() || p.distance(self.square) > PARADE)
+            && (!site.room.wide() || p.distance([0.; 2]) > PARADE)
             && (p.corners(0.).iter().chain([&p.at])).all(|&c| (site.room.dry)(c) > BANK)
     }
 
@@ -776,7 +775,7 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
         places,
         lanes,
         walls: town.walls,
-        parade: site.room.wide().then_some(middle),
+        parade: site.room.wide(),
     }
 }
 
@@ -790,9 +789,7 @@ impl Plan {
         let lanes = lanes.map(|way| from_way(at, way) - LANE);
         // Nothing grows close under the wall.
         let foot = (self.walls.iter()).map(|w| w.outside(at).abs() - 1.4);
-        let square = self
-            .parade
-            .map(|[x, y]| (at[0] - x).hypot(at[1] - y) - PARADE);
+        let square = self.parade.then(|| at[0].hypot(at[1]) - PARADE);
         let all = lanes.chain(foot).chain(square);
         all.fold(house - 1.2, f32::min)
     }

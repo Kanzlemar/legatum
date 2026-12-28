@@ -15,9 +15,10 @@ that they're in". The largest may reach about 40% into the hexes round it, small
 - **What it gives way to.** A city stays out of land the player has not seen, water, mountains, wonders, landmarks, camps, ruins and
   other cities. On such a side it stops at its own hex. Roads and units in the next hexes keep their places.
 - **Next door.** Trees, fields and works in the neighbouring hexes make room. A mine or a camp turns to its far side.
-- **The garrison** of a city well past its hex stands on an open square inside it. A smaller town's stands outside, as before,
-  also when the corners of its Walls pass the hex. A rider, a gun, a tank, two units together or siege gear need more than the
-  square: they have the middle, and the houses under them make way until they leave.
+- **The garrison** of a city well past its hex stands in the middle, on an open place among the houses. Two units stand there side
+  by side. What needs more than the open place (a rider, a gun, a tank, two units, siege gear) has the houses under it make way
+  until it leaves. A smaller town's garrison stands outside, before the houses, as before, also when the corners of its Walls pass
+  the hex; two units stand beside each other there.
 - **Caravans** come out at the gate of such a city, not among its houses.
 - **What it costs.** The houses of a town came to 15,926 triangles near and 6677 far at the most, over 60 dry hexes, the 12 looks
   and four sets of roads. That is a sample, not a budget the game enforces; the test fails above 16,500 and 7000.

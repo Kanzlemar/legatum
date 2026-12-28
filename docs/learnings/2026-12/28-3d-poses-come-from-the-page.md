@@ -7,3 +7,5 @@ away from it. Every drawing test and picture passed, because their poses were wr
 - On the 3D map the page gives a unit's plain place (`unitPoses.ts`) and only `Board::stand` moves it. Badge, ring and body all ask
   `stand`.
 - Look at a unit's place in the running game too (`live.sh`), not only in a scene.
+- The page also spreads units that share a hex, by a step in screen points, so far out the pair stood further apart in the land
+  than up close. A place among houses needs a step fixed in the land (`grid.ts::tableStack`, `Garrison::apart`).

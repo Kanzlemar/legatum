@@ -3,7 +3,7 @@ import { pixelToHex, tileIndex } from '../hex';
 import type { Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { shownPlane } from './aircraftHud';
 import { deathPos, DEATH_MS, glideEase, lungeAmount, stepPos, world, type CombatPlan, type FxStep, type Pt, type ShotKind } from './combatFx';
-import { HEX_SIZE, stackOffset, stackSpacing } from './grid';
+import { HEX_SIZE, tableStack } from './grid';
 import type { RenderInput } from './render';
 import { ELEPHANT_ASIDE, elephantWithGear, unitPiece, type UnitPiece } from './unitModel';
 
@@ -375,8 +375,7 @@ export function unitPoser() {
     pose(input: RenderInput, now: number): Poses {
       const { view, fx, cam } = input;
       const rows: number[] = [], places: Poses['places'] = new Map();
-      const hexPx = cam.zoom * HEX_SIZE;
-      const spacing = (i: number) => { const o = stackOffset(i, hexPx, stackSpacing(hexPx)); return { x: o.x / cam.zoom, y: o.y / cam.zoom }; };
+      const spacing = (i: number) => tableStack(i, cam.zoom);
       const next = new Map<number, Memory>();
       const dt = Math.max(0, now - last);
       last = now;
