@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build the 3D map's Biplane, Fighter and Bomber: `assets/tabletop/unit-{biplane,fighter,bomber}/`.
+"""Build the 3D map's Biplane and Fighter: `assets/tabletop/unit-{biplane,fighter}/`.
 
     python3 tools/art/tabletop/units/propellers.py                 write the packs
-    python3 tools/art/tabletop/units/propellers.py --out DIR bomber    write one somewhere else
+    python3 tools/art/tabletop/units/propellers.py --out DIR fighter    write one somewhere else
 
 Needs NumPy and Pillow, and Git: the stone, the swept stand and the poses come from the packs at SOURCE. Every shape and
 colour of the aircraft is a number in this file. No painting is read. `propellers.json` holds what was measured and the targets.
+`bomber.py` builds the Bomber with these helpers.
 
 Map units: x to the aircraft's left, y ahead, z up. The renderer's turning propellers (#3669) count on the hubs, on blades
 that are parts of their own, and on blades no thicker than 0.14 either side of the hub.
@@ -360,7 +361,7 @@ def around(k, folded=True):
     return np.linspace(-1, 1, 2 * k + 1)
 
 
-# ---------------------------------------------------------------- the three aircraft
+# ---------------------------------------------------------------- the two aircraft
 
 def cloth(seed, ribs):
     """Cream fabric over ribs, stained along the seams and rubbed at the edges."""
@@ -755,152 +756,6 @@ def fighter(m):
         m.bar("rust", (x - 0.1, 7.3, 23.45), (x - 0.12, 11.9, 23.45), (0.24, 0.24), (1, 0, 0), mirror=True, spot=((0.2, 0.1), (0.8, 0.6)))
 
 
-def bomber(m):
-    near, axis = m.near, 23.0
-    body = tube([(-17.0, 0.62, axis + 0.6, 0.8, 0.6), (-15.3, 0.88, axis + 0.55, 1.05, 0.85), (-11, 1.5, axis + 0.35, 1.6, 1.5), (-6, 1.95, axis + 0.1, 2.15, 2.15),
-                 (1, 2.12, axis, 2.4, 2.55), (7, 2.12, axis, 2.4, 2.6), (11.6, 1.98, axis - 0.1, 2.1, 2.4), (13, 1.86, axis - 0.18, 1.92, 2.2)], 2.3)
-    line = lambda y: axis + np.interp(y, [-17.0, -11, -4, 6, 13], [0.95, 0.95, 0.95, 0.95, 0.75])
-
-    def flank(rgb, p, s, t):
-        x, y, z = np.moveaxis(p, -1, 0)
-        rgb = rgb * (1 - 0.35 * np.exp(-np.abs(z - 24.0) / 0.35) * step(-5, -4, y) * step(3.4, 2.4, y))[..., None]
-        # The waist window, and glass for the tail gunner.
-        box = np.maximum(np.abs(y + 8.6) - 0.75, np.abs(z - 23.4) - 0.6)
-        rgb = over(rgb, OLIVE * 0.75, step(0.3, 0.2, box))
-        rgb = over(rgb, [58, 72, 78], step(0.04, -0.04, box))
-        rgb = over(rgb, [150, 168, 172], step(0.0, -0.1, box) * np.exp(-((y + 8.3 + 0.6 * (z - 23.4)) / 0.2) ** 2))
-        return over(rgb, glazing(2 * t - 1, y, near_to(y, (-15.6, -16.9)), OLIVE * 1.2, 5), step(-15.45, -15.55, y) * step(23.35, 23.45, z))
-
-    paint = fuselage_paint(body, line, 211, [-13.2, -10.6, -5.2, 3.6, 9.2, 12.0], sides=METAL, extra=flank)
-    s = [-17.0, -15.3, -11, -6, 1, 7, 11.6, 13] if near else [-17.0, -11, -5, 6, 13]
-    n = 10 if near else 7
-    m.skin("body", body, body.share(s), around(n), (30 * 10.7, 80), paint, fold, None, 50, 60)
-    end = body(0.0, around(n))
-    m.sheet.ask("glass", (12, 12), lambda s, t: over(np.broadcast_to([54, 66, 72.0], s.shape + (3,)), [170, 188, 192], np.exp(-((s - t) / 0.2) ** 2)))
-    m.add(np.concatenate([end, [end.mean(0) - [0, 0.5, 0]]]), [(j, j + 1, 2 * n + 1) for j in range(2 * n)], "glass",
-          np.concatenate([np.stack([0.5 + 0.4 * np.sin(PI * around(n)), 0.5 - 0.4 * np.cos(PI * around(n))], -1), [[0.5, 0.5]]]),
-          np.repeat([end.mean(0) + [0, 3, 0]], 2 * n + 2, 0), 30, 200)
-
-    # The greenhouse nose: a full dome of panes, metal under the bombardier.
-    dome = tube([(13, 1.86, axis - 0.18, 1.92, 2.2), (14.6, 1.72, axis - 0.24, 1.72, 2.0), (16.1, 1.3, axis - 0.34, 1.25, 1.5),
-                 (17.0, 0.72, axis - 0.42, 0.7, 0.85), (17.35, 0.02, axis - 0.45, 0.02, 0.02)], 2.3)
-
-    def panes(s, t):
-        p = dome(s, t)
-        hoops = np.abs(near_to(p[..., 1], (13.1, 14.6, 16.05)))
-        r = np.maximum(np.hypot(p[..., 0], p[..., 2] - axis + 0.3), 0.05)
-        ribs = np.abs(near_to(t, (0.0, 0.2, 0.4, 0.6))) * PI * r
-        floor = np.abs(t - 0.6) * PI * r
-        rgb = glazing(1.4 * (t - 0.42), p[..., 1], np.minimum(np.minimum(hoops, ribs), floor), OLIVE * 1.15, 3, -0.2)
-        metal = tone(METAL, p[..., 1], 6 * t, 221, 0.1)
-        metal = seam(metal, near_to(p[..., 1], (14.6,)))
-        return mix(rgb, metal, step(0.6, 0.62, t)[..., None])
-    s = [13, 14.6, 16.1, 17.0, 17.35] if near else [13, 15.4, 17.35]
-    m.skin("dome", dome, dome.share(s), around(n), (4.35 * 19, 84), panes, fold, None, 60, 200)
-
-    # The cockpit steps up out of the deck.
-    cabin = tube([(3.6, 0.9, 25.0, 0.25, 0.2), (5.4, 1.35, 24.9, 1.15, 0.2), (7.6, 1.55, 24.8, 1.55, 0.2), (9.3, 1.5, 24.7, 1.3, 0.2), (11.6, 1.2, 24.4, 0.35, 0.2)], 2.6)
-    marks = cabin.share([5.4, 7.5, 9.4, 11.2])
-
-    def bars(s, t):
-        a = np.abs(2 * t - 1)
-        hoops = near_to(s, marks) * 8
-        post = np.minimum(np.abs(a - 0.36), np.abs(a - 0.02)) * 3.4
-        return np.minimum(np.minimum(np.abs(hoops), post), np.abs(0.86 - a) * 3.4)
-
-    def roof(rgb, s, t):
-        solid = np.maximum(step(marks[0], marks[0] - 0.01, s), step(0.86, 0.88, np.abs(2 * t - 1)))
-        return mix(rgb, tone(OLIVE, 8 * s, 4 * t, 225), solid[..., None])
-    s = [3.6, 5.4, 7.5, 9.4, 11.6] if near else [3.6, 6.4, 9.2, 11.6]
-    m.skin("cabin", cabin, cabin.share(s), np.linspace(-0.5, 0.5, 9 if near else 5), (100, 66), canopy_paint(bars, OLIVE * 1.15, 7, 0.24, roof),
-           lambda s, t: (s, t + 0.5), None, 45, 200)
-
-    # The turret on the back, with two guns.
-    seat = np.array([0, -3.4, 24.9])
-
-    def ball(s, t):
-        b = np.abs(near_to(t, (0.0, 0.25, 0.5, 0.75, 1.0))) * 3.5 * (1.05 - s)
-        return glazing(1.6 * (t - 0.5), 3 * s, np.minimum(b, np.minimum(np.abs(s - 0.42) * 2.6, np.abs(s - 0.08) * 2.6)), OLIVE * 1.15, 9, 0.18)
-    m.sheet.ask("ball", (40, 60), ball)
-    rows = [(0, 1.5), (0.6, 1.46), (1.3, 1.02), (1.68, 0)] if near else [(0, 1.5), (0.9, 1.3), (1.68, 0)]
-    m.turned("ball", seat, (0, 0, 1), rows, 12 if near else 8, strip_spot([0, 0.36, 0.72, 1] if near else [0, 0.5, 1]), 60, 200)
-    m.sheet.ask("dark", (10, 10), plain(DARK * 1.1, 227, 0.05))
-    m.bar("dark", seat + [0.38, -0.9, 0.75], seat + [0.38, -3.7, 1.15], (0.13, 0.13), (1, 0, 0), sides=3, mirror=True)
-    if near:
-        m.bar("dark", (0.3, 16.6, 22.2), (0.3, 18.2, 22.1), (0.1, 0.1), (1, 0, 0), sides=3)
-
-    # Wings, with a gull's bend at the engines.
-    def edges(a):
-        tip = np.sqrt(np.maximum(1 - np.clip((a - 16.4) / 2.4, 0, 1) ** 2.4, 0))
-        back, front = np.interp(a, [0, 5.6, 18.8], [-5.2, -5.2, -2.3]), np.interp(a, [0, 5.6, 18.8], [2.4, 1.95, 0.9])
-        mid, h = (back + front) / 2, (front - back) / 2
-        return mid - h * tip, mid + h * tip
-
-    def soot(rgb, a, y, c, edge):
-        rgb = over(rgb, [54, 46, 38], 0.5 * np.exp(-((np.abs(a - 5.6) - 1.7) / 0.5) ** 2) * step(0.1, 0.9, c))
-        rgb = rgb * (1 - 0.3 * np.exp(-np.maximum(np.abs(a - 5.6) - 1.5, 0) / 0.4))[..., None]
-        # Flaps and ailerons.
-        return seam(rgb, near_to(a, (11.2, 16.6)), 0.1, 0.3)
-    place = lambda a, y, h: np.stack([a, y, 23.55 + np.interp(a, [0, 5.6, 18.8], [0, 0.4, 0.45]) + h], -1)
-    m.wing("wing", place, 18.8, edges, lambda a: mix(0.95, 0.38, a / 18.8), [1, 5.6, 11, 16.4, 17.3, 18.0, 18.5, 18.72, 18.795] if near else [1, 5.6, 16.4, 17.8, 18.5, 18.78],
-           (plates(OLIVE, OLIVE_PALE, 231, (8.6, 11.2, 13.8, 16.4), (0.26, 0.72), soot), plates(METAL, METAL_PALE, 233, (8.6, 11.2, 13.8, 16.4), (0.26, 0.72))), 11.5, gloss=50, root=1.0)
-
-    # Engines: a bright round cowling with a dark mouth, cooling flaps, and an olive nacelle that runs back under the wing.
-    hub = np.array([5.59, 6.78, 23.08])
-    rows = [(-13.0, 0.12), (-10.2, 0.95), (-6.8, 1.6), (-4.75, 1.86)] if near else [(-13.0, 0.12), (-8.4, 1.35), (-4.75, 1.86)]
-
-    def pod(s, t):
-        rgb = tone(OLIVE, 8 * s, 6 * t, 241)
-        rgb = rivets(seam(rgb, near_to(s, (0.4, 0.72)) * 8.2), 6 * t, np.abs(near_to(s, (0.4, 0.72)) * 8.2) - 0.27)
-        return rgb * (1 - 0.5 * step(0.93, 1, s))[..., None]
-    m.sheet.ask("pod", (74, 44), pod)
-    m.turned("pod", hub, (0, 1, 0), rows, 12 if near else 8, strip_spot([(r[0] + 13) / 8.25 for r in rows]), 60, 50, mirror=True)
-
-    def cowl(s, t):
-        rgb = tone(METAL_PALE, 4 * s, 7 * t, 243, 0.08)
-        flaps = near_to(t * 9, np.arange(0, 10))
-        rgb = np.where((s < 0.24)[..., None], seam(tone(OLIVE, 4 * s, 7 * t, 245), flaps * 0.8, 0.08), rgb)
-        rgb = seam(rgb, (s - 0.24) * 4.4, 0.09, 0.6)
-        rgb = rivets(seam(rgb, (s - 0.56) * 4.4, 0.07, 0.35), 7 * t, np.abs(s - 0.56) * 4.4 - 0.25)
-        rgb = np.where((s > 0.24)[..., None], seam(rgb, near_to(t, (0.33, 0.68)) * 7, 0.07, 0.35), rgb)
-        rgb = over(rgb, [240, 237, 228], 0.7 * np.exp(-((s - 0.86) / 0.05) ** 2))
-        return over(rgb, DARK * 0.6, step(0.93, 0.98, s))
-    m.sheet.ask("cowl", (46, 70), cowl)
-    rows = [(-4.85, 1.7), (-4.7, 2.16), (-3.6, 2.1), (-1.9, 2.08), (-1.05, 1.86), (-0.85, 1.55), (-1.6, 1.42)]
-    look = [0, 0.03, 0.26, 0.64, 0.86, 0.93, 1]
-    if not near:
-        rows, look = [rows[i] for i in (0, 1, 3, 5, 6)], [look[i] for i in (0, 1, 3, 5, 6)]
-    sides = 16 if near else 10
-    m.turned("cowl", hub, (0, 1, 0), rows, sides, strip_spot(look), 50, 80, mirror=True)
-    m.sheet.ask("engine", (52, 52), radial(9, np.array([164, 158, 148.0])))
-    m.turned("engine", hub, (0, 1, 0), [(-1.55, 1.46), (-1.3, 0)], sides, disc_spot([1, 0]), 40, 60, mirror=True)
-    m.sheet.ask("boss", (16, 16), plain(METAL * 0.85, 247))
-    m.turned("boss", hub, (0, 1, 0), [(-1.4, 0.55), (0.25, 0.46), (0.7, 0.26), (0.85, 0)] if near else [(-1.5, 0.55), (0.25, 0.46), (0.8, 0)],
-             8 if near else 6, lambda k, a: (0.5 + 0.4 * np.sin(a), 0.1 + 0.25 * k), 50, 110, mirror=True)
-    m.sheet.ask("blade", (14, 44), blade_paint(np.array([64, 62, 60.0]), YELLOW, 249))
-    for side in (1, -1):
-        m.blades("blade", hub * [side, 1, 1], 3.7, 3, 0.46, np.radians(12), 0.3)
-
-    # A straight tailplane between twin fins.
-    m.wing("tail", lambda a, y, h: np.stack([a, y, 24.0 + h], -1), 7.0, lambda a: (-16.6 + 0 * a, -12.8 - 0.1 * a), lambda a: 0.4 + 0 * a, [0, 3.6, 7.0] if near else [0, 7.0],
-           (plates(OLIVE, OLIVE_PALE, 251, (2.4, 5.0), (0.6,)), None), 11.5, gloss=50, chord=[1, 0.5, 0.1, 0] if near else [1, 0.4, 0])
-
-    def fin_edges(a):
-        q = np.clip(np.abs(a - 2.5) / 2.5, 0, 1)
-        r = np.sqrt(np.maximum(1 - q**3.2, 0))
-        return -14.9 - 2.1 * r, -14.7 + 1.9 * r - 0.25 * a * r / 2
-
-    def fin_paint(a, y, c, edge):
-        rgb = tone(OLIVE, y, a, 261)
-        rgb = mix(tone(METAL * 0.98, y, a, 263, 0.1), rgb, step(-0.05, 0.05, y + 15.6)[..., None])
-        rgb = rivets(seam(rgb, y + 15.6), a, np.abs(y + 15.6) - 0.27)
-        rgb = seam(rgb, a - 2.7, 0.08, 0.3)
-        return worn(rgb, edge, OLIVE_PALE, 265, y, a, 0.28, 0.7)
-    a = [0.004, 0.09, 0.4, 1.1, 3.9, 4.6, 4.91, 4.996] if near else [0.02, 0.4, 1.4, 3.6, 4.6, 4.98]
-    m.wing("fin", lambda a, y, h: np.stack([7.0 + h, y, 21.5 + 0.93 * a], -1), 5.0, fin_edges, lambda a: 0.34 + 0 * a, a, (fin_paint, None), 11.5, gloss=50,
-           chord=[1, 0.5, 0.1, 0] if near else [1, 0.4, 0])
-
-
 # ---------------------------------------------------------------- light, and the pack
 
 def openness(p, n, tri, rays, far=9.0):
@@ -986,7 +841,7 @@ def build(name, out, rays=48):
     sheet = Sheet()
     crafts = [Craft(sheet, near) for near in (True, False)]
     for craft in crafts:
-        {"biplane": biplane, "fighter": fighter, "bomber": bomber}[name](craft)
+        {"biplane": biplane, "fighter": fighter}[name](craft)
     used = sheet.lay()
     light = np.concatenate(crafts[0].p)
     files, rows = {"mesh.v": bytearray(), "mesh.i": bytearray(), "skin.v": bytearray()}, []
@@ -1018,7 +873,7 @@ def build(name, out, rays=48):
 
 if __name__ == "__main__":
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ask.add_argument("names", nargs="*", default=["biplane", "fighter", "bomber"])
+    ask.add_argument("names", nargs="*", default=["biplane", "fighter"])
     ask.add_argument("--out", type=Path, default=ROOT / "assets/tabletop")
     ask.add_argument("--rough", action="store_true", help="a quick look, with coarse soft shadows")
     ask = ask.parse_args()

@@ -2,8 +2,9 @@
 //! too fast to follow: while they do, a soft disc (flight.wgsl) stands in for the blades, which would only jump about on
 //! the slow clock.
 //!
-//! The packs have two bones, the base and all the rest. When one arrives it gets a bone for each drone and each propeller,
-//! and a standing clip of its own after its other poses. So the lean meets a strike or a fall as any [`Idle::Own`] does.
+//! The packs have two bones, the base and all the rest, and the Bomber's more for what moves on it. When one arrives it gets a
+//! bone for each other drone and each propeller, and a standing clip of its own after its other poses. So the lean meets a
+//! strike or a fall as any [`Idle::Own`] does.
 //!
 //! [`Idle::Own`]: super::idle::Idle
 use super::models::{Clip, Stand};
@@ -75,8 +76,11 @@ static FLEET: [(&str, Craft); 8] = [
     (
         "bomber",
         Craft {
-            bodies: &[plane(&[vec3(-5.59, 6.78, 23.08), vec3(5.59, 6.78, 23.08)])],
-            reach: 3.7,
+            bodies: &[plane(&[
+                vec3(-5.274, 9.1, 22.166),
+                vec3(5.274, 9.1, 22.166),
+            ])],
+            reach: 3.45,
             ..JET
         },
     ),
@@ -145,9 +149,9 @@ impl Craft {
     }
 }
 
-/// Bone 1 is the first body. The others follow, then the blades of each propeller.
-fn bone_of_body(k: usize) -> usize {
-    1 + k
+/// Bone 1 is the first body. The others follow the pack's `own` bones, then the blades of each propeller.
+fn bone_of_body(own: usize, k: usize) -> usize {
+    if k == 0 { 1 } else { own - 1 + k }
 }
 
 /// Which part of a level each of its corners belongs to: those that touch are one, across a seam in the paint too.
@@ -205,14 +209,19 @@ fn lean(body: &Body, share: f32, own: f32) -> Mat4 {
 pub struct Flight {
     craft: &'static Craft,
     bones: usize,
+    /// The bones it came with.
+    own: usize,
     poses: Vec<f32>,
     pub clip: Clip,
 }
 
-/// Give an aircraft's pack its bones and its standing clip. `None` for any other.
+/// Give an aircraft's pack its bones and its standing clip. `None` for any other. What moves on an aircraft goes round a `watch`
+/// clip meanwhile, if the pack has one, and leans with it.
 pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> Option<Flight> {
     let craft = craft(name)?;
-    let bend = pack.bend.as_mut().filter(|b| b.bones == 2)?;
+    let bend = pack.bend.as_mut().filter(|b| b.bones >= 2)?;
+    let own = bend.bones as usize;
+    let blades = bone_of_body(own, craft.bodies.len());
     for level in pack.models.values().flat_map(|m| &m.levels) {
         let corners = level.corners.start as usize..level.corners.end as usize;
         let order = level.indices.start as usize..level.indices.end as usize;
@@ -230,25 +239,26 @@ pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> O
             let body = (0..craft.bodies.len())
                 .min_by(|&a, &b| away(&craft.bodies[a]).total_cmp(&away(&craft.bodies[b])))?;
             let bone = match craft.blade(boxes[part]) {
-                Some(hub) => bone_of_body(craft.bodies.len()) + hub,
-                None => bone_of_body(body),
+                Some(hub) => blades + hub,
+                None => bone_of_body(own, body),
             };
             for held in hold.bones.iter_mut().filter(|b| **b == 1) {
                 *held = bone as u8;
             }
         }
     }
-    let bones = bone_of_body(craft.bodies.len()) + craft.hubs().count();
-    let first = (bend.poses.len() / 24) as u16;
+    let bones = blades + craft.hubs().count();
+    let first = (bend.poses.len() / (12 * own)) as u16;
     let spins = clips
         .get("strike")
         .map_or(0..0, |c| c.first..c.first + c.count);
     let mut poses = vec![0.; (first + POSES) as usize * bones * 12];
     for (row, pose) in poses.chunks_exact_mut(bones * 12).enumerate() {
         let stands = row as u16 >= first;
-        let from = if stands { 0 } else { row * 24 };
-        pose[..12].copy_from_slice(&bend.poses[from..from + 12]);
-        let whole = read(&bend.poses[from + 12..]);
+        let had = |row: usize, bone: usize| read(&bend.poses[(row * own + bone) * 12..]);
+        let from = if stands { 0 } else { row };
+        write(pose, had(from, 0));
+        let whole = had(from, 1);
         let bodies: Vec<Mat4> = (craft.bodies.iter().enumerate())
             .map(|(k, body)| {
                 let share = (row as f32 - f32::from(first)) / f32::from(POSES);
@@ -261,17 +271,29 @@ pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> O
             })
             .collect();
         for (k, m) in bodies.iter().enumerate() {
-            write(&mut pose[12 * bone_of_body(k)..], *m);
+            write(&mut pose[12 * bone_of_body(own, k)..], *m);
+        }
+        for bone in 2..own {
+            let m = match clips.get("watch") {
+                _ if !stands => had(row, bone),
+                None => bodies[0] * had(0, bone),
+                Some(watch) => {
+                    let share = (row as f32 - f32::from(first)) / f32::from(POSES);
+                    let ([a, b], part) = watch.at(share);
+                    let part = f32::from(part) / 255.;
+                    bodies[0] * (had(a.into(), bone) * (1. - part) + had(b.into(), bone) * part)
+                }
+            };
+            write(&mut pose[12 * bone..], m);
         }
         // The blades of a propeller that turns are drawn into its hub, and its disc shows instead.
         let turns = stands || spins.contains(&(row as u16));
         for (n, (k, hub)) in craft.hubs().enumerate() {
             let size = if turns { 0. } else { 1. };
-            let own = Mat4::from_translation(hub)
+            let drawn = Mat4::from_translation(hub)
                 * Mat4::from_scale(Vec3::splat(size))
                 * Mat4::from_translation(-hub);
-            let at = bone_of_body(bodies.len()) + n;
-            write(&mut pose[12 * at..], bodies[k] * own);
+            write(&mut pose[12 * (blades + n)..], bodies[k] * drawn);
         }
     }
     bend.bones = bones as u32;
@@ -279,6 +301,7 @@ pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> O
     Some(Flight {
         craft,
         bones,
+        own,
         poses,
         clip: Clip {
             first,
@@ -312,6 +335,11 @@ pub struct Disc {
 }
 
 impl Flight {
+    /// The bone of its first propeller's blades.
+    fn blades(&self) -> usize {
+        bone_of_body(self.own, self.craft.bodies.len())
+    }
+
     /// A bone of a piece that stands so, as `pose` in models.wgsl has it.
     fn bone(&self, k: usize, s: &Stand) -> Mat4 {
         let row = |row: usize| read(&self.poses[(row * self.bones + k) * 12..]);
@@ -335,13 +363,13 @@ impl Flight {
             * Mat4::from_rotation_z(s.turn)
             * Mat4::from_scale(Vec3::splat(s.scale));
         let reach = self.craft.reach;
-        let bodies = self.craft.bodies.len();
+        let first = self.blades();
         self.craft
             .hubs()
             .enumerate()
             .filter_map(move |(n, (k, hub))| {
-                let body = self.bone(bone_of_body(k), s);
-                let blades = self.bone(bone_of_body(bodies) + n, s);
+                let body = self.bone(bone_of_body(self.own, k), s);
+                let blades = self.bone(first + n, s);
                 let left = blades.x_axis.length() / body.x_axis.length().max(1e-3);
                 let shown = smooth(0., 1., 1. - left);
                 let m = place * body;
@@ -480,8 +508,12 @@ mod tests {
             found.push(piece);
             let bend = pack.bend.as_ref().unwrap();
             let first = usize::from(flight.clip.first);
-            assert_eq!(first, before.poses.len() / 24, "{piece}");
-            let blades = 1 + flight.craft.bodies.len();
+            assert_eq!(
+                first,
+                before.poses.len() / 12 / before.bones as usize,
+                "{piece}"
+            );
+            let blades = flight.blades();
             let mut farthest = 0_f32;
             for k in (0..pack.corners.len()).step_by(7) {
                 let hold = &bend.holds[k];
@@ -517,7 +549,7 @@ mod tests {
     fn blades_give_way_to_discs_and_nothing_else_does() {
         for (piece, pack, _, flight) in fleet() {
             let bend = pack.bend.as_ref().unwrap();
-            let blades = 1 + flight.craft.bodies.len();
+            let blades = flight.blades();
             let mut counts = vec![];
             for (n, (_, hub)) in flight.craft.hubs().enumerate() {
                 for (fine, level) in pack.models[piece].levels.iter().enumerate() {
