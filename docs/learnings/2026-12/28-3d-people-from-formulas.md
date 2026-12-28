@@ -12,5 +12,7 @@
 - **When a hand can't reach the gun, move the gun.** Pulling both hands and gun towards the shoulder by what the arm lacks keeps every grip.
 - **A staff between a moving gun and the ground is one length.** Aiming it at its footprint left the foot two units in the air when he fired. Fix the length and the
   footprint, and solve for where the stock lies in the fork. Then measure the foot in the packed file, not in the plan.
-- **Look for a drill book before posing a soldier.** De Gheyn's plates of 1607 show each step. They corrected a march that had looked fine: gun over the left
-  shoulder, butt and rest in the left hand.
+- **Look for a drill book before posing a soldier.** De Gheyn's plates of 1607 show each step. They corrected a march that had looked fine.
+- **Standing and marching are blended matrix by matrix** over the first and last quarter-step (`march.rs::step`, `models.wgsl::pose`). A bone turned by an angle between
+  the two keeps only cos(half of it) of its size half-way: at 170 degrees a musket became a sliver. Keep every hand, forearm and weapon within about 85 degrees (0.74) of its
+  standing pose, counting roll, and look at the in-between rows: a gun that changes sides also passes through the body.
