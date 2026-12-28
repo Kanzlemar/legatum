@@ -15,6 +15,8 @@ const HALL: f32 = 6.;
 /// From this height on a block has two large buildings and not four houses, and from the next it may have a single tower.
 const LARGE: f32 = 5.2;
 const TOWER: f32 = 14.;
+/// Buildings closer than this stand side by side, or across a street from each other.
+const NEXT: f32 = 12.;
 
 /// What makes one city unlike the next of its age and size, by its own dice.
 struct Nature {
@@ -95,15 +97,24 @@ impl Streets<'_> {
     }
 
     /// The building for a plot: any near the height wanted, or else the nearest, and rather one that is rare in this town.
-    fn pick(&self, kind: Kind, half: [f32; 2], high: f32, n: usize) -> Option<usize> {
+    fn pick(
+        &self,
+        kind: Kind,
+        half: [f32; 2],
+        high: f32,
+        (at, n): ([f32; 2], usize),
+    ) -> Option<usize> {
         let off = |l: usize| (self.town.lots[l].high - high).abs();
         let nearest = self.of(kind, half).map(off).fold(f32::MAX, f32::min);
         let near = (self.of(kind, half)).filter(|&l| off(l) <= nearest.max(0.25 * high));
         let dice = |l: usize| self.town.dice(31, n + 7 * l);
-        near.min_by(|&a, &b| {
-            let rare = self.used[a].cmp(&self.used[b]);
-            rare.then(dice(a).total_cmp(&dice(b)))
-        })
+        // One of its own next door counts as many: two alike side by side show at once.
+        let beside = |l: usize| {
+            let mut own = self.town.places.iter().filter(|p| p.lot == l);
+            let next = |[x, y]: [f32; 2]| (x - at[0]).hypot(y - at[1]) < NEXT;
+            if own.any(|p| next(p.at)) { 3 } else { 0 }
+        };
+        near.min_by_key(|&l| (self.used[l] + beside(l), (dice(l) * 1e6) as u32))
     }
 
     /// Where a lot stands on a block, `off` its middle.
@@ -136,9 +147,11 @@ impl Streets<'_> {
     fn quarter(&self, block: &Block, off: [f32; 2]) -> Option<Place> {
         let [i, j] = off.map(|v| usize::from(v > 0.));
         let n = block.n + 100 * (2 * i + j) + 1000;
+        let [x, y] = turned(off, self.nature.turn);
+        let at = [block.at[0] + x, block.at[1] + y];
         let green = block.high > LARGE || self.town.dice(33, n) < self.nature.gardens;
-        let garden = (green.then(|| self.pick(Kind::Garden, QUARTER, 0., n))).flatten();
-        let house = || self.pick(Kind::Block, QUARTER, 0., n);
+        let garden = (green.then(|| self.pick(Kind::Garden, QUARTER, 0., (at, n)))).flatten();
+        let house = || self.pick(Kind::Block, QUARTER, 0., (at, n));
         let lot = garden.or_else(house)?;
         Some(self.on(block, lot, off))
     }
@@ -147,11 +160,16 @@ impl Streets<'_> {
         let n = block.n;
         let far = block.from > 0.25 * self.town.site.room.reach;
         let single = if works {
-            self.pick(Kind::Works, FULL, high * self.town.dice(34, n), n)
+            self.pick(
+                Kind::Works,
+                FULL,
+                high * self.town.dice(34, n),
+                (block.at, n),
+            )
         } else if far && self.town.dice(35, n) < self.nature.parks {
-            self.pick(Kind::Park, FULL, 0., n)
+            self.pick(Kind::Park, FULL, 0., (block.at, n))
         } else if block.high > (0.55 * high).max(TOWER) {
-            self.pick(Kind::Block, FULL, block.high, n)
+            self.pick(Kind::Block, FULL, block.high, (block.at, n))
         } else {
             None
         };
@@ -160,14 +178,16 @@ impl Streets<'_> {
         }
         for x in [-HALF[0], HALF[0]] {
             let n = n + usize::from(x > 0.) * 50;
+            let [a, b] = turned([x, 0.], self.nature.turn);
+            let at = [block.at[0] + a, block.at[1] + b];
             // Two of a height side by side would look like one.
             let share = if x > 0. {
                 0.55 + 0.3 * self.town.dice(36, n)
             } else {
                 1.
             };
-            let large =
-                (block.high > LARGE).then(|| self.pick(Kind::Block, HALF, block.high * share, n));
+            let large = (block.high > LARGE)
+                .then(|| self.pick(Kind::Block, HALF, block.high * share, (at, n)));
             let large = large.flatten();
             if large.is_some_and(|lot| self.build(self.on(block, lot, [x, 0.]))) {
                 continue;
