@@ -275,6 +275,8 @@ def grid(spots, uv, place, bone, gloss=0, closed=True):
     t = np.concatenate([np.c_[a, b, e], np.c_[a, e, d]])
     p = v['p'].astype(float)
     t = t[np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1) > 1e-6]
+    if not len(t):
+        raise ValueError(f'a part on bone {bone} has no surface')
     h = np.zeros((r * c, 8), 'u1')
     h[:, 0], h[:, 4] = bone, 255
     part = Part(v, h, t).smooth()
@@ -287,8 +289,10 @@ def grid(spots, uv, place, bone, gloss=0, closed=True):
 
 
 def frame(along, side=(0, 0, 1)):
-    w = unit(along)
-    u = unit(np.asarray(side, float) - w * (w @ np.asarray(side, float)))
+    w, side = unit(along), np.asarray(side, float)
+    if np.linalg.norm(np.cross(w, side)) < 1e-3:  # Along its own side: any other way will do.
+        side = np.roll(side, 1)
+    u = unit(side - w * (w @ side))
     return u, np.cross(w, u), w
 
 
@@ -1103,7 +1107,7 @@ def warakaq():
         bend = np.radians(np.linspace(-105, 105, (9, 7, 5)[n]))
         strap = stone + 1.5 * (-np.cos(bend)[:, None] * UP + np.sin(bend)[:, None] * across)
         k.levels[n].append(rod(strap, np.interp(np.abs(bend), [0, 1.2, 1.9], [.62, .5, .22]), 4, hide, POUCH, 0, np.cross(UP, across), .24))
-        k.levels[n].append(lathe(stone, UP, [(-1.2, .02), (-.95, .85), (-.05, 1.45), (.8, 1.1), (1.25, .02)], (9, 7, 5)[n], rock, STONE, 40))
+        k.levels[n].append(lathe(stone, UP, [(-1.2, .02), (-.95, .85), (-.05, 1.45), (.8, 1.1), (1.25, .02)][::1 if n < 2 else 2], (9, 7, 5)[n], rock, STONE, 40))
         # The strap of his stone bag, over the armour.
         t = np.linspace(0, 2 * np.pi, (21, 13, 9)[n])
         line = []
@@ -1125,7 +1129,8 @@ def warakaq():
         aside = np.cross(ahead, UP)
         k.levels[n].append(feathers([crown + aside * np.sin(a) * .3 for a in fan], [crown + (aside * np.sin(a) + UP * np.cos(a)) * 2.7 for a in fan], .95,
                                     [ahead + .1 * (-1) ** i * aside for i in range(many)], plume, [HEAD]))
-        k.levels[n].append(lathe(crown - UP * .1, UP, [(-.3, .7), (.25, .55), (.45, .02)], (7, 5, 4)[n], hide, HEAD))
+        if n < 2:
+            k.levels[n].append(lathe(crown - UP * .1, UP, [(-.3, .7), (.25, .55), (.45, .02)], (7, 5)[n], hide, HEAD))
     # The cast: back, up and once round over his head as he strides, and the stone goes from behind his shoulder. One end of the sling
     # flies free. He takes it up again, and a stone from the bag at his belt.
     keys = {

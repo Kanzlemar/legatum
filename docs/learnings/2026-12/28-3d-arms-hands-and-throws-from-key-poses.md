@@ -13,3 +13,6 @@
   lighter and the feather edges paler.
 - **Measure where a fallen man ends.** The old falls stopped 3 to 9 units up, shield and foot in the air, and slid 5 units after landing.
   From above the shadow barely gives it away. Print the lowest corner of body, heels, shield and weapon in the last row.
+- **A shape can vanish without an error.** The sling's stone was turned about the same axis its frame leaned on, so every triangle had no area
+  and was filtered out. The sling flew empty through a whole review of sheets, because the grey stones in the bag looked like it. A part
+  without a surface now stops the builder, and `tools/art/tabletop/test_sling.py` follows the stone through the cast.
