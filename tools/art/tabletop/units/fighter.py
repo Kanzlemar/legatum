@@ -165,7 +165,7 @@ def fighter(m):
            [v * U for v in ([0, 8, 40, 67, 74, 77.5, 78.95] if near else [0, 67, 75.5, 78.9])], (plates(OLIVE, OLIVE_PALE, 141, [v * U for v in (22, 44, 66)], (0.3,), tail_paint, 0.1), None), 23, gloss=70,
            chord=[1, 0.6, 0.25, 0.06, 0] if near else [1, 0.4, 0])
     low = -4.4
-    fin_front = {-4.4: 368, 2: 361, 15: 340, 20.5: 318, 21.5: 290, 22.8: 272, 24: 292, 26: 320, 28: 329.5, 31: 333, 62.5: 343.6, 66.3: 347, 68.4: 353}
+    fin_front = {-4.4: 368, 2: 361, 15: 340, 20: 318, 20.8: 294, 23.4: 304, 26: 320, 28: 329.5, 31: 333, 62.5: 343.6, 66.3: 347, 68.4: 353}
     fin_back = {-4.4: 374, -1.5: 383, 5.8: 387.3, 16.8: 386.5, 55: 378.6, 64: 376.4, 67.2: 373.5, 68.4: 368}
     lift = lambda d: {k - low: v for k, v in d.items()}
 
@@ -182,7 +182,7 @@ def fighter(m):
         rgb = np.where((np.abs(tab) < 2)[..., None], seam(rgb, tab * U, 0.05, 0.45, 0.1), rgb)
         return worn(rgb, edge, OLIVE_PALE, 155, y, a, 0.14, 0.6)
     m.wing("fin", lambda a, y, h: np.stack([h, y, IN.z(low) + a], -1), 72.8 * U, IN.edges(lift(fin_front), lift(fin_back)), lambda a: np.interp(a / U, [0, 3, 30, 72.8], [0.02, 0.3, 0.36, 0.18]),
-           [v * U for v in ([0, 3, 10.2, 21, 25.4, 27.2, 28.4, 30.4, 32.4, 35.4, 59.4, 66.9, 70.7, 72.6] if near else [0, 6, 21, 27.2, 32.4, 66.9, 72.6])], (fin_paint, None), 23, mirror=False, gloss=70,
+           [v * U for v in ([0, 3, 10.2, 21, 25.2, 27.8, 30.4, 32.4, 35.4, 59.4, 66.9, 70.7, 72.6] if near else [0, 6, 21, 25.2, 32.4, 66.9, 72.6])], (fin_paint, None), 23, mirror=False, gloss=70,
            chord=[1, 0.6, 0.25, 0.06, 0] if near else [1, 0.4, 0])
 
     # ---- the radiator's scoop: a mouth that stands clear of the belly, a deep middle, and a door at the back
@@ -229,4 +229,4 @@ FALL = [(0, 0, 0, 0, 0, 0, 0), (0.1, -8, 11, -3, -0.4, -0.3, 0.6), (0.28, 5, -24
         (0.62, 27, -30, -46, -1.2, 0.6, -14), (0.73, 9, -10, -54, -0.8, 0.2, -13), (0.86, 6, -9, -58, -0.8, 0.2, -18), (1, 5, -9, -59, -0.8, 0.2, -18)]
 
 if __name__ == "__main__":
-    build("fighter", fighter, IN, "bomber", STRIKE, FALL, __doc__)
+    build("fighter", fighter, IN, -1, STRIKE, FALL, __doc__)

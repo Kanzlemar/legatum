@@ -171,30 +171,64 @@ def measure(name, craft, scale):
         raise SystemExit(f"{name} is not true to its type:\n  " + "\n  ".join(wrong))
 
 
-def earlier(name, stand):
-    """What stays of the first packs, from Git: the list, each copy's stone and swept stand, and the paint they share. The stand's
-    foot stays on the stone and its tip follows the aircraft."""
-    def source(pack, file):
-        return subprocess.check_output(["git", "-C", str(ROOT), "show", f"{propellers.SOURCE}:assets/tabletop/unit-{pack}/{file}"])
+def stand(near, way):
+    """The swept stand: height, half its width, and where its back and its front are. `way` 1 leans it back, -1 ahead. Its foot stays
+    on the stone and its tip, inside the hull, follows the aircraft."""
+    rows = np.array([(2.6, 1.7, -2.5, 5.45), (3.1, 1.45, -2.2, 5.3), (4.0, 1.25, -1.5, 5.15), (5.5, 1.08, -0.65, 5.05), (7, 0.96, 0.05, 5.0), (10, 0.8, 0.9, 4.75),
+                     (13, 0.7, 1.0, 4.2), (16, 0.62, 0.4, 3.2), (19, 0.57, -0.75, 1.9), (22.4, 0.54, -2.35, 0.35)])
+    rows, sides = (rows, 14) if near else (rows[[0, 2, 4, 6, 8, 9]], 6)
+    z, half, back, front = rows.T[:, :, None]
+    a = np.arange(sides) * 2 * PI / sides
+    bend = lambda v: np.sign(v) * np.abs(v) ** 0.72
+    p = np.stack([half * bend(np.sin(a)), way * ((back + front) / 2 + (front - back) / 2 * bend(np.cos(a))), z + 0 * a], -1)
+    up, round_ = np.gradient(p, axis=0), np.roll(p, -1, 1) - np.roll(p, 1, 1)
+    n = np.cross(round_, up)
+    n *= np.sign((n * (p - p.mean(1, keepdims=True))).sum(-1, keepdims=True))
+    v, hold = np.zeros(p.shape[:2], CORNER), np.zeros(p.shape[:2] + (8,), "u1")
+    v["p"], v["n"][..., :3] = p, np.rint(127 * n / np.linalg.norm(n, axis=-1, keepdims=True))
+    v["n"][..., 3] = np.rint(127 * np.interp(z, [2.6, 3.6, 8, 17, 21], [0.5, 0.72, 0.96, 0.9, 0.6]))
+    v["uv"], v["extra"][..., 1] = np.rint(np.array([STONE_AT + 224, 177]) / SIZE * 65535), 45
+    share = np.rint(255 * np.clip((z - 2.6) / 19.5, 0, 1)).astype("u1")
+    hold[..., 0], hold[..., 4], hold[..., 5] = 1, share, 255 - share
+    f = []
+    for i in range(len(rows) - 1):
+        for j in range(sides):
+            a, b = i * sides + j, i * sides + (j + 1) % sides
+            f += [(a, b, b + sides), (a, b + sides, a + sides)]
+    f, v = np.array(f), v.ravel()
+    q = v["p"][f]
+    # Clockwise from outside, as the stone's.
+    wrong = (np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]) * v["n"][f][:, :, :3].sum(1)).sum(1) > 0
+    f[wrong] = f[wrong][:, ::-1]
+    return v, f, hold.reshape(-1, 8)
 
-    v, i = np.frombuffer(source(stand, "mesh.v"), CORNER), np.frombuffer(source(stand, "mesh.i"), "<u2")
-    skin, stands = np.frombuffer(source(stand, "skin.v"), "u1").reshape(-1, 8), []
-    for row in json.loads(source(stand, "manifest.json"))["models"][stand]["levels"]:
+
+def earlier(name):
+    """What stays of the first pack, from Git: the list, each copy's stone, and the picture of the stone."""
+    def source(file):
+        return subprocess.check_output(["git", "-C", str(ROOT), "show", f"{propellers.SOURCE}:assets/tabletop/unit-{name}/{file}"])
+
+    listed, stones = json.loads(source("manifest.json")), []
+    v, i, skin = np.frombuffer(source("mesh.v"), CORNER), np.frombuffer(source("mesh.i"), "<u2"), np.frombuffer(source("skin.v"), "u1").reshape(-1, 8)
+    for row in listed["models"][name]["levels"]:
         (a, n), (b, c) = row["corners"], row["indices"]
-        own, hold, f = v[a:a + n], skin[a:a + n], i[b:b + c].reshape(-1, 3)
-        flies = (hold[:, 0] == 1) & (hold[:, 4] == 255)
-        keep = np.cumsum(~flies) - 1
-        stands.append((own[~flies], keep[f[~flies[f].any(1)]], hold[~flies]))
-    return json.loads(source(name, "manifest.json")), stands, Image.open(BytesIO(source(stand, "paint.webp")))
+        own, hold, f = v[a:a + n].copy(), skin[a:a + n], i[b:b + c].reshape(-1, 3)
+        stays = (hold[:, 0] == 0) & (hold[:, 4] == 255)
+        f = f[stays[f].all(1)]
+        used, f = np.unique(f, return_inverse=True)
+        own = own[used]
+        own["uv"] = np.rint((own["uv"] / 65535 * propellers.SHEET + [STONE_AT - 512, 0]) / SIZE * 65535)
+        stones.append((own, f.reshape(-1, 3), hold[used]))
+    return listed, stones, Image.open(BytesIO(source("paint.webp")))
 
 
-def build(name, draw, scale, stand, strike, fall, doc):
-    """`stand` is the earlier pack whose stand it takes, from Git as propellers.py has it."""
+def build(name, draw, scale, way, strike, fall, doc):
+    """`way` is how its stand leans."""
     ask = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("--out", type=Path, default=ROOT / "assets/tabletop")
     ask.add_argument("--rough", action="store_true", help="a quick look, with coarse soft shadows")
     ask = ask.parse_args()
-    manifest, stands, old = earlier(name, stand)
+    manifest, stones, old = earlier(name)
     sheet = Sheet()
     crafts = [Craft(sheet, near) for near in (True, False)]
     for craft in crafts:
@@ -204,16 +238,18 @@ def build(name, draw, scale, stand, strike, fall, doc):
     light = np.concatenate(crafts[0].p)
     files, rows, every = {"mesh.v": bytearray(), "mesh.i": bytearray(), "skin.v": bytearray()}, [], []
     held = np.array([1, 0, 0, 0, 255, 0, 0, 0], "u1")
-    for craft, (stone, faces, hold) in zip(crafts, stands):
+    for craft, stone in zip(crafts, stones):
         v, f = propellers.level(craft, light, 8 if ask.rough else 48)
-        stone = stone.copy()
-        at = stone["uv"] / 65535 * propellers.SHEET + [STONE_AT - 512, 0]
-        stone["uv"] = np.rint(at / SIZE * 65535)
-        rows.append({"corners": [len(files["mesh.v"]) // 24, len(v) + len(stone)], "indices": [len(files["mesh.i"]) // 2, f.size + faces.size]})
-        files["mesh.v"] += v.tobytes() + stone.tobytes()
-        files["mesh.i"] += np.concatenate([f.ravel(), faces.ravel() + len(v)]).astype("<u2").tobytes()
-        files["skin.v"] += np.tile(held, (len(v), 1)).tobytes() + hold.tobytes()
-        every += [v["p"], stone["p"]]
+        parts, faces, count = [(v, f, np.tile(held, (len(v), 1))), stone, stand(craft.near, way)], [], 0
+        for v, f, _ in parts:
+            faces.append(f + count)
+            count += len(v)
+        faces = np.concatenate(faces)
+        rows.append({"corners": [len(files["mesh.v"]) // 24, count], "indices": [len(files["mesh.i"]) // 2, faces.size]})
+        files["mesh.v"] += b"".join(v.tobytes() for v, _, _ in parts)
+        files["mesh.i"] += faces.astype("<u2").tobytes()
+        files["skin.v"] += b"".join(hold.tobytes() for _, _, hold in parts)
+        every += [v["p"] for v, _, _ in parts]
     places = np.concatenate(every).astype(float)
     manifest["models"] = {name: {"high": round(float(places[:, 2].max()), 3), "levels": rows,
                                  "radius": round(float(np.hypot(places[:, 0], places[:, 1]).max()), 3)}}
