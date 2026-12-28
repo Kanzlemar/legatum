@@ -1132,10 +1132,9 @@ mod tests {
         let look = LOOKS[11];
         let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
         let works = Pack::read(&pack::files(towns::WORKS)).unwrap();
-        let site = Site {
-            ..walled(look.2, site(&lots, 32, look.2, 1, &|_| f32::MAX))
-        };
-        let walls = of(&lots(&pack).unwrap(), look, &site).walls.unwrap();
+        let lots = lots(&pack).unwrap();
+        let site = walled(look.2, site(&lots, 32, look.2, 1, &|_| f32::MAX));
+        let walls = of(&lots, look, &site).walls.unwrap();
         let own = towns::ring(10, 1).map(|r| (&pack, r));
         let rings = own.chain(towns::works(look.1, 10, 1).map(|r| (&works, r)));
         let (mut feet, mut deepest) = (0, 0f32);
