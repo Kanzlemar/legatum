@@ -5,7 +5,6 @@
 import { ARC, INTERCEPT_BURSTS, interceptImpacts, interceptPoses, rnd, type CombatPlan, type FxCapture, type FxClash, type FxDeath, type FxIntercept, type FxLoot, type FxShot, type Pt, type ShotKind } from './combatFx';
 import { AIR_HEIGHT, GUNPOWDER, HEAVY, PER_SHOT, airAt, cachedSprite, drawAircraft, drawInterceptLabel, drawLootAmount, drawPlane, drawRazed, drawTrail, easeOut, playFx, washDab, type AirShade, type FxView } from './combatFxDraw';
 import { airPlanImage } from '../unitArt';
-import { DROP_FROM } from './airFlights';
 import { MACHINES } from './unitPoses';
 import type { Rect } from './compass';
 import type { Terrain } from '../types';
@@ -323,7 +322,7 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
 
   function shot(s: FxShot) {
     const a = v.toScreen(s.from), b = v.toScreen(s.to), volley = s.kind === 'arrows' || s.kind === 'bolts' ? VOLLEY[s.kind] : null, n = volley ? volley[s.city ? 'wall' : 'n'] : PER_SHOT[s.kind], thick = share.get(s) ?? 1, on: Ground = s.atCity ? 'stone' : v.ground(s.to);
-    const plane = s.kind === 'bombs' ? v.plane?.(s, 'striker', t) : undefined, solid = !!plane?.solid;
+    const plane = s.kind === 'bombs' ? v.plane?.(s, 'striker', t) : undefined, solid = !!plane?.solid, dropped = solid && v.plane?.(s, 'striker', s.launch).at;
     if (v.far) {
       // From the weapon, also where the piece stands beside the middle of its hex.
       const held = v.muzzle?.(s), out = held ?? { x: a.x, y: a.y - hp * 0.5 };
@@ -395,9 +394,9 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       }
       if (s.kind === 'bombs') {
         // Bombs fall from the aircraft overhead, tipping nose down.
-        const drop = (solid ? b.y - v.up(s.to, DROP_FROM).y : hp * AIR_HEIGHT) * (1 - k * k), near = 0.35 + 0.65 * k;
+        const drop = (dropped ? b.y - dropped.y : hp * AIR_HEIGHT) * (1 - k * k), near = 0.35 + 0.65 * k;
         stamp(softShadow(), end.x + hp * 0.5 * (1 - k), end.y, hp * 0.12 * (1.5 - 0.5 * k), hp * 0.06 * (1.5 - 0.5 * k), 0.55 * near);
-        turned(shellSprite('bombs'), end.x, end.y - drop, mark * 0.19, 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
+        turned(shellSprite('bombs'), end.x, end.y - drop, mark * (solid ? 0.11 : 0.19), 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
         continue;
       }
       // At the very moment of launch there is no way behind it to point along: out of a raised bow it points the way it is about to go.

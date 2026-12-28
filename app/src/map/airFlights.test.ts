@@ -91,20 +91,40 @@ describe('solid aircraft of a fight', () => {
   });
 
   it('flies a rival\'s strike in its colours, and only over land in sight', () => {
-    const v = view({ dark: (h) => h.q > 4 }), plan = buildCombatPlan([strike(rivals)], v, v)!, [s] = plan.shots, show = table(plan, v);
+    const v = view({ dark: (h) => h.q > 4 }), plan = buildCombatPlan([strike({ ...rivals, defender: { ...rivals.defender, owner: 3 } })], v, v)!, [s] = plan.shots, show = table(plan, v);
     const over = show(s.launch).rows.get(AIR + 77)!;
     expect(over[GONE]).toBe(0);
     expect(over[HOME]).toBe(tileIndex({ q: 4, r: 3 }, W, H));
     const early = show(s.launch - s.flight * 0.9);
     expect(early.rows.get(AIR + 77)![GONE]).toBe(1);
     expect(early.looks.get(AIR + 77)).toEqual({ solid: true, share: 0 });
-    // Where the seat sees nothing of it at all, no row leaves the page.
-    const blind = view({ dark: () => true }), none = table(buildCombatPlan([strike(rivals)], blind, blind)!, blind)(s.launch);
+    // It attacks somebody else, where this seat sees nothing of it: no row leaves the page.
+    const theirs = strike({ ...rivals, defender: { ...rivals.defender, owner: 3 } });
+    const blind = view({ dark: () => true }), none = table(buildCombatPlan([theirs], blind, blind)!, blind)(s.launch);
     expect(none.rows.size).toBe(0);
     expect(none.looks.get(AIR + 77)).toEqual({ solid: true, share: 0 });
     // Its own seat sees it all the way.
     const own = view({ dark: (h) => h.q < 5, seat: 2 }), mine = table(buildCombatPlan([strike(rivals)], own, own)!, own);
     expect(mine(s.launch + s.flight).rows.get(AIR + 77)![GONE]).toBeLessThan(0.7);
+  });
+
+  it('shows whoever attacks our own there, though the land is lost with them, and not where he comes from', () => {
+    const v = view({ dark: (h) => h.q > 3 }), at = { q: 9, r: 9 }, plan = buildCombatPlan([strike({ ...rivals, attacker_at: { q: 14, r: 9 }, at })], v, v)!, [s] = plan.shots, show = table(plan, v);
+    const over = show(s.launch).rows.get(AIR + 77)!;
+    expect([over[GONE], v.tiles[over[HOME]]!.visible]).toEqual([0, true]);
+    expect(show(s.launch - s.flight * 1.05).rows.get(AIR + 77)![GONE]).toBe(1);
+  });
+
+  it('keeps two that strike one place at once apart', () => {
+    const plan = buildCombatPlan([strike(), strike({ attacker: 41 })], view(), view())!, show = table(plan, view());
+    let both = 0;
+    for (let t = 0; t < plan.total; t += 10) {
+      const { rows } = show(t), [a, b] = [rows.get(AIR + 40), rows.get(AIR + 41)];
+      if (!a || !b) continue;
+      both++;
+      expect(Math.hypot(a[X] - b[X], a[Y] - b[Y], a[HEIGHT] - b[HEIGHT]), `${t}`).toBeGreaterThan(25);
+    }
+    expect(both).toBeGreaterThan(50);
   });
 
   it('is one aircraft, however many it meets, and never stands at its city meanwhile', () => {

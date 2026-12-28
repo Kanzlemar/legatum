@@ -53,9 +53,10 @@ export interface FxShot {
   target: number | null;
   /** The firing unit, which recoils as it fires (null for a city). */
   shooter: number | null;
-  /** An air strike's aircraft kind, and whose it is. */
+  /** An air strike's aircraft kind, whose it is, and whom it strikes. */
   craft?: (typeof AIR_CRAFT)[number];
   owner?: number;
+  struck?: number;
   seed: number;
 }
 
@@ -339,7 +340,7 @@ function planFor(events: Event[], before: PlayerView | null, after: PlayerView):
       const d = Math.hypot(to.x - from.x, to.y - from.y) || 1;
       from = { x: from.x + (to.x - from.x) / d * HEX_SIZE * 0.55, y: from.y + (to.y - from.y) / d * HEX_SIZE * 0.55 };
     }
-    shots.push({ kind, from, to, launch, flight, hit: e.damage_to_defender > 0 || bombarded(e.at), city: !!city, atCity, target: e.defender.kind === 'Unit' ? e.defender.unit : null, shooter: city ? null : id, seed, ...(kind === 'bombs' ? { craft: asCraft(craftOf.get(id ?? -1), rivalStrikeCraft(e, before, after)), owner: e.attacker_owner } : {}) });
+    shots.push({ kind, from, to, launch, flight, hit: e.damage_to_defender > 0 || bombarded(e.at), city: !!city, atCity, target: e.defender.kind === 'Unit' ? e.defender.unit : null, shooter: city ? null : id, seed, ...(kind === 'bombs' ? { craft: asCraft(craftOf.get(id ?? -1), rivalStrikeCraft(e, before, after)), owner: e.attacker_owner, struck: e.defender.owner } : {}) });
     impact.set(i, launch + flight);
     firstAt(e.at, launch + flight);
   });
