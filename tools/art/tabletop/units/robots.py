@@ -576,7 +576,7 @@ def moves():
 
     def idle(t):
         # It looks to one side, holds, then to the other, and the gun follows its eyes up and down.
-        look = 9 * (ease(0.04, 0.2, t) - 2 * ease(0.4, 0.62, t) + ease(0.8, 0.98, t))
+        look = 10.5 * (ease(0.04, 0.2, t) - 2 * ease(0.4, 0.62, t) + ease(0.8, 0.98, t))
         return stand(np.eye(4), look, 2.2 * (ease(0.2, 0.34, t) - ease(0.6, 0.78, t)))
 
     clip("strike", 36, strike, hit=0.35, seconds=1.0)

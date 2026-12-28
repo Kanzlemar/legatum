@@ -230,8 +230,13 @@ pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> O
         }
         for ((part, p), hold) in parts.iter().zip(&places).zip(&mut bend.holds[corners]) {
             let away = |b: &Body| (b.held - *p).truncate().length();
-            let body = (0..craft.bodies.len())
-                .min_by(|&a, &b| away(&craft.bodies[a]).total_cmp(&away(&craft.bodies[b])))?;
+            // Drones reach over one another, so a pack that says whose a corner is knows better than its place does.
+            let body = if had > 2 {
+                usize::from(hold.bones.into_iter().max()?.max(1)) - 1
+            } else {
+                (0..count)
+                    .min_by(|&a, &b| away(&craft.bodies[a]).total_cmp(&away(&craft.bodies[b])))?
+            };
             let bone = match craft.blade(boxes[part]) {
                 Some(hub) => bone_of_body(craft.bodies.len()) + hub,
                 None => bone_of_body(body),
