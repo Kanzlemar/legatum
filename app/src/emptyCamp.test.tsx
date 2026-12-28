@@ -1,12 +1,12 @@
 // An Archer sent to an empty Barbarian camp walks in and earns its Gold; only Ranged Attack shoots it (maintainer,
 // 2026-12-27). Orders go through the map's own command and resolve in the real core.
 // @vitest-environment happy-dom
-import { cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { campClearLine, emptyCampLine } from './campPrize';
 import { moveSelected } from './commands';
-import { distance, fromOffset } from './hex';
+import { distance, fromOffset, hexEq } from './hex';
 import { MapCards, useMapPreview } from './map/MapCards';
 import { clearTouch, setTapPreview, useMapTouch } from './map/mapTouch';
 import { landTargets } from './map/targetTags';
@@ -79,7 +79,8 @@ it.each([
   ['India', 'Archer', {}, 'Clears the camp for 50 Gold.', { gold: 50 }],
   ['Inca', 'Archer', {}, 'Clears the camp for 50 Food in your nearest city.', { gold: 0, food: { food: 50 } }],
   // A Roman soldier turns a camp on a legal site into a city; a Scout does not.
-  ['Rome', 'Archer', {}, 'Clears the camp for 50 Gold.', { gold: 50 }],
+  ['Rome', 'Archer', {}, 'Clears the camp and founds a city there.', { gold: 0 }],
+  ['Rome', 'Scout', {}, 'Clears the camp for 50 Gold.', { gold: 50 }],
   // The Celts' own rite raised this one: it pays nothing, and the view cannot tell it from a wild camp.
   ['Celts', 'Archer', { rite: true }, 'Clears the camp.', { gold: 0 }],
 ] as const)('%s, %s: the preview promises what the core pays', (faction, kind, more, line, paid) => {
@@ -87,21 +88,26 @@ it.each([
   expect(campClearLine(g.view, g.campAt, kind)).toBe(line);
   const { events } = g.client.endTurn({ 0: [{ type: 'MoveUnit', unit: g.archer.id, to: g.campAt }], 1: [], 2: [] });
   expect(events).toContainEqual(expect.objectContaining({ type: 'BarbarianCampCleared', unit: g.archer.id, ...paid, ...('food' in paid ? { food: expect.objectContaining(paid.food) } : {}) }));
+  expect(g.client.view(0).cities.some((c) => c.owner === 0 && hexEq(c.pos, g.campAt))).toBe(line.includes('founds'));
 });
 
 it('the touch preview names the camp and says what clearing it gives, above Confirm', () => {
   const g = game();
   const target = g.campAt;
-  setTapPreview({ unit: g.archer.id, seat: 0, turn: g.view.turn, mode: 'normal', target });
-  useMapTouch.setState({ touchInfo: { hex: target, placement: 'bottom', context: false } as never });
+  const orders: [] = [];
   function Cards() {
     const s = useGame();
-    const input = { view: g.view, ownSel: g.archer, seat: 0, mode: s.mode, orders: [], orderErrors: undefined, client: s.client, forecastTick: 0, pingMode: false, hover: null, dragTarget: null, shell: true };
+    const input = { view: g.view, ownSel: g.archer, seat: 0, mode: s.mode, orders, orderErrors: undefined, client: s.client, forecastTick: 0, pingMode: false, hover: null, dragTarget: null, shell: true };
     const preview = useMapPreview(input);
-    return <MapCards preview={preview} view={g.view} orders={[]} ownSel={g.archer} seat={0} mode={s.mode} hover={null} anchor={null} mouse={false} gesturing={false} tileHoverReady={false}
+    return <MapCards preview={preview} view={g.view} orders={orders} ownSel={g.archer} seat={0} mode={s.mode} hover={null} anchor={null} mouse={false} gesturing={false} tileHoverReady={false}
       inspectorRef={createRef()} lens="default" scoreUnit={null as never} siteAt={() => null as never} inspectedSite={null} canPing={false} clickHex={() => {}} confirmOrder={() => {}} />;
   }
   render(<Cards />);
+  // The tap comes once the map is up: mounting clears any open preview.
+  act(() => {
+    setTapPreview({ unit: g.archer.id, seat: 0, turn: g.view.turn, mode: 'normal', target });
+    useMapTouch.setState({ touchInfo: { hex: target, placement: 'bottom', context: false } });
+  });
   expect(screen.getByText('Move into the Barbarian camp')).toBeTruthy();
   const note = screen.getByTestId('camp-clear-note');
   expect(note.textContent).toMatch(/^Clears the camp for 50\s*Gold\.$/);
