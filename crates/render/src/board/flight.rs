@@ -8,7 +8,7 @@
 //!
 //! [`Idle::Own`]: super::idle::Idle
 use super::models::{Clip, Stand};
-use super::pack::Pack;
+use super::pack::{Level, Model, Pack};
 use super::{gpu, relief::smooth};
 use crate::noise::hash3;
 use glam::{Mat4, Vec3, vec3};
@@ -318,6 +318,110 @@ pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> O
     })
 }
 
+/// A bomb falls farther than this from its aircraft in a strike, in map units, and nothing that belongs to it goes so far.
+const LOOSE: f32 = 8.;
+
+/// The bones that leave the airframe in its strike.
+fn loose(pack: &Pack, corners: std::ops::Range<usize>, strike: &Clip) -> Vec<u8> {
+    let Some(bend) = &pack.bend else {
+        return vec![];
+    };
+    let at = |row: u16, bone: u32| {
+        read(&bend.poses[(u32::from(row) * bend.bones + bone) as usize * 12..])
+    };
+    (2..bend.bones)
+        .filter(|&bone| {
+            let own: Vec<Vec3> = (corners.clone())
+                .filter(|&k| u32::from(bend.holds[k].bones[0]) == bone)
+                .map(|k| pack.corners[k].position.into())
+                .collect();
+            let middle = own.iter().sum::<Vec3>() / own.len().max(1) as f32;
+            let strays = |row| {
+                let [part, frame] = [bone, 1].map(|b| at(row, b).transform_point3(middle));
+                part.distance(frame) > LOOSE
+            };
+            !own.is_empty() && (strike.first..strike.first + strike.count).any(strays)
+        })
+        .map(|bone| bone as u8)
+        .collect()
+}
+
+/// What of an aircraft flies: the same model without the stone and the rod that hold it up, and without bombs of its own.
+/// Those stop a little way under it, where the top of its stone would be, so the page draws the ones that reach the ground.
+///
+/// Nothing in the pack says which part is which. The stand is whatever hangs together with something on bone 0, and a bomb
+/// whatever leaves the airframe in a strike. Each level's triangles are put in order, what stays behind first, so that what
+/// flies is one run of them and one stroke to draw. `None` for a piece that never leaves its hex.
+pub fn aloft(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> Option<Model> {
+    craft(name).filter(|c| !c.lifts)?;
+    let mut model = pack.models.get(name.strip_prefix("unit-")?)?.clone();
+    for level in &mut model.levels {
+        let corners = level.corners.start as usize..level.corners.end as usize;
+        let order = level.indices.start as usize..level.indices.end as usize;
+        let loose = (clips.get("strike")).map_or(vec![], |c| loose(pack, corners.clone(), c));
+        let places: Vec<Vec3> = (pack.corners[corners.clone()].iter())
+            .map(|c| c.position.into())
+            .collect();
+        let parts = parts(&places, &pack.indices[order.clone()]);
+        let holds = &pack.bend.as_ref()?.holds[corners];
+        let held = |k: usize, by: &dyn Fn(u8) -> bool| {
+            let mut own = holds[k].bones.iter().zip(holds[k].shares);
+            own.any(|(&bone, share)| share > 0 && by(bone))
+        };
+        let stand: std::collections::BTreeSet<usize> = (0..places.len())
+            .filter(|&k| held(k, &|bone| bone == 0))
+            .map(|k| parts[k])
+            .collect();
+        let stays = |side: &[u16; 3]| {
+            stand.contains(&parts[usize::from(side[0])])
+                || side
+                    .iter()
+                    .all(|&k| !held(k.into(), &|bone| !loose.contains(&bone)))
+        };
+        let sides = pack.indices[order.clone()].as_chunks::<3>().0;
+        let (left, flies): (Vec<_>, Vec<_>) = sides.iter().copied().partition(stays);
+        let first = level.indices.start + 3 * left.len() as u32;
+        pack.indices[order].copy_from_slice([left, flies].concat().as_flattened());
+        *level = Level {
+            corners: level.corners.clone(),
+            indices: first..level.indices.end,
+        };
+    }
+    let whole = model.levels.iter().all(|l| !l.indices.is_empty());
+    whole.then_some(model)
+}
+
+/// An aircraft on its way through the air, as the page places it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    /// How high its stand would be over the sea.
+    pub height: f32,
+    /// Radians, its right wing down.
+    pub roll: f32,
+    /// From 0 to 1, how much of it shows as it comes and goes.
+    pub shown: f32,
+}
+
+/// How high over its stone an aircraft is held: it banks about itself, not about its missing stand.
+const HELD: f32 = 22.;
+/// The most that [`Stand::tip`] can say.
+const STEEPEST: f32 = 0.78;
+
+impl Air {
+    /// `Stand::tip` tips a boat a little and makes it as much larger. Made as much smaller again, that is a true turn.
+    pub fn put(&self, stand: &mut Stand) {
+        let roll = self.roll.clamp(-STEEPEST, STEEPEST);
+        let (s, c) = stand.turn.sin_cos();
+        let aside = HELD * stand.scale * roll.sin();
+        stand.at[0] += aside * c;
+        stand.at[1] += aside * s;
+        stand.at[2] = self.height + HELD * stand.scale * (1. - roll.cos());
+        stand.scale *= roll.cos();
+        stand.tip = [c, s].map(|k| (roll.tan() * k * f32::from(i16::MAX)).round() as i16);
+        stand.tint[3] = 128 + (127. * self.shown.clamp(0., 1.)).round() as u8;
+    }
+}
+
 /// Device pixels to a map unit where the lean begins to show. Farther off nobody could see it move.
 const NEAR: f32 = 0.6;
 
@@ -364,7 +468,16 @@ impl Flight {
 
     /// The discs of a piece that stands so. As much of each shows as is missing of its blades.
     pub fn discs(&self, id: u32, s: &Stand, seconds: f32) -> impl Iterator<Item = Disc> {
+        let [east, south] = s.tip.map(|t| f32::from(t) / f32::from(i16::MAX));
+        let tipped = Mat4::from_cols(
+            vec3(1., 0., east).extend(0.),
+            vec3(0., 1., south).extend(0.),
+            vec3(-east, -south, 1.).extend(0.),
+            glam::Vec4::W,
+        );
+        let there = f32::from(s.tint[3].saturating_sub(128)) / 127.;
         let place = Mat4::from_translation(s.at.into())
+            * tipped
             * Mat4::from_rotation_z(s.turn)
             * Mat4::from_scale(Vec3::splat(s.scale));
         let reach = self.craft.reach;
@@ -376,7 +489,7 @@ impl Flight {
                 let body = self.bone(bone_of_body(self.own, k), s);
                 let blades = self.bone(first + n, s);
                 let left = blades.x_axis.length() / body.x_axis.length().max(1e-3);
-                let shown = smooth(0., 1., 1. - left);
+                let shown = there * smooth(0., 1., 1. - left);
                 let m = place * body;
                 let other = if self.craft.lifts { Vec3::Y } else { Vec3::Z };
                 // Neighbours turn against each other, as they do on a real drone.
@@ -662,5 +775,111 @@ mod tests {
     #[test]
     fn far_off_it_asks_for_no_frames() {
         assert_eq!([NEAR, 1.25].map(rate), [0, 4]);
+    }
+
+    const AIRCRAFT: [&str; 7] = [
+        "biplane",
+        "fighter",
+        "bomber",
+        "jet-fighter",
+        "jet-bomber",
+        "stealth-fighter",
+        "stealth-bomber",
+    ];
+
+    /// In every aircraft's pack the stand and the bombs are found, and the whole airframe but nothing else flies.
+    #[test]
+    fn what_flies_is_the_airframe_without_its_stand_or_its_bombs() {
+        for piece in AIRCRAFT {
+            let name = format!("unit-{piece}");
+            let mut pack = Pack::read(&pack::files(&name)).unwrap();
+            let clips = serde_json::from_value(pack.manifest["clips"].clone()).unwrap_or_default();
+            prepare(&name, &mut pack, &clips);
+            let sides = |order: &[u16]| {
+                let mut all = order.as_chunks::<3>().0.to_vec();
+                all.sort_unstable();
+                all
+            };
+            let before = pack.indices.clone();
+            let model = aloft(&name, &mut pack, &clips).unwrap();
+            for (whole, flies) in pack.models[piece].levels.iter().zip(&model.levels) {
+                let run = whole.indices.start as usize..whole.indices.end as usize;
+                assert_eq!(
+                    sides(&pack.indices[run.clone()]),
+                    sides(&before[run]),
+                    "{piece}: a side is lost"
+                );
+                assert_eq!(flies.indices.end, whole.indices.end, "{piece}");
+                assert!(flies.indices.start > whole.indices.start, "{piece}");
+                let corners = whole.corners.start as usize..whole.corners.end as usize;
+                let loose = clips
+                    .get("strike")
+                    .map_or(vec![], |c| loose(&pack, corners, c));
+                assert_eq!(
+                    !loose.is_empty(),
+                    piece.ends_with("bomber"),
+                    "{piece}: {loose:?}"
+                );
+                let holds = &pack.bend.as_ref().unwrap().holds;
+                let used = |r: std::ops::Range<u32>| {
+                    pack.indices[r.start as usize..r.end as usize]
+                        .iter()
+                        .map(|&k| whole.corners.start as usize + usize::from(k))
+                };
+                for k in used(flies.indices.clone()) {
+                    let hold = &holds[k];
+                    let mut own = hold.bones.iter().zip(hold.shares).filter(|h| h.1 > 0);
+                    assert!(own.all(|(b, _)| *b != 0 && !loose.contains(b)), "{piece}");
+                }
+                for k in used(whole.indices.start..flies.indices.start) {
+                    let at = Vec3::from(pack.corners[k].position);
+                    let stand = at.z < 22.6 && at.truncate().length() < 13.5;
+                    assert!(
+                        stand || loose.contains(&holds[k].bones[0]),
+                        "{piece}: {at} stays behind"
+                    );
+                }
+            }
+        }
+        let clips = BTreeMap::new();
+        for piece in ["foot", "drones"] {
+            let name = format!("unit-{piece}");
+            let mut pack = Pack::read(&pack::files(&name)).unwrap();
+            assert!(aloft(&name, &mut pack, &clips).is_none(), "{piece}");
+        }
+    }
+
+    /// It keeps its shape and its middle keeps its place however far it banks, and its right wing goes down.
+    #[test]
+    fn an_aircraft_banks_about_itself() {
+        for turn in [0., 1.1, -2.6] {
+            for roll in [0., 0.5, -0.5] {
+                let mut stand = Stand::new([100., 40., 0.], turn, true);
+                let air = Air {
+                    height: 62.,
+                    roll,
+                    shown: 1.,
+                };
+                air.put(&mut stand);
+                assert!(!stand.fades());
+                let tip = stand.tip.map(|t| f32::from(t) / f32::from(i16::MAX));
+                // As models.wgsl puts a corner in its place.
+                let put = |p: Vec3| {
+                    let p = Mat4::from_rotation_z(stand.turn).transform_vector3(p * stand.scale);
+                    let up = p.z + tip[0] * p.x + tip[1] * p.y;
+                    vec3(p.x - tip[0] * p.z, p.y - tip[1] * p.z, up) + Vec3::from(stand.at)
+                };
+                let middle = put(vec3(0., 0., HELD));
+                assert!(middle.distance(vec3(100., 40., 62. + HELD)) < 0.02);
+                // Its nose is to the south at turn 0, and so its right wing to the west.
+                let [right, nose, top] = [-Vec3::X, Vec3::Y, Vec3::Z]
+                    .map(|d| put(vec3(0., 0., HELD) + d * 20.) - middle);
+                assert!((right.z + 20. * roll.sin()).abs() < 0.02, "{turn} {roll}");
+                for side in [right, nose, top] {
+                    assert!((side.length() - 20.).abs() < 0.02, "{turn} {roll}: {side}");
+                }
+                assert!(right.dot(top).abs() < 0.1 && nose.z.abs() < 0.02);
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@
 import { ARC, INTERCEPT_BURSTS, interceptImpacts, interceptPoses, rnd, type CombatPlan, type FxCapture, type FxClash, type FxDeath, type FxIntercept, type FxLoot, type FxShot, type Pt, type ShotKind } from './combatFx';
 import { AIR_HEIGHT, GUNPOWDER, HEAVY, PER_SHOT, airAt, cachedSprite, drawAircraft, drawInterceptLabel, drawLootAmount, drawPlane, drawRazed, drawTrail, easeOut, playFx, washDab, type AirShade, type FxView } from './combatFxDraw';
 import { airPlanImage } from '../unitArt';
+import { DROP_FROM } from './airFlights';
 import { MACHINES } from './unitPoses';
 import type { Rect } from './compass';
 import type { Terrain } from '../types';
@@ -322,10 +323,11 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
 
   function shot(s: FxShot) {
     const a = v.toScreen(s.from), b = v.toScreen(s.to), volley = s.kind === 'arrows' || s.kind === 'bolts' ? VOLLEY[s.kind] : null, n = volley ? volley[s.city ? 'wall' : 'n'] : PER_SHOT[s.kind], thick = share.get(s) ?? 1, on: Ground = s.atCity ? 'stone' : v.ground(s.to);
+    const plane = s.kind === 'bombs' ? v.plane?.(s, 'striker', t) : undefined, solid = !!plane?.solid;
     if (v.far) {
       // From the weapon, also where the piece stands beside the middle of its hex.
       const held = v.muzzle?.(s), out = held ?? { x: a.x, y: a.y - hp * 0.5 };
-      flying(s, out, b, held);
+      if (!solid) flying(s, out, b, held);
       if (GUNPOWDER.has(s.kind)) speck('smoke', s.seed + 9, s.launch, 800, { x: out.x + (b.x - out.x) * 0.12, y: out.y + (b.y - out.y) * 0.12 + hp * 0.14 }, 3, 0.34, 0.2, 0.85);
       wave(on, s.seed, s.launch + s.flight, b, thick, s.hit && BURSTS.has(s.kind));
       return;
@@ -393,7 +395,7 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       }
       if (s.kind === 'bombs') {
         // Bombs fall from the aircraft overhead, tipping nose down.
-        const drop = hp * AIR_HEIGHT * (1 - k * k), near = 0.35 + 0.65 * k;
+        const drop = (solid ? b.y - v.up(s.to, DROP_FROM).y : hp * AIR_HEIGHT) * (1 - k * k), near = 0.35 + 0.65 * k;
         stamp(softShadow(), end.x + hp * 0.5 * (1 - k), end.y, hp * 0.12 * (1.5 - 0.5 * k), hp * 0.06 * (1.5 - 0.5 * k), 0.55 * near);
         turned(shellSprite('bombs'), end.x, end.y - drop, mark * 0.19, 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
         continue;
@@ -430,7 +432,7 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
         }
       }
     }
-    if (s.kind === 'bombs') drawAircraft(ctx, s, t, b, hp, airShade);
+    if (s.kind === 'bombs' && !solid) drawAircraft(ctx, s, t, b, hp, airShade, plane?.share);
     if (volley) {
       // Nothing burns where an arrow strikes: a jolt of dust off the piece itself, or chips off a wall.
       const t0 = s.launch + s.flight;
@@ -514,16 +516,18 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
 
   function intercept(x: FxIntercept) {
     if (v.far) { const m = v.toScreen(x.meet); speck('soot', x.seed, x.tMeet, 700, m, 3, 0.38, 0.35, 0.8); drawInterceptLabel(ctx, x, t, v); return; }
-    const now = interceptPoses(x, t);
+    const now = interceptPoses(x, t), planes = { striker: v.plane?.(x, 'striker', t), fighter: v.plane?.(x, 'fighter', t) };
+    /** Where one is on screen, if this seat sees it there. */
+    const spot = (which: 'striker' | 'fighter') => { const own = planes[which], p = now[which]; return own && own.share <= 0 ? null : own?.solid ? own.at : p && airAt(p, v); };
+    const sAir = spot('striker'), fAir = spot('fighter');
     drawTrail(ctx, x, 'striker', t, v, x.seed);
     if (x.fighter) drawTrail(ctx, x, 'fighter', t, v, x.seed + 50);
     for (const [i, b] of INTERCEPT_BURSTS.entries()) {
       const t0 = x.tMeet + b;
-      if (t < t0 || t > t0 + 400 || !now.striker) continue;
-      const sAir = airAt(now.striker, v);
+      if (t < t0 || t > t0 + 400 || !sAir) continue;
       if (x.fighter) {
-        if (!now.fighter) continue;
-        const fAir = airAt(now.fighter, v), nose = { x: fAir.x + Math.cos(now.fighter.ang) * hp * 0.3, y: fAir.y + Math.sin(now.fighter.ang) * hp * 0.3 };
+        if (!now.fighter || !fAir) continue;
+        const nose = { x: fAir.x + Math.cos(now.fighter.ang) * hp * 0.3, y: fAir.y + Math.sin(now.fighter.ang) * hp * 0.3 };
         tracers(nose, sAir, t0, x.seed + i * 11);
         if (x.fighterHit && i > 0) { tracers(sAir, fAir, t0 + 120, x.seed + i * 13); glow(t0 + 290, fAir.x, fAir.y, hp * 0.12); }
       } else {
@@ -538,8 +542,10 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       }
       if (x.strikerHit && i > 0) glow(t0 + 170, sAir.x, sAir.y, hp * 0.13);
     }
-    if (x.fighter && now.fighter) drawPlane(ctx, x.fighter, now.fighter, v, airShade);
-    if (now.striker) drawPlane(ctx, x.striker, now.striker, v, airShade);
+    for (const which of ['fighter', 'striker'] as const) {
+      const pose = now[which], own = planes[which], craft = x[which];
+      if (craft && pose && !own?.solid) drawPlane(ctx, craft, own ? { ...pose, alpha: pose.alpha * own.share } : pose, v, airShade);
+    }
     for (const [k, im] of interceptImpacts(x).entries()) {
       const g = v.toScreen(im.at);
       burst(x.seed + k, im.t, v.ground(im.at), g.x, g.y, 1, true, 1, STILL);

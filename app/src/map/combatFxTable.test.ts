@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { CombatPlan, FxShot, Pt, ShotKind } from './combatFx';
+import type { CombatPlan, FxIntercept, FxShot, Pt, ShotKind } from './combatFx';
 import type { Ground } from './combatFxTable';
 import type { UnitView } from '../types';
 
@@ -29,7 +29,7 @@ const everything = () => plan({
 });
 
 /** Every call that `drawTableFx` makes at `t`, with the opacity and the line colour it is made with. */
-function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number; w: number; h: number }[]; far?: boolean; wet?: boolean; hexPx?: number; ground?: (p: Pt) => Ground; muzzle?: Pt & { tail?: boolean } } = {}) {
+function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number; w: number; h: number }[]; far?: boolean; wet?: boolean; hexPx?: number; ground?: (p: Pt) => Ground; muzzle?: Pt & { tail?: boolean }; plane?: { solid: boolean; share: number; at: Pt | null } } = {}) {
   const state: Record<string, unknown> = { globalAlpha: 1 }, out: { name: string; args: number[]; alpha: number; stroke: unknown }[] = [];
   const ctx = new Proxy({}, {
     get: (_, name: string) => (...args: number[]) => { out.push({ name, args, alpha: state.globalAlpha as number, stroke: state.strokeStyle }); return { width: 10 }; },
@@ -38,7 +38,7 @@ function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number
   const flat = (q: Pt) => ({ x: q.x, y: q.y * 0.77 });
   drawTableFx(ctx as unknown as CanvasRenderingContext2D, p, t, {
     toScreen: flat, up: (q, rise) => ({ x: q.x, y: q.y * 0.77 - rise * 0.64 }), ground: over.ground ?? (() => over.wet ? 'water' : 'earth'), plates: over.plates ?? [],
-    hexPx: over.hexPx ?? (over.far ? 12 : 45), far: over.far ?? false, w: 1440, h: 900, colorOf: () => '#123456', cityGround: () => ({ x: 260, y: 170 }), muzzle: () => over.muzzle ?? null,
+    hexPx: over.hexPx ?? (over.far ? 12 : 45), far: over.far ?? false, w: 1440, h: 900, colorOf: () => '#123456', cityGround: () => ({ x: 260, y: 170 }), muzzle: () => over.muzzle ?? null, ...(over.plane && { plane: () => over.plane! }),
   }, () => ({ x: 260, y: 200 }));
   return out;
 }
@@ -223,4 +223,27 @@ it('points an arrow along its path at the very moment it leaves a raised bow, to
     expect(now.point.y, `climbs ${side} ${hexPx}`).toBeLessThan(now.feathers.y);
     expect(Math.hypot(now.point.x - soon.point.x, now.point.y - soon.point.y), `steady ${side} ${hexPx}`).toBeLessThan(hexPx * 0.01);
   }
+});
+
+it('paints no sprite of an aircraft that is solid, and drops one set of bombs from it', () => {
+  const images = (t: number, plane?: { solid: boolean; share: number; at: Pt | null }) => calls(plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), t, { plane }).filter((c) => c.name === 'drawImage').length;
+  const solid = { solid: true, share: 1, at: { x: 200, y: 90 } }, painted = { solid: false, share: 1, at: null };
+  // Before the launch only the sprite and its shadow are there.
+  expect([images(900), images(900, painted), images(900, solid)]).toEqual([2, 2, 0]);
+  expect(images(1350, solid)).toBe(images(1350) - 2);
+  expect(images(1350, solid)).toBeGreaterThan(0);
+});
+
+it('follows the solid aircraft of an interception with its smoke and fire, and paints neither of them', () => {
+  const x = { striker: 'JetBomber', fighter: 'Fighter', strikerId: 1, fighterId: 2, strikerFrom: { x: 100, y: 200 }, base: { x: 420, y: 200 }, meet: { x: 300, y: 200 }, meetHex: { q: 4, r: 3 }, t0: 0, tMeet: 1500, tOut: 2450,
+    strikerHit: true, fighterHit: false, strikerDown: true, fighterDown: false, strikerMine: true, fighterMine: false, seed: 5 } as FxIntercept;
+  const draw = (t: number, plane?: { solid: boolean; share: number; at: Pt | null }) => calls(plan({ intercepts: [x] }), t, { plane });
+  const count = (t: number, plane?: Parameters<typeof draw>[1]) => draw(t, plane).filter((c) => c.name === 'drawImage').length;
+  // Before they meet nothing smokes or burns.
+  expect([count(1450), count(1450, { solid: true, share: 1, at: { x: 5, y: 5 } })]).toEqual([4, 0]);
+  const at = { x: -4000, y: -4000 }, streaks = draw(1560, { solid: true, share: 1, at }).filter((c) => c.name === 'lineTo');
+  expect(streaks.length).toBeGreaterThan(0);
+  for (const s of streaks) expect(Math.hypot(s.args[0] - at.x, s.args[1] - at.y)).toBeLessThan(60);
+  // What this seat may not see leaves no trace.
+  expect(draw(1560, { solid: true, share: 0, at }).filter((c) => c.name === 'lineTo')).toEqual([]);
 });

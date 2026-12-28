@@ -25,14 +25,16 @@ pub struct Stand {
     /// The owner's colour, then how far it is from the first pose to the second, or for a model without poses how much of
     /// its look it takes from the ground.
     pub owner: [u8; 4],
-    /// Multiplies its paint, 128 for no change. Then 255 in sight, 0 for what is only remembered.
+    /// Multiplies its paint, 128 for no change. Then 255 in sight, 0 for what is only remembered, and from 128 up to 254 how
+    /// much shows of an aircraft that comes or goes (`flight::Air`).
     pub tint: [u8; 4],
     /// The weight of its standing under a clip, how far through that it is, 0, and which rows hold it: 0 pose zero, 1 the
     /// breath in the last two, more an `idle` clip of so many (`idle::Idle::under`). On the field gun the last three bytes
     /// instead carry the wheel interpolation and its two rows, independent of the crew.
     /// What grows has the wind here instead (`wind::give`), and a land work how far its parts are (`works::moved`).
     pub blend: [u8; 4],
-    /// How much higher it lies for each unit east and south of its foot, for a boat on the swell (`afloat::ride`).
+    /// How much higher it lies for each unit east and south of its foot, for a boat on the swell (`afloat::ride`) or an
+    /// aircraft that banks (`flight::Air`).
     pub tip: [i16; 2],
 }
 
@@ -48,6 +50,11 @@ impl Stand {
             owner: [128, 128, 128, 0],
             tint: [128, 128, 128, if seen { 255 } else { 0 }],
         }
+    }
+
+    /// Whether it is only half there.
+    pub fn fades(&self) -> bool {
+        (128..255).contains(&self.tint[3])
     }
 }
 
@@ -101,6 +108,8 @@ pub struct Loaded {
     pub clips: BTreeMap<String, Clip>,
     pub idle: Option<Idle>,
     pub flight: Option<Flight>,
+    /// What of it leaves its stand (`flight::aloft`).
+    pub aloft: Option<Model>,
     pub base: Option<Base>,
     corners: Buffer,
     order: Buffer,
@@ -117,15 +126,17 @@ pub struct Models {
     halve: RenderPipeline,
     /// Still, then bending, each for the eye and for the sun.
     pipes: [[RenderPipeline; 2]; 2],
+    /// Bending and half there, for the eye.
+    fading: RenderPipeline,
     packs: Vec<Loaded>,
     names: BTreeMap<String, usize>,
 }
 
-/// One frame's rows, for the eye or for the sun: for each pack, model level and all that take it.
+/// One frame's rows, for the eye or for the sun: for each pack, model level and all that take it. Those half there are apart.
 #[derive(Default)]
 pub struct Crowd {
-    lists: BTreeMap<(usize, u32), (Level, Vec<Stand>)>,
-    draws: Vec<(usize, Level, std::ops::Range<u32>)>,
+    lists: BTreeMap<(bool, usize, u32), (Level, Vec<Stand>)>,
+    draws: Vec<(bool, usize, Level, std::ops::Range<u32>)>,
     rows: Rows,
 }
 
@@ -135,13 +146,21 @@ impl Crowd {
         self.draws.is_empty()
     }
 
+    /// Of each stroke whether it is half there, and its indices.
+    #[cfg(test)]
+    pub fn strokes(&self) -> Vec<(bool, std::ops::Range<u32>)> {
+        (self.draws.iter())
+            .map(|d| (d.0, d.2.indices.clone()))
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.lists.values_mut().for_each(|l| l.1.clear());
     }
 
     /// `pack` is its number in [`Models::find`].
     pub fn add(&mut self, pack: usize, level: &Level, stand: Stand) {
-        let key = (pack, level.indices.start);
+        let key = (stand.fades(), pack, level.indices.start);
         let list = self
             .lists
             .entry(key)
@@ -156,12 +175,12 @@ impl Crowd {
     pub fn send(&mut self, d: &Device, q: &Queue) {
         self.draws.clear();
         let mut all: Vec<Stand> = Vec::new();
-        for ((pack, _), (level, list)) in &self.lists {
+        for ((fades, pack, _), (level, list)) in &self.lists {
             if !list.is_empty() {
                 let from = all.len() as u32;
                 all.extend(list);
                 self.draws
-                    .push((*pack, level.clone(), from..all.len() as u32));
+                    .push((*fades, *pack, level.clone(), from..all.len() as u32));
             }
         }
         self.rows.set(d, q, &all);
@@ -226,7 +245,8 @@ impl Models {
         );
         let still = [corners.clone(), stands.clone()];
         let bending = [corners, stands, holds];
-        let pipe = |vertex, sun: bool, buffers| {
+        let pipe = |vertex, into: Into, buffers| {
+            let sun = into == Into::Sun;
             let draw = Draw {
                 module: &module,
                 groups: &[
@@ -240,19 +260,20 @@ impl Models {
                 buffers,
                 strip: false,
             };
-            draw.pipeline(d, if sun { Into::Sun } else { Into::Picture })
+            draw.pipeline(d, into)
         };
         Self {
             pipes: [
                 [
-                    pipe("still", false, &still),
-                    pipe("still_sun", true, &still),
+                    pipe("still", Into::Picture, &still),
+                    pipe("still_sun", Into::Sun, &still),
                 ],
                 [
-                    pipe("bending", false, &bending),
-                    pipe("bending_sun", true, &bending),
+                    pipe("bending", Into::Picture, &bending),
+                    pipe("bending_sun", Into::Sun, &bending),
                 ],
             ],
+            fading: pipe("bending", Into::Fading, &bending),
             halve: halver.pipeline(d, TextureFormat::Rgba8UnormSrgb),
             halver,
             layout,
@@ -295,6 +316,7 @@ impl Models {
             super::march::prepare(name, bend, clip);
         }
         let flight = flight::prepare(name, &mut pack, &clips);
+        let aloft = flight::aloft(name, &mut pack, &clips);
         let idle = match (clips.get("idle"), &mut pack.bend) {
             (None, Some(_)) if flight.is_some() => flight.as_ref().map(|f| Idle::Own(f.clip)),
             // The gun's crew has no room for it in `Stand::blend`.
@@ -350,6 +372,7 @@ impl Models {
         let loaded = Loaded {
             idle,
             flight,
+            aloft,
             clips,
             base,
             corners: make(bytemuck::cast_slice(&pack.corners), BufferUsages::VERTEX),
@@ -458,6 +481,7 @@ impl Models {
             clips: BTreeMap::new(),
             idle: Default::default(),
             flight: None,
+            aloft: None,
             base: None,
             corners: buffer(
                 d,
@@ -491,13 +515,37 @@ impl Models {
     }
 
     pub fn draw(&self, pass: &mut RenderPass, crowd: &Crowd, sun: bool, ground: &[BindGroup; 2]) {
-        let Some(rows) = crowd.rows.get() else { return };
+        self.draw_those(pass, crowd, ground, false, |bends| {
+            &self.pipes[usize::from(bends)][usize::from(sun)]
+        });
+    }
+
+    /// Those half there, once everything they may cover is drawn.
+    pub fn draw_fading(&self, pass: &mut RenderPass, crowd: &Crowd, ground: &[BindGroup; 2]) {
+        self.draw_those(pass, crowd, ground, true, |_| &self.fading);
+    }
+
+    fn draw_those<'a>(
+        &self,
+        pass: &mut RenderPass,
+        crowd: &Crowd,
+        ground: &[BindGroup; 2],
+        fading: bool,
+        pipe: impl Fn(bool) -> &'a RenderPipeline,
+    ) {
+        let Some(rows) = crowd
+            .rows
+            .get()
+            .filter(|_| crowd.draws.iter().any(|d| d.0 == fading))
+        else {
+            return;
+        };
         pass.set_bind_group(1, &ground[0], &[]);
         pass.set_bind_group(2, &ground[1], &[]);
         pass.set_vertex_buffer(1, rows.slice(..));
-        for (pack, level, stands) in &crowd.draws {
+        for (_, pack, level, stands) in crowd.draws.iter().filter(|d| d.0 == fading) {
             let p = &self.packs[*pack];
-            pass.set_pipeline(&self.pipes[usize::from(p.holds.is_some())][usize::from(sun)]);
+            pass.set_pipeline(pipe(p.holds.is_some()));
             pass.set_bind_group(3, &p.group, &[]);
             pass.set_vertex_buffer(0, p.corners.slice(..));
             if let Some(holds) = &p.holds {

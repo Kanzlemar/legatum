@@ -1,0 +1,148 @@
+import { pixelToHex, tileIndex } from '../hex';
+import type { PlayerView, UnitKind, UnitView } from '../types';
+import { AIR_CRAFT, craftOfEra, FIGHTER_CLIMB_MS, FIGHTER_HOME_MS, interceptPoses, INTERCEPT_FALL_MS, INTERCEPT_LEAVE_MS, rnd, TURN_MS, type CombatPlan, type Craft, type FxIntercept, type FxShot, type Pt } from './combatFx';
+import { aircraftPassProgress } from './combatFxDraw';
+import { HEX_SIZE } from './grid';
+
+// The solid aircraft of a fight on the 3D map: which fly, and where each is at a moment. They fly the painted sprites' ways on the sprites' own
+// clock. Every aircraft is one flyer however often it meets somebody, so it is never in two places.
+
+/** How high the missing stand of an aircraft is over the sea when it cruises, in world units: over every peak and town. */
+const CRUISE = 62;
+/** How high over the foot of that stand its middle is. */
+const HELD = 22;
+/** Share of a strike at which it lets go. */
+const RELEASE = 0.35;
+const STRIKE_MS = 1000;
+/** How long it takes to get from the end of one encounter into the next. */
+const JOIN_MS = 350;
+/** A strike's way over the ground, as long as the sprite's. It comes round onto its target and turns off again, each over this share of it. */
+const RUN = HEX_SIZE * 5.5, SWING = 0.38, ASIDE = HEX_SIZE * 0.6, BANK = 0.55, DIVE = 16;
+
+export type AirRole = 'striker' | 'fighter';
+/** An aircraft at one moment: over which point, how high its stand would be, its nose (0 south, as a piece faces), its bank and how much of it shows. */
+export interface AirSpot extends Pt { height: number; heading: number; roll: number; alpha: number; clip: 'cruise' | 'strike' | 'fall'; share: number }
+interface Leg { of: FxShot | FxIntercept; role: AirRole; from: number; out: number; to: number; down: boolean; anchors: Pt[]; at(t: number): AirSpot | null }
+export interface Flyer { id: number; plane: number; craft: Craft; owner: number; legs: Leg[] }
+
+const clamp = (k: number) => Math.max(0, Math.min(1, k));
+const smooth = (k: number) => { const c = clamp(k); return c * c * (3 - 2 * c); };
+/** The nose of a piece whose sprite points along `ang`. */
+const nose = (ang: number) => ang - Math.PI / 2;
+/** From one heading to another, the short way round. */
+const turned = (a: number, b: number, k: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
+const strikeAt = (t: number, at: number): Pick<AirSpot, 'clip' | 'share'> => {
+  const share = RELEASE + (t - at) / STRIKE_MS;
+  return share > 0 && share < 1 ? { clip: 'strike', share } : { clip: 'cruise', share: 0 };
+};
+
+/** An air strike: it banks round onto the line to its target, lets go over it, and pulls up and away. */
+function pass(s: FxShot): Leg {
+  const half = s.flight * 1.3, far = Math.hypot(s.to.x - s.from.x, s.to.y - s.from.y) || 1;
+  const u = { x: (s.to.x - s.from.x) / far, y: (s.to.y - s.from.y) / far }, side = rnd(s.seed, 11) < 0.5 ? -1 : 1;
+  const turns = (k: number) => [Math.max(0, 1 - k / SWING), Math.max(0, 1 - (1 - k) / SWING)] as const;
+  const over = (k: number): Pt => {
+    const [a, b] = turns(k), along = RUN * (k - 0.5), off = side * ASIDE * (a ** 3 + b ** 3);
+    return { x: s.to.x + u.x * along - u.y * off, y: s.to.y + u.y * along + u.x * off };
+  };
+  return { of: s, role: 'striker', from: s.launch - half, out: s.launch + half, to: s.launch + half, down: false, anchors: [s.to, s.from], at: (t) => {
+    const k = aircraftPassProgress(s, t);
+    if (k == null) return null;
+    const p = over(k), q = over(k + 1e-3), [a, b] = turns(k);
+    return { ...p, height: CRUISE + DIVE * (a * a + b * b), heading: nose(Math.atan2(q.y - p.y, q.x - p.x)), roll: side * BANK * (a + b), alpha: Math.min(1, k * 6, (1 - k) * 6), ...strikeAt(t, s.launch) };
+  } };
+}
+
+/** One of the two in an interception. */
+function met(x: FxIntercept, role: AirRole): Leg {
+  const fighter = role === 'fighter', down = fighter ? x.fighterDown : x.strikerDown;
+  return { of: x, role, from: fighter ? x.tMeet - FIGHTER_CLIMB_MS : x.t0, out: x.tOut,
+    to: x.tOut + (down ? INTERCEPT_FALL_MS : fighter ? FIGHTER_HOME_MS : TURN_MS + INTERCEPT_LEAVE_MS), down, anchors: [x.meet, fighter ? x.base : x.strikerFrom],
+    at: (t) => {
+      const p = interceptPoses(x, t)[role];
+      if (!p) return null;
+      const falls = down && t > x.tOut, aimed = t > x.tOut && interceptPoses(x, x.tOut)[role];
+      return { x: p.x, y: p.y, height: CRUISE * p.alt, heading: nose(aimed ? turned(aimed.ang, p.ang, smooth((t - x.tOut) / JOIN_MS)) : p.ang), alpha: p.alpha,
+        // Its pack has the whole tumble of a fall.
+        roll: falls ? 0 : p.roll, ...falls ? { clip: 'fall', share: (t - x.tOut) / INTERCEPT_FALL_MS } : fighter || x.dogfight ? strikeAt(t, x.tMeet) : { clip: 'cruise', share: 0 } } as AirSpot;
+    } };
+}
+
+const known = new WeakMap<CombatPlan, Flyer[]>();
+/** Everyone in the air in a fight, each once, with what he does in the order he does it. */
+export function flyersOf(plan: CombatPlan): Flyer[] {
+  let all = known.get(plan);
+  if (all) return all;
+  const byPlane = new Map<number, Flyer>();
+  const add = (plane: number, craft: Craft, owner: number, leg: Leg) => {
+    // One this seat cannot name is a stranger in each of its fights. The numbers are far above those of the units.
+    const id = plane >= 0 ? 0x80000000 + plane : 0xc0000000 + leg.of.seed * 2 + Number(leg.role === 'fighter');
+    const own = byPlane.get(id);
+    if (own) own.legs.push(leg);
+    else byPlane.set(id, { id, plane, craft, owner, legs: [leg] });
+  };
+  for (const s of plan.shots) if (s.kind === 'bombs' && s.flight > 0) add(s.shooter ?? -1, s.craft ?? 'Bomber', s.owner ?? -1, pass(s));
+  for (const x of plan.intercepts) {
+    add(x.strikerId, x.striker, x.strikerOwner ?? -1, met(x, 'striker'));
+    if (x.fighter) add(x.fighterId, x.fighter, x.fighterOwner ?? -1, met(x, 'fighter'));
+  }
+  all = [...byPlane.values()];
+  for (const f of all) {
+    f.legs.sort((a, b) => a.from - b.from);
+    // Nobody flies again who was shot down.
+    const last = f.legs.findIndex((l) => l.down);
+    if (last >= 0) f.legs.length = last + 1;
+  }
+  known.set(plan, all);
+  return all;
+}
+export const flyerOf = (plan: CombatPlan, of: FxShot | FxIntercept, role: AirRole) => flyersOf(plan).find((f) => f.legs.some((l) => l.of === of && l.role === role));
+
+/** Where one is at `t`, and what it is about there. It sees one encounter through and then goes over into the next. */
+export function flying(f: Flyer, t: number): { spot: AirSpot; leg: Leg } | null {
+  let on: Leg | undefined, before: Leg | undefined, since = 0;
+  for (const leg of f.legs) {
+    const from = on ? Math.max(leg.from, Math.min(on.out, leg.out)) : leg.from;
+    if (t < from) break;
+    [before, on, since] = [on, leg, from];
+  }
+  const spot = on?.at(t);
+  if (!on || !spot) return null;
+  const last = before && since < before.to ? before.at(Math.min(t, before.to)) : null, k = smooth((t - since) / JOIN_MS);
+  if (!last || k >= 1) return { spot, leg: on };
+  const mix = (a: number, b: number) => a + (b - a) * k;
+  return { leg: on, spot: { ...spot, x: mix(last.x, spot.x), y: mix(last.y, spot.y), height: mix(last.height, spot.height), heading: turned(last.heading, spot.heading, k), roll: mix(last.roll, spot.roll), alpha: mix(last.alpha, spot.alpha) } };
+}
+/** Whether this aircraft is out in the fight on screen. */
+export const isOut = (plan: CombatPlan, plane: number, t: number) => flyersOf(plan).some((f) => f.plane === plane && flying(f, t) !== null);
+
+const tileAt = (view: PlayerView, p: Pt) => {
+  const i = tileIndex(pixelToHex(p.x, p.y, HEX_SIZE), view.width, view.height);
+  return view.tiles[i]?.visible ? i : -1;
+};
+/** The tile a flyer is drawn on, -1 for nowhere, and how much of him this seat sees: all of its own team's, and a rival only over land in sight. */
+export function sighted(view: PlayerView, f: Flyer, { spot, leg }: { spot: AirSpot; leg: Leg }): { home: number; share: number } {
+  const home = [spot, ...leg.anchors].map((p) => tileAt(view, p)).find((i) => i >= 0) ?? -1;
+  const team = view.players.find((p) => p.id === f.owner)?.team;
+  if (home < 0) return { home, share: 0 };
+  if (f.owner === view.me || team !== undefined && team === view.team) return { home, share: 1 };
+  const x = -Math.sin(spot.heading), y = Math.cos(spot.heading);
+  const near = [-0.5, -0.25, 0, 0.25, 0.5].filter((k) => tileAt(view, { x: spot.x + x * k * HEX_SIZE, y: spot.y + y * k * HEX_SIZE }) >= 0).length;
+  return { home, share: near / 5 };
+}
+
+/** How it is drawn this frame: a solid one, or the sprite because its pack is not here, and how much of it shows for what this seat sees. */
+export interface AirLook { solid: boolean; share: number }
+/** How high the middle of an aircraft is. */
+export const middleOf = (spot: AirSpot) => spot.height + HELD;
+/** The same over the target of a strike as it lets go. */
+export const DROP_FROM = CRUISE + HELD;
+
+export const asPiece = (f: Flyer): UnitView => ({ id: f.id, owner: f.owner, kind: f.craft as UnitKind, pos: pixelToHex(f.legs[0].anchors[0].x, f.legs[0].anchors[0].y, HEX_SIZE), hp: 100, military: true }) as UnitView;
+
+/** The packs of the aircraft that this seat will probably see fly: its own, a rival's it knows of, and those of a rival's age. */
+export function airPacks(view: PlayerView): string[] {
+  const kinds = new Set<string | null | undefined>([...view.aircraft ?? [], ...view.air_contacts ?? [], ...view.air_sightings ?? []].map((a) => a.kind));
+  for (const p of view.players) if (p.id !== view.me) for (const kind of craftOfEra(p.era ?? 1)) kinds.add(kind);
+  return AIR_CRAFT.filter((k) => kinds.has(k)).map((k) => `unit-${k.replace(/(?<=.)[A-Z]/g, '-$&').toLowerCase()}`);
+}

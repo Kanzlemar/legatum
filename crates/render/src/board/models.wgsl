@@ -42,11 +42,12 @@ struct Stand {
     // The owner's colour, then how far it is from the first row to the second. What doesn't bend has no rows, and takes
     // this much of its look from the ground instead.
     @location(9) owner: vec4f,
-    // Multiplies its paint, half for no change. Then 1 in sight, 0 for what is only remembered.
+    // Multiplies its paint, half for no change. Then 1 in sight, 0 for what is only remembered, and in between how much
+    // shows of an aircraft that comes or goes (`flight::Air`).
     @location(10) tint: vec4f,
     // What doesn't bend has the wind here (`wind::give`), or how far a work's parts are (`works::moved`).
     @location(11) blend: vec4u,
-    // How a boat tips on the swell (`afloat::ride`).
+    // How a boat tips on the swell (`afloat::ride`), or an aircraft banks (`flight::Air`).
     @location(12) tip: vec2f,
 }
 struct Solid {
@@ -295,6 +296,7 @@ fn stirred(own: vec3f, mark: f32, p: vec3f, pixel: f32) -> vec3f {
     if v.fires == TREE || v.fires == PROP { veil = fogs_on_growth(v.p,v.foot); }
     if v.fires == PLOT { veil = vec2(fog_on_plot(v.p-v.foot,v.p.xy)); }
     let color = shade+fire*(1.-shade);
+    if v.fires == 0u && v.tint.w > .5 && v.tint.w < 1. { return vec4(color,(v.tint.w*255.-128.)/127.); }
     if veil.x == 0. { return vec4(mark.rgb+color*(1.-mark.a),1.); }
     // What fog lies there only while land just found comes out of it goes under the mark, and what stays goes over it.
     let away = fog(v.p);
