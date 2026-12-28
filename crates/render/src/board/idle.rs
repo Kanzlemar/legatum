@@ -281,7 +281,8 @@ mod tests {
                     // The stone's top is at 2.77. The foot's bone never moves, and every sole now hangs on it alone, so
                     // they give next to nothing. The bound leaves room for a sole that hangs partly on the shin: 0.28
                     // is under 0.7 pixels at the closest zoom, 2.4.
-                    let sole = feet.contains(&b.holds[at].bones[0].into()) && corner.position[2] < 3.6;
+                    let sole =
+                        feet.contains(&b.holds[at].bones[0].into()) && corner.position[2] < 3.6;
                     assert!(!sole || off < 0.28, "{piece} row {row}: {off}");
                     assert!(b.holds[at].bones[0] != 0 || off < 1e-3);
                 }
