@@ -3,7 +3,7 @@ import { tileIndex } from '../hex';
 import { neighborIndex } from './grid';
 import { GROUND_KINDS, openGround, type GroundTextureKind } from './groundTerrain';
 import { ShoreField } from './shoreField';
-import { improvementPacket, landmarkPacket, sitePacket } from './improvementPacket';
+import { fishPacket, improvementPacket, landmarkPacket, sitePacket } from './improvementPacket';
 import { unitPoser } from './unitPoses';
 import type { RenderInput } from './render';
 import { TablePage, type PageHost } from './tablePage';
@@ -29,6 +29,7 @@ interface WebMap extends TableRenderer, PageHost {
   update_improvements(works: string): void;
   update_sites(sites: string): void;
   update_landmarks(landmarks: string): void;
+  update_fish(tiles: string): void;
   /** The tiles whose built wonder stands solid. */
   landmarks(): Uint32Array;
   /** The tiles whose land work, camp or ruin stands solid. */
@@ -48,7 +49,6 @@ interface WebMap extends TableRenderer, PageHost {
   get_ready(): boolean;
   draw_view(width: number, height: number, seconds: number): boolean;
   painting(): boolean;
-  gliding(): boolean;
   ambient(): number;
   busy(): boolean;
   /** The GPU still works on a frame. */
@@ -86,12 +86,18 @@ function borders({ view: { tiles, width, height }, moments }: RenderInput) {
 }
 
 /** The form of all the packets: `FORMAT` in crates/render/src/board/packets.rs. Whoever changes what one of them holds raises both together. */
-const FORMAT = 4;
+const FORMAT = 5;
 
-// Matches legatum_render::board::packets::Sight. Only terrain and fog
-// cross this boundary. Unknown tiles have no fields to inspect or serialize.
+/** Surface resources drawn by the 3D board (format 5 `resources` allow-list). */
+const DRAWN_RESOURCES: ReadonlySet<string> = new Set(['Stone', 'Copper', 'Iron', 'Coal', 'Niter', 'Silicon']);
+/** Drawn resources limited to tiles currently in sight (never remembered fog); ready for live-only kinds like Fish. */
+const LIVE_ONLY_RESOURCES: ReadonlySet<string> = new Set();
+
+// Matches legatum_render::board::packets::Sight. Only terrain, fog, wonders, and
+// seat-visible drawn resources cross this boundary. Unknown tiles have no fields to inspect or serialize.
 export function terrainRevision(view: RenderInput['view']): string {
   const wonders: [number, string][] = [];
+  const resources: [number, string][] = [];
   return JSON.stringify({
     format: FORMAT,
     seat: view.me,
@@ -99,9 +105,13 @@ export function terrainRevision(view: RenderInput['view']): string {
     tiles: view.tiles.map((t, i) => {
       if (!t.explored) return null;
       if (t.wonder) wonders.push([i, t.wonder]);
+      if (t.resource && DRAWN_RESOURCES.has(t.resource) && (!LIVE_ONLY_RESOURCES.has(t.resource) || t.visible)) {
+        resources.push([i, t.resource]);
+      }
       return [t.terrain, t.visible, edges(t.river ?? 0)];
     }),
     ...(wonders.length ? {wonders} : {}),
+    ...(resources.length ? {resources} : {}),
   });
 }
 
@@ -318,7 +328,7 @@ export async function createMapSurface(
     uploaded = undefined;
     sent = { seat, packets: held };
     const changed = (method: string, packet: string) => held.get(method) !== packet && !!held.set(method, packet);
-    const put = (method: 'update' | 'update_cities' | 'update_improvements' | 'update_sites' | 'update_landmarks', packet: string) => { if (changed(method, packet)) map[method](packet); };
+    const put = (method: 'update' | 'update_cities' | 'update_improvements' | 'update_sites' | 'update_landmarks' | 'update_fish', packet: string) => { if (changed(method, packet)) map[method](packet); };
     const land = last?.tiles !== view.tiles || !held.size;
     if (land) put('update', terrainRevision(view));
     // Every town the seat knows bends the rivers beside it, in sight or remembered.
@@ -333,6 +343,7 @@ export async function createMapSurface(
     put('update_improvements', JSON.stringify([view.me, improvementPacket(view)]));
     put('update_sites', JSON.stringify([view.me, sitePacket(view)]));
     put('update_landmarks', JSON.stringify([view.me, landmarkPacket(view)]));
+    if (land) put('update_fish', JSON.stringify([view.me, fishPacket(view)]));
     if (land) {
       const roads = Uint8Array.from(view.tiles, (t) => t.explored ? edges(t.road ?? 0) : 0);
       if (changed('update_roads', String(roads))) map.update_roads(roads);
@@ -401,7 +412,7 @@ export async function createMapSurface(
       last = input.reducedMotion ? undefined : time;
       board.ambient = input.reducedMotion ? 0 : map.ambient();
       shown = true;
-      if (settling || map.painting() || map.gliding()) redraw();
+      if (settling || map.painting()) redraw();
       if (whole || !map.painting() && map.packs_wanted().every((name) => fails.has(name))) whole++;
       input.modeledCities = towns;
       input.modeledImprovements = works;

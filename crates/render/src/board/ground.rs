@@ -45,7 +45,7 @@ pub struct Ground {
     grounds: Texture,
     wonders: Texture,
     yards: Texture,
-    store: Texture,
+    pub store: Texture,
     ready: Texture,
     sheet: Texture,
     marks: Texture,
@@ -62,16 +62,15 @@ pub struct Ground {
 struct Pipes {
     ground: RenderPipeline,
     ground_sun: RenderPipeline,
-    cut: RenderPipeline,
-    cut_sun: RenderPipeline,
-    table: RenderPipeline,
+    skirt: RenderPipeline,
+    floor: RenderPipeline,
 }
 
-/// One frame's hexes at each fineness, then the board's cut sides, for the eye or for the sun.
+/// One frame's hexes at each fineness, then the sides of them that face the unknown, for the eye or for the sun.
 #[derive(Default)]
 pub struct Shown {
     pub hexes: [Rows; 3],
-    pub cuts: Rows,
+    pub open: Rows,
 }
 
 fn data(d: &Device, label: &str, size: [u32; 2], format: TextureFormat) -> Texture {
@@ -161,7 +160,11 @@ impl Ground {
             ),
             gpu::layout(d, &[gpu::float(D2Array), gpu::INTEGER, gpu::float(D2)]),
         ];
-        let parts = [include_str!("light.wgsl"), include_str!("ground.wgsl")];
+        let parts = [
+            include_str!("light.wgsl"),
+            include_str!("ground.wgsl"),
+            include_str!("water.wgsl"),
+        ];
         let module = gpu::module(d, "ground", &parts);
         let row = |array_stride, step_mode, attributes| wgpu::VertexBufferLayout {
             array_stride,
@@ -202,14 +205,12 @@ impl Ground {
         let pipes = Pipes {
             ground: draw("ground", Some("ground_color"), &hexes, false),
             ground_sun: unlit("ground_sun", None, &hexes, false, Into::Sun),
-            cut: draw("cut", Some("cut_color"), &edges, true),
-            cut_sun: unlit("cut_sun", None, &edges, true, Into::Sun),
-            table: draw("table", Some("table_color"), &[], true),
+            skirt: draw("skirt", Some("veil_color"), &edges, true),
+            floor: draw("floor_of_fog", Some("veil_color"), &[], true),
         };
         let page = unlit("page", Some("paint_page"), &spots, true, Into::Flat(plain));
         let halver = Halver::new(d);
         let small = |label, format| data(d, label, [1, 1], format);
-        let [across, down, deep] = pages::GRID;
         let layers = GROUNDS.len() as u32;
         let sheet = Picture {
             label: "page sheet",
@@ -234,13 +235,8 @@ impl Ground {
                 TextureFormat::Rgba8UnormSrgb,
             ),
             wonders: small("wonders", TextureFormat::Rgba8UnormSrgb),
-            yards: small("yards", TextureFormat::Rg8Unorm),
-            store: paint(
-                "stored ground",
-                [across * PAGE, down * PAGE, deep],
-                PAGE_LEVELS,
-                plain,
-            ),
+            yards: small("yards", TextureFormat::Rgba8Unorm),
+            store: paint("stored ground", [1, 1, 1], 1, plain),
             ready: small("page table", TextureFormat::Rgba8Uint),
             sheet: sheet.make(d),
             marks: paint("page marks", [1, 1, 1], 1, plain),
@@ -259,6 +255,18 @@ impl Ground {
     pub fn resize(&mut self, d: &Device, land: &Land, size: [i32; 2]) {
         // The last player's shores are not this one's to see.
         self.shore = data(d, "shores", [1, 1], TextureFormat::Rgba8Unorm);
+        // Nor is their paint: a steep place's reading can reach just past its own page, into one not painted yet.
+        self.store.destroy();
+        let [across, down, deep] = pages::GRID;
+        let store = Picture {
+            label: "stored ground",
+            size: [across * PAGE, down * PAGE, deep],
+            mips: PAGE_LEVELS,
+            samples: 1,
+            format: TextureFormat::Rgba8Unorm,
+            usage: PAINT,
+        };
+        self.store = store.make(d);
         let [w, h] = land.grid.map(|v| v as u32);
         self.heights = data(d, "heights", [w, h], TextureFormat::R16Float);
         let lay = Picture {
@@ -409,7 +417,7 @@ impl Ground {
     }
 
     /// Take the maps of the ground round each land work, a layer each.
-    pub fn yards(&mut self, d: &Device, q: &Queue, maps: &[[u8; 2]]) {
+    pub fn yards(&mut self, d: &Device, q: &Queue, maps: &[[u8; 4]]) {
         let side = super::works::YARD;
         let size = [side, side, maps.len() as u32 / (side * side)];
         let yards = Picture {
@@ -417,13 +425,13 @@ impl Ground {
             size,
             mips: 1,
             samples: 1,
-            format: TextureFormat::Rg8Unorm,
+            format: TextureFormat::Rgba8Unorm,
             usage: DATA,
         }
         .make(d);
         let rows = wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(2 * side),
+            bytes_per_row: Some(4 * side),
             rows_per_image: Some(side),
         };
         let bytes = bytemuck::cast_slice(maps);
@@ -574,22 +582,20 @@ impl Ground {
         gpu::write(q, &self.ready, [0, 0, w, h], bytemuck::cast_slice(&table));
     }
 
-    /// Draw the hexes and the board's cut sides, and for the eye the table under them.
+    /// Draw the hexes, and for the eye the fog past them.
     pub fn draw(&self, pass: &mut RenderPass, shown: &Shown, sun: bool) {
         let Some([land, store]) = &self.groups else {
             return;
         };
-        let pick = |lit, unlit| if sun { unlit } else { lit };
         pass.set_bind_group(1, land, &[]);
         if !sun {
             pass.set_bind_group(2, store, &[]);
         }
-        if let Some(rows) = shown.cuts.get() {
-            pass.set_pipeline(pick(&self.pipes.cut, &self.pipes.cut_sun));
-            pass.set_vertex_buffer(0, rows.slice(..));
-            pass.draw(0..50, 0..shown.cuts.count);
-        }
-        pass.set_pipeline(pick(&self.pipes.ground, &self.pipes.ground_sun));
+        pass.set_pipeline(if sun {
+            &self.pipes.ground_sun
+        } else {
+            &self.pipes.ground
+        });
         for (mesh, hexes) in self.meshes.iter().zip(&shown.hexes) {
             if let Some(rows) = hexes.get() {
                 pass.set_vertex_buffer(0, mesh.corners.slice(..));
@@ -599,7 +605,12 @@ impl Ground {
             }
         }
         if !sun {
-            pass.set_pipeline(&self.pipes.table);
+            if let Some(rows) = shown.open.get() {
+                pass.set_pipeline(&self.pipes.skirt);
+                pass.set_vertex_buffer(0, rows.slice(..));
+                pass.draw(0..50, 0..shown.open.count);
+            }
+            pass.set_pipeline(&self.pipes.floor);
             pass.draw(0..4, 0..1);
         }
     }
