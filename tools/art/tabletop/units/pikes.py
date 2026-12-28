@@ -176,7 +176,7 @@ def pikeman():
         shaft(fig, level, q, d, 20.5, 46.0, 0.40, wood("a87442", 3, [(0.0, 0.02, "77797c"), (0.93, 1.0, "85898f")]), (6.0, 0.72))
         fig.end_level()
 
-    hands, make, walk = pikework(fig, q, d, wide)
+    hands, make, walk = pikework(fig, q, d, wide, out=(-0.8, -0.5, 0.4), aslant=(0.03, -0.04, -0.05))
 
     # The rear hand drives the pike through the front one, off the back foot. The front foot stamps as the point arrives.
     strike = {
@@ -190,9 +190,9 @@ def pikeman():
         "foot_l": {0: (0, 0, 0), 0.12: (0, 0, 0), 0.24: (0, 0.2, 1.3), 0.33: (0, 1.5, 0), 0.60: (0, 1.5, 0), 0.70: (0, 0.7, 0.7), 0.80: (0, 0, 0), 1: (0, 0, 0)},
         "heel_r": {0: 0, 0.2: 0, 0.34: 34, 0.44: 34, 0.6: 0, 1: 0},
     }  # fmt: skip
-    down = {
-        "at": {0: q, 0.15: (-5, 0.4, 20.5), 0.4: (-6.5, -2.0, 14.5), 0.72: (-8.2, -3.6, 4.6), 1: (-8.2, -3.6, 4.6)},
-        "to": {0: d, 0.15: (0.0, 0.5, 0.86), 0.4: (-0.25, 0.6, 0.75), 0.74: (-0.35, 1, -0.02), 0.82: (-0.35, 1, 0.015), 1: (-0.35, 1, -0.02)},
+    down = {  # The pike goes out past his right leg before the knee comes up under it.
+        "at": {0: q, 0.08: (-5.6, -0.4, 18.4), 0.15: (-6.5, -1.5, 20), 0.27: (-5.6, -2, 18), 0.4: (-7.5, -2.7, 15.8), 0.55: (-8.4, -3.7, 9.1), 0.72: (-9.9, -3.8, 4.2), 1: (-9.9, -3.8, 4.2)},
+        "to": {0: d, 0.08: (0.08, 0.47, 0.7), 0.15: (0.14, 0.39, 0.79), 0.27: (0.04, 0.7, 0.82), 0.4: (-0.22, 0.87, 0.73), 0.55: (-0.34, 1.33, 0.3), 0.74: (-0.35, 0.85, -0.02), 0.82: (-0.35, 0.85, 0.01), 1: (-0.35, 0.85, -0.02)},
         "slide": {0: wide, 1: wide},
         "let_l": {0: 0, 0.1: 0, 0.38: 1, 1: 1},
         "to_l": {0: (4.5, 7, 24), 0.4: (9.0, 6.0, 30), 0.72: (10.5, 1.0, 26), 1: (10.5, 0.6, 25.5)},
@@ -212,8 +212,10 @@ def pikeman():
     return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON], 21.0)
 
 
-def pikework(fig, q, d, wide):
-    """Rows for a man with both hands on one shaft: his right at q, his left farther along it by the key `slide`."""
+def pikework(fig, q, d, wide, out=(0, 0, 0), aslant=(0, 0, 0)):
+    """Rows for a man with both hands on one shaft: his right at q, his left farther along it by the key `slide`.
+    On the walk his right hand is moved by `out` and the shaft leans by `aslant`, clear of the leg that swings."""
+    fig.carry = {"out": out, "aslant": aslant}
     def hands(slide):
         def hand(s, far):
             return lambda m, w: fig.grip(s, at(w[WEAPON], q + d * far), w[WEAPON][:, :3] @ d, m["spine_03"])
@@ -230,8 +232,8 @@ def pikework(fig, q, d, wide):
 
     def walk(m):
         chest = m["spine_03"]
-        way = unit(d * 0.6 + chest[:, :3] @ d * 0.4)
-        pike = upright(at(chest, q) * 0.8 + (q + at(m["pelvis"], fig.K["pelvis"]) - fig.K["pelvis"]) * 0.2, way, d, q)
+        way = unit(d * 0.6 + chest[:, :3] @ d * 0.4 + fig.carry["aslant"])
+        pike = upright(fig.carry["out"] + at(chest, q) * 0.8 + (q + at(m["pelvis"], fig.K["pelvis"]) - fig.K["pelvis"]) * 0.2, way, d, q)
         return fig.row(m, {"ahead": 12}, hands(wide - 1.0), {WEAPON: pike}, "march")
     return hands, make, walk
 
@@ -419,12 +421,13 @@ def reislaufer():
         scabbard(fig, level, side[0][0] + side[1][0] * 4.3 + side[2][0] * 0.9 - Z * 0.4, side[2][0] * -0.95 - Z * 0.8 + side[1][0] * 0.35, 11.5, B["pelvis"])
         shaft(fig, level, q, d, 20.0, 41.0, 0.42, wood("a87442", 3, [(0.0, 0.02, "77797c"), (0.95, 1.0, "85898f")]), (6.4, 0.85))
         fig.end_level()
-    hands, make, walk = pikework(fig, q, d, wide)
+    hands, make, walk = pikework(fig, q, d, wide, out=(-0.8, 0.95, 0.65), aslant=(0.13, -0.1, -0.01))
     # He drops the pike level as his left hand runs out along it, then thrusts from the back foot like the Pikeman.
     strike = {
-        "at": {0: q, 0.10: (-5.4, 0.6, 23.4), 0.22: (-6.6, -5.6, 25.4), 0.35: (-3.2, 3.6, 26.0), 0.43: (-3.1, 3.9, 25.9), 0.62: (-4.8, -1.0, 24.6), 0.80: (-4.4, 2.6, 23.4), 1: q},
-        "to": {0: d, 0.10: (0.02, 0.62, 0.78), 0.21: (0.05, 1, 0.06), 0.35: (0.04, 1, 0.0), 0.43: (0.04, 1, -0.01), 0.62: (0.04, 1, 0.2), 0.80: (0.0, 0.42, 0.9), 0.93: d, 1: d},
-        "slide": {0: wide, 0.10: 8.6, 0.21: 11.0, 0.35: 4.7, 0.43: 4.5, 0.62: 8.0, 0.85: wide, 1: wide},
+        "at": {0: q, 0.05: (-5.2, 3.9, 23), 0.1: (-5.9, 0.9, 23.4), 0.16: (-5.7, -1.5, 22.1), 0.22: (-6.6, -5.6, 25.4), 0.35: (-3.2, 3.6, 26.0), 0.43: (-3.1, 3.9, 25.9), 0.62: (-4.8, -1.0, 24.6), 0.7: (-5, -0.1, 24.6), 0.75: (-5.6, 1.5, 23.2), 0.8: (-6.7, 3.5, 23.3), 0.88: (-4.7, 3.9, 23.5), 1: q},
+        "to": {0: d, 0.05: (0.14, 0.12, 1.08), 0.1: (0.22, 0.63, 0.87), 0.16: (0.13, 0.83, 0.3), 0.21: (0.05, 1, 0.06), 0.35: (0.04, 1, 0.0), 0.43: (0.04, 1, -0.01), 0.62: (0.04, 1, 0.2), 0.7: (0.09, 0.76, 0.51), 0.75: (0.16, 0.67, 0.72), 0.8: (0.11, 0.38, 0.98), 0.88: (-0.02, -0.02, 1.01), 0.93: d, 1: d},
+        "slide": {0: wide, 0.1: 9.2, 0.21: 11.0, 0.35: 4.7, 0.43: 4.5, 0.62: 8.0, 0.75: 7.7, 0.85: wide, 1: wide},
+        "knee_r": {0: (0, 0, 0), 0.08: (-0.9, -0.4, 0.5), 0.16: (1.5, -1.5, -0.5), 0.4: (0, 0, 0), 0.6: (0, 0, 0), 0.72: (0.3, -0.5, -0.7), 0.8: (0.4, 0.5, 0.2), 0.88: (0.7, 0.1, -0.4), 1: (0, 0, 0)},
         "shift": {0: (0, 0, 0), 0.19: (-0.3, -1.6, -1.0), 0.34: (0.2, 2.6, -2.4), 0.43: (0.2, 2.8, -2.5), 0.66: (0, -0.2, -0.5), 1: (0, 0, 0)},
         "hips": {0: (0, 0, 0), 0.18: (0, 0, 20), 0.33: (-4, 0, -14), 0.43: (-4, 0, -15), 0.68: (0, 0, 6), 1: (0, 0, 0)},
         "waist": {0: (0, 0, 0), 0.20: (4, 0, 26), 0.35: (-12, 0, -30), 0.43: (-12, 0, -31), 0.66: (0, 0, 8), 1: (0, 0, 0)},
@@ -433,7 +436,11 @@ def reislaufer():
         "heel_r": {0: 0, 0.2: 0, 0.34: 36, 0.44: 36, 0.62: 0, 1: 0},
         "ahead": {0: 0, 0.08: 12, 0.85: 12, 1: 0},
     }  # fmt: skip
-    down = collapse(fig, q, d, wide)
+    down = collapse(fig, q, d, wide) | {  # The pike goes out past his right leg before the knee comes up under it.
+        "at": {0: q, 0.08: (-5.4, 1.3, 24.3), 0.15: (-6.8, 2.6, 22.6), 0.2: (-7.3, 2.4, 23), 0.27: (-8.5, 1.9, 21.8), 0.34: (-9.5, -1.1, 17), 0.4: (-10.2, -3, 14.5), 0.55: (-9.2, -2.4, 7.4), 0.72: (-9.2, -1.2, 4), 1: (-9.2, -1.2, 4)},
+        "to": {0: d, 0.08: (0.02, -0.17, 0.91), 0.15: (0.08, 0.1, 1.07), 0.2: (0.09, 0.21, 1.01), 0.27: (-0.02, 0.36, 0.97), 0.34: (-0.15, 0.55, 0.85), 0.4: (-0.26, 0.73, 0.74), 0.55: (-0.31, 0.96, 0.25), 0.74: (-0.2, 1.1, -0.02), 0.82: (-0.2, 1.1, 0.015), 1: (-0.2, 1.1, -0.02)},
+        "to_r": {0: (-5.5, 3, 24), 0.45: (-7.5, 2.5, 25), 0.75: (-7.4, -1.5, 26), 1: (-7.4, -1.5, 26)},
+    }  # fmt: skip
     return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON], 19.5)
 
 
@@ -730,7 +737,7 @@ def tagmatic_soldier():
         "to": {0: d, 0.15: (0.3, 0.9, 0.2), 0.45: (0.1, 1, 0.3), 0.74: (0.12, 1, -0.01), 1: (0.12, 1, -0.01)},
         "to_r": {0: q, 0.45: (-10.0, -1.0, 29), 0.75: (-9.5, -1.0, 28), 1: (-9.5, -1.0, 28)},
         "shield": {0: (0, 0, 0), 0.2: (0.6, -1, 0.8), 1: (0.6, -1, 0.8)}, "shield_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 1: (8, 0, 0)},
-        "dropped": {0: left, 0.2: left + [0.6, -1, 0.8], 0.72: (12.5, 3.0, 2.2), 1: (12.5, 3.0, 2.2)}, "dropped_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 0.72: (84, 0, 10), 1: (84, 0, 10)},
+        "dropped": {0: left, 0.2: left + [0.6, -1, 0.8], 0.72: (16.5, 3.0, 2.2), 1: (16.5, 3.0, 2.2)}, "dropped_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 0.72: (84, 0, 10), 1: (84, 0, 10)},
     }  # fmt: skip
     return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON, SH], 18.5)
 
@@ -1061,23 +1068,27 @@ def crossbowman():
         return fig.pose(k, {s: letting(fig, s, hands[s], k) for s in "lr"}, things, f"fall {t:.2f}")
 
     down_ = collapse(fig, q, f, 0) | {
-        "at": {0: q, 0.15: q + [-0.4, -0.6, 0.6], 0.45: (-13.0, -2.0, 13.0), 0.72: (-13.5, -9.0, 1.2), 1: (-13.5, -9.0, 1.2)},
-        "muzzle": {0: f, 0.15: (0.0, 0.2, -1), 0.45: (0.0, 0.8, -0.5), 0.72: (0.12, 1, 0), 1: (0.12, 1, 0)},
-        "groove": {0: top, 0.15: (0, 1, 0.2), 0.45: (0, 0.5, 0.9), 0.72: (0, 0, 1), 1: (0, 0, 1)},
+        # The bow is on the ground before his foot slides out over it.
+        "at": {0: q, 0.15: (-9.8, 0.6, 23.3), 0.3: (-12.4, 1.2, 18.9), 0.45: (-14.2, -6.6, 5.8), 0.6: (-14.2, -7.4, 2.4), 0.72: (-14.9, -8.4, 1.6), 1: (-14.9, -8.4, 1.6)},
+        "muzzle": {0: f, 0.15: (0.0, 0.2, -1), 0.3: (0, 0.51, -0.82), 0.45: (0.08, 1, -0.3), 0.6: (0.15, 1, -0.05), 0.72: (0.15, 1, 0), 1: (0.15, 1, 0)},
+        "groove": {0: top, 0.15: (0, 1, 0.2), 0.3: (0.03, 0.8, 0.53), 0.45: (0, 0.25, 1), 0.72: (0, 0, 1), 1: (0, 0, 1)},
         "to_r": {0: q, 0.45: (-12.5, 2.0, 27), 0.75: (-13.0, -1.0, 27), 1: (-13.0, -1.0, 27)},
         "to_l": {0: left, 0.4: (6.0, 4.0, 33), 0.72: (6.2, 0.5, 29), 1: (6.2, 0.2, 28.5)},
         "pavise_turn": {0: (0, 0, 0), 0.2: (3, 0, 0), 0.5: (-28, 0, 6), 0.78: (-86, 0, 10), 0.84: (-82, 0, 10), 0.9: (-86, 0, 10), 1: (-86, 0, 10)},
         "pavise": {0: (0, 0, 0), 0.5: (1.5, 0.5, 0), 0.78: (4.0, 1.0, -0.6), 1: (4.0, 1.0, -0.6)},
         # His feet slide out from under him, or his thighs come up and turn the skirt of his coat inside out.
-        "foot_r": {0: (0, 0, 0), 0.25: (0, 0, 0), 0.68: (-1.4, 12, -0.6), 1: (-1.4, 12, -0.6)},
-        "foot_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (1.6, 10, -0.4), 1: (1.6, 10, -0.4)}, "tilt_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (40, 0, 0), 1: (40, 0, 0)},
+        "foot_r": {0: (0, 0, 0), 0.44: (0, 0, 0), 0.80: (-1.2, 8.6, 0.25), 1: (-1.2, 8.6, 0.25)},
+        "foot_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (1.6, 7.6, 0.4), 1: (1.6, 7.6, 0.4)}, "tilt_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (40, 0, 0), 1: (40, 0, 0)},
     }  # fmt: skip
+
+    # On the walk he holds bow and shield a little away from the legs that swing.
+    fig.carry = {"out": (0.2, 0.1, -0.25), "turn": (18, 4, -3.5), "shield": (1.5, 0.1, -0.1), "shield_turn": (1.6, -0.2, 1.4)}
 
     def walk(m):
         grip = {"r": lambda m, w: spots["butt"]("r", m, w), "l": lambda m, w: w[PAVISE]}
         move = at(m["spine_03"], fig.K["upperarm_r"]) - fig.K["upperarm_r"]
-        carried = np.c_[np.eye(3), move * 0.5 + Z * 0.8]
-        held = np.c_[np.eye(3), (at(m["spine_03"], fig.K["upperarm_l"]) - fig.K["upperarm_l"]) * 0.5 + Z * 0.8]
+        carried = about(turned(np.radians(fig.carry["turn"])), q, q + move * 0.5 + Z * 0.8 + fig.carry["out"])
+        held = about(turned(np.radians(fig.carry["shield_turn"])), left, left + (at(m["spine_03"], fig.K["upperarm_l"]) - fig.K["upperarm_l"]) * 0.5 + Z * 0.8 + fig.carry["shield"])
         return fig.row(m, {"ahead": 12}, grip, {WEAPON: carried, STRING: carried, BOLT: m["pelvis"], PAVISE: held}, "march")
     return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, act), fig.clip(FALL, down_, drop, steady=True), [WEAPON, STRING, BOLT, PAVISE], 17.0)
 
