@@ -143,7 +143,6 @@ def jet_fighter(near):
     craft.sheet(q, P["fairing"].uv((X[:, None] - 620) / 361 + 0 * a, (1 - np.cos(a)) / 2 + 0 * X[:, None]), at(0 * X, X, (top + low) / 2), .42, 70)
     craft.name("fairing", first)
 
-    flat = lambda z: lambda side, s, f: (0, 0, z)
     t = SKIN[:, 0] if near else np.array([0, .14, .5, 1])
     across = np.array([50, 72, 110, 170, 240, 310, 380, 440, 478, 487, 492, SPAN] if near else [50, 110, 240, 380, 478, 489, SPAN]) / SPAN
     for side in (1, -1):
