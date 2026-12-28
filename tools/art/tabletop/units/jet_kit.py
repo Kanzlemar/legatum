@@ -55,7 +55,7 @@ class Airframe(jets.Craft):
             out[some] = share[some, r] * ~((u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0) & (t < reach)).any(1)
             return out
 
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(2) as pool:
             seen = sum(pool.map(one, range(rays)))
         lit = np.maximum(0.5, seen / share.sum(1))
         # A corner inside the body sees nothing. It takes the light of the nearest corner of its kind that does.
