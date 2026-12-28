@@ -1905,7 +1905,6 @@ impl Board {
                 } else {
                     lean::STANDS
                 };
-                lean::give(&mut body, p.lean, carriage);
                 let mut lap = None;
                 if piece == "ship" {
                     let middle = |tile: u32| {
@@ -1926,6 +1925,8 @@ impl Board {
                         shown,
                         tip: body.tip,
                     });
+                } else {
+                    lean::give(&mut body, p.lean, carriage);
                 }
                 let visible = stand(pack, model, body, PIECES_FINE.map(|k| k * model.high), 2.);
                 if let Some(lap) = lap.filter(|_| visible) {

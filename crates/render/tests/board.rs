@@ -2020,6 +2020,50 @@ fn people_stand_still_on_a_stopped_clock_and_never_jump() {
     }
 }
 
+/// A blow rolls a boat as far on a stopped clock and too far off for the swell as it does on the swell.
+#[test]
+fn a_struck_boat_rolls_as_far_with_the_swell_as_without() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let home = SIZE[0] * 4 + 5;
+    let [x, y] = middle(home);
+    let mut board = sea(&gpu, [-1, -1], -400.);
+    board
+        .update_units(r#"[0, [{"id": 1, "kind": "Spearman", "color": [20, 80, 100, 255]}]]"#)
+        .unwrap();
+    gpu.packs(&mut board);
+    let mut rolled = |zoom, seconds| {
+        let [still, struck] = [0., 0.06].map(|lean| {
+            board
+                .set_view([x, y - 6.], zoom, 50., 0., [160., 120.])
+                .unwrap();
+            let (home, clip, hexes) = (home as f32, 0., 1.);
+            let row = [
+                0., home, x, y, 0., 0., clip, 0., hexes, 0., 0., x, y, lean, 0.,
+            ];
+            assert_eq!(board.pose_units(&row).len(), 1);
+            gpu.picture_at(&mut board, [320, 240], seconds)
+        });
+        let far = still.iter().zip(struck.iter());
+        let far = far.map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
+        (far, board.ambient())
+    };
+    // The picture has two pixels to a point, so the swell starts at a zoom of a quarter.
+    for (name, without, with) in [
+        ("clock", rolled(2.4, 0.), rolled(2.4, 2.)),
+        ("far off", rolled(0.245, 2.), rolled(0.255, 2.)),
+    ] {
+        let ((without, calm), (with, swell)) = (without, with);
+        assert_eq!((calm, swell), (0, 8), "{name}");
+        assert!(with > 500, "{name}: {with}");
+        assert!(
+            without * 3 < with * 4 && with * 3 < without * 4,
+            "{name}: {without} {with}"
+        );
+    }
+}
+
 /// A boat in sight rides the swell and asks for the water's own frames. It holds still while the clock does, too far off to be seen
 /// moving, and on water that the seat only remembers; and it goes into a voyage, a shot and a sinking from where it lies.
 #[test]

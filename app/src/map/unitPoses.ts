@@ -141,6 +141,7 @@ function spring(dt: number): number {
 }
 /** How far a piece leans at `t`, for each unit of its height, away from the blows it took and from its own shots. */
 function leaning(beats: readonly Beat[], t: number, death: number | undefined, kind: UnitKind): Pt {
+  if (!beats.length) return { x: 0, y: 0 };
   const out = { x: 0, y: 0 }, give = unitClass(kind) === 'Air' || kind === 'CombatDrone' ? SWAYS : MACHINES.has(kind) ? ROCKS : BENDS;
   for (const b of beats) {
     if (death !== undefined && b.at >= death) continue;
@@ -503,15 +504,18 @@ export function unitPoser() {
           m.done = leg.done;
         }
         // How it goes over the ground, taken up by its body at once and by the rest of it later: between the two it leans.
-        const spent = Math.max(dt, went), gone = leg && !fighting ? { x: leg.a.x + (leg.b.x - leg.a.x) * leg.share, y: leg.a.y + (leg.b.y - leg.a.y) * leg.share } : undefined;
-        const by = gone && m.gone && m.road === road && spent > 0 ? { x: (gone.x - m.gone.x) / spent, y: (gone.y - m.gone.y) / spent } : { x: 0, y: 0 };
-        const mix = (from: Pt, to: Pt, ms: number) => { const k = Math.exp(-spent / ms); return { x: to.x + (from.x - to.x) * k, y: to.y + (from.y - to.y) * k }; };
-        m.gone = gone;
-        m.pace = mix(m.pace, by, TAKES_MS);
-        m.usual = mix(m.usual, m.pace, SETTLES_MS);
-        const much = view.tiles[home]?.terrain === 'Coast' ? 0 : carried(u.kind as UnitKind) / PACE;
-        const sway = { x: (m.pace.x - m.usual.x) * much, y: (m.pace.y - m.usual.y) * much };
-        if (Math.hypot(sway.x, sway.y) < 0.0005) sway.x = sway.y = 0;
+        const sway = { x: 0, y: 0 }, bends = carried(u.kind as UnitKind), gone = bends && leg && !fighting ? { x: leg.a.x + (leg.b.x - leg.a.x) * leg.share, y: leg.a.y + (leg.b.y - leg.a.y) * leg.share } : undefined;
+        // Most units stand, and have not moved yet.
+        if (gone || m.gone || m.usual.x || m.usual.y) {
+          const spent = Math.max(dt, went);
+          const by = gone && m.gone && m.road === road && spent > 0 ? { x: (gone.x - m.gone.x) / spent, y: (gone.y - m.gone.y) / spent } : { x: 0, y: 0 };
+          const mix = (from: Pt, to: Pt, ms: number) => { const k = Math.exp(-spent / ms); return { x: to.x + (from.x - to.x) * k, y: to.y + (from.y - to.y) * k }; };
+          m.gone = gone;
+          m.pace = mix(m.pace, by, TAKES_MS);
+          m.usual = mix(m.usual, m.pace, SETTLES_MS);
+          const much = view.tiles[home]?.terrain === 'Coast' ? 0 : bends / PACE, x = (m.pace.x - m.usual.x) * much, y = (m.pace.y - m.usual.y) * much;
+          if (Math.hypot(x, y) >= 0.0005) { sway.x = x; sway.y = y; }
+        }
         m.road = road;
         if (fighting && beat.clip === Clip.Strike) {
           clip = Clip.Strike;
