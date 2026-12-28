@@ -60,7 +60,11 @@ static FLEET: [(&str, Craft); 8] = [
     (
         "biplane",
         Craft {
-            bodies: &[plane(&[vec3(0., 6.691, 22.775)])],
+            // Its upper wing is wide and high over the rod: a full bank would carry the tips too far in each picture.
+            bodies: &[Body {
+                lean: [0.5, 0.045, 0.02],
+                ..plane(&[vec3(0., 6.691, 22.775)])
+            }],
             reach: 5.549,
             ..JET
         },
