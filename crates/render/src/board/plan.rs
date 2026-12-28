@@ -1150,7 +1150,10 @@ mod tests {
                         assert!(z - ground([x, y]) < 0.12 * towns::WALLS, "{name}: {z}");
                         deepest = deepest.min(z);
                     } else {
-                        assert_eq!(*a, b);
+                        // The rest climbs where the land does.
+                        let [_, _, stood] = a.position;
+                        let position = [x, y, stood + ground([x, y]).max(0.)];
+                        assert_eq!(Corner { position, ..*a }, b);
                     }
                 }
             }

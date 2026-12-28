@@ -380,7 +380,8 @@ impl Models {
 
     /// Put a town together as one model named `town` in a pack `name` of its own, so that it draws at one stroke however many
     /// houses it has. It keeps the sheet of `from`, the pack its lots and the pieces of its Walls come from. Its measures are
-    /// the map's, and its houses stand `scale` times as large as their models. `ground` is how high the land lies at a place from the middle, against the middle itself.
+    /// the map's, and its houses stand `scale` times as large as their models. `ground` is how high the land lies at a place
+    /// from the middle, against the middle itself.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,

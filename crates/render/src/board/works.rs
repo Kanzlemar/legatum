@@ -287,12 +287,12 @@ mod tests {
         let side = YARD as usize;
         assert_eq!(maps.len(), WORN.len() * side * side);
         let mine = worn("mine", 0.) as usize / 8;
-        // Two texels to three units: the yard lies 16 rows north of the middle, and not on the hill behind it.
+        // A texel to a unit: the yard lies 24 rows north of the middle, and not on the hill behind it.
         let at = |k: usize, x: usize, y: usize| maps[(k * side + y) * side + x][0];
-        assert!(at(mine, 24, 8) < 70 && at(mine, 24, 24) == 255);
-        assert!(at(mine, 24, 4) > 150);
+        assert!(at(mine, 36, 12) < 70 && at(mine, 36, 36) == 255);
+        assert!(at(mine, 36, 6) > 150);
         // The others have no model in this pack.
-        assert_eq!(at(0, 24, 6), 255);
+        assert_eq!(at(0, 36, 9), 255);
         let turned = |k: u16| worn("mine", k as f32 * FRAC_PI_3) % 8;
         assert!((0..6).all(|k| turned(k) == k + 1));
         assert_eq!(
