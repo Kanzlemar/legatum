@@ -187,8 +187,8 @@ mod tests {
         ("settler", &[[15, 20]]),
     ];
 
-    /// The animals with a clip of their own, with the bones that carry their weight.
-    const BEASTS: [(&str, std::ops::RangeInclusive<usize>); 7] = [
+    /// The animals with a clip of their own, and the walking machine, with the bones that carry their weight.
+    const BEASTS: [(&str, std::ops::RangeInclusive<usize>); 8] = [
         ("elephant", 1..=2),
         ("horseman", 6..=18),
         ("cataphract", 6..=18),
@@ -196,6 +196,7 @@ mod tests {
         ("cuirassier", 6..=18),
         ("keshig", 6..=18),
         ("rider", 5..=17),
+        ("walker", 4..=15),
     ];
 
     fn own(piece: &str) -> Option<(pack::Pack, Clip, Idle)> {
