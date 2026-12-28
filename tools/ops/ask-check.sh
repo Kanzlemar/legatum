@@ -4,8 +4,9 @@
 set -euo pipefail
 title="Claude has stopped answering typed questions"
 mark="<!-- ask-check -->"
-# The rules of the site as it is now: master may be ahead of it.
-body=$(curl -sSf -m 30 --retry 2 "${SITE:-https://playlegatum.com}/versions.json" | jq -c '{rules: .builds[0].rules, question: "how do I heal my units?", facts: [{id: "heal", question: "How do I heal my units?", text: "Leave the unit alone. A unit that does not move or fight heals each turn.", can_show: false}]}')
+# The rules of the site as it is now: master may be ahead of it. Unreadable, it still asks, so that the Worker's reason is reported.
+rules=$(curl -sSf -m 30 --retry 2 "${SITE:-https://playlegatum.com}/versions.json" | jq -e '.builds[0].rules') || rules=0
+body=$(jq -nc --argjson rules "$rules" '{rules: $rules, question: "how do I heal my units?", facts: [{id: "heal", question: "How do I heal my units?", text: "Leave the unit alone. A unit that does not move or fight heals each turn.", can_show: false}]}')
 for try in 1 2 3; do
   rm -f reply.json
   code=$(curl -sS -m 30 -o reply.json -w '%{http_code}' -H 'Origin: https://playlegatum.com' -H 'Content-Type: application/json' -d "$body" "${ASK_URL%/}/v1/ask") || code=000
