@@ -423,7 +423,8 @@ export async function createMapSurface(
       input.modeledLandmarks = landmarks;
       input.modeledUnits = places;
       input.paintedUnits = painted;
-      input.ruinsOnTheirWay = ruinsWait !== undefined && onItsWay('works');
+      // Once painted, a ruin stays painted until its piece is in, also while a pack that failed is asked for again.
+      input.ruinsOnTheirWay = ruinsWait !== undefined && onItsWay('works') && !fails.has('works');
       input.paintedWoods = fails.has('trees') && packs.get('trees') !== 'here';
       return true;
     },

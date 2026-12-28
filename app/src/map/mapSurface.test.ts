@@ -499,8 +499,8 @@ it('paints no ruin while its solid piece is still on its way, however late the l
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const begin = async () => {
-    let come!: (files: object) => void, fail!: (why: Error) => void;
-    const boot = activation(() => new Promise((resolve, reject) => { come = resolve as typeof come; fail = reject; }));
+    const asks: { come: (files: object) => void; fail: (why: Error) => void }[] = [];
+    const boot = activation(() => new Promise((resolve, reject) => { asks.push({ come: resolve as (files: object) => void, fail: reject }); }));
     let now = 1000;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     boot.map.packs_wanted.mockReturnValue(['works']);
@@ -513,20 +513,29 @@ it('paints no ruin while its solid piece is still on its way, however late the l
     const found = frame(surface, land());
     expect(surface.draw(found)).toBe(true);
     expect([found.ruinsOnTheirWay, found.modeledImprovements!.size]).toEqual([true, 0]);
-    return { ...boot, surface, found, come, fail };
+    return { ...boot, surface, found, asks };
   };
   const slow = await begin();
-  slow.come({});
+  slow.asks[0].come({});
   await vi.advanceTimersByTimeAsync(0);
   expect(slow.surface.draw(slow.found)).toBe(true);
   expect([slow.found.ruinsOnTheirWay, [...slow.found.modeledImprovements!]]).toEqual([false, [3]]);
   slow.surface.dispose();
 
   const broken = await begin();
-  broken.fail(new Error('404'));
+  broken.asks[0].fail(new Error('404'));
   await vi.advanceTimersByTimeAsync(0);
   expect(broken.surface.draw(broken.found)).toBe(true);
   expect(broken.found.ruinsOnTheirWay).toBe(false);
+  // It is asked for again after two seconds. The painting stays until the piece is in.
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(broken.asks.length).toBe(2);
+  expect(broken.surface.draw(broken.found)).toBe(true);
+  expect([broken.found.ruinsOnTheirWay, broken.found.modeledImprovements!.size]).toEqual([false, 0]);
+  broken.asks[1].come({});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(broken.surface.draw(broken.found)).toBe(true);
+  expect([broken.found.ruinsOnTheirWay, [...broken.found.modeledImprovements!]]).toEqual([false, [3]]);
   broken.surface.dispose();
 
   const stuck = await begin();
