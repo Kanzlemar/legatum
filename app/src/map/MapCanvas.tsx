@@ -1045,14 +1045,17 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         const margin = selection.kind === 'unit' ? null : bannerRoom(at, camera.zoom, room, 0);
         return margin && visibleTilePoint(origin, margin, bounds, obstacles);
       };
+      // Once for the whole search: it asks the renderer for the ground many times.
+      const rise = camera.table ? pieceRise(camera, r.width, r.height) : 0;
       const visible = inspecting ? inspectionFrame(origin, HEX_SIZE * camera.zoom, bounds, obstacles) ?? tile
-        : camera.table ? nearestWithRoom(origin, roomy, HEX_SIZE * camera.zoom + 12, (room) => banner(room) ?? visibleTilePoint(origin, { left: room, right: room, bottom: room, top: Math.max(room, pieceRise(camera)) }, bounds, obstacles)) ?? tile
+        : camera.table ? nearestWithRoom(origin, roomy, HEX_SIZE * camera.zoom + 12, (room) => banner(room) ?? visibleTilePoint(origin, { left: room, right: room, bottom: room, top: Math.max(room, rise) }, bounds, obstacles)) ?? tile
         : banner(roomy) ?? banner(HEX_SIZE * camera.zoom + 12) ?? visibleTilePoint(origin, roomy, bounds, obstacles) ?? tile;
       if (!visible) return;
       // An inspected town is framed anew on each look: less than half a pixel is no reason to move.
       if (inspecting && Math.abs(visible.x - origin.x) + Math.abs(visible.y - origin.y) < .5) return;
       const from = startCamera(), to = panned(from, { w: r.width, h: r.height }, origin, visible), dx = to.x - from.x, dy = to.y - from.y;
-      if (!dx && !dy) return;
+      // Nor is rounding: on the 3D table even a move by nothing comes back a last digit off.
+      if ((Math.abs(dx) + Math.abs(dy)) * from.zoom < .001) return;
       // Each frame adds its share of the way, so keys that pan the map meanwhile still count.
       const snap = motionStill(frame.current.reducedMotion, frame.current.combatFx.enabled), t0 = performance.now();
       let done = 0;
