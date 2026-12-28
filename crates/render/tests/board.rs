@@ -1173,8 +1173,8 @@ fn a_wood_sways_only_in_sight() {
     }
 }
 
-/// Birds cross open land in sight and ask for the slow clock while they do. None fly over remembered land, nor on a stopped
-/// clock.
+/// Birds cross open land in sight, and ask for the slow clock while they show. None fly over remembered land, on a stopped clock or
+/// far out, and an enemy the seat doesn't see changes none of it.
 #[test]
 fn birds_fly_only_in_sight() {
     let Some(gpu) = gpu() else {
@@ -1184,32 +1184,51 @@ fn birds_fly_only_in_sight() {
     let known: Vec<bool> = (0..count).map(|i| i > 0).collect();
     let (size, _) = shores(&known, 4., [0; 4]);
     let inland = [255, 0, 90, 58].repeat((size[0] * size[1]) as usize);
-    let [seen, remembered] = [true, false].map(|live| {
-        let tiles = vec![("Grassland", live, 0); count as usize];
+    // The first is seen but for its eastern edge. Of these units one comes and goes there, and one is never in sight.
+    let live = |all: bool, i: i32| all && i % SIZE[0] < 11;
+    let [edge, hidden] = [5 * SIZE[0] + 10, 5 * SIZE[0] + 12];
+    let units = r#"[0,[{"id":1,"kind":"Spearman","color":[9,9,9,255]},{"id":2,"kind":"Archer","color":[9,9,9,255]}]]"#;
+    let row = |unit: f32, tile: i32| {
+        let [x, y] = middle(tile);
+        [unit, tile as f32, x, y, 0., 0., 0., 0., 1., 0., 0., x, y]
+    };
+    let [seen, other, remembered] = [(true, false), (true, true), (false, true)].map(|(all, enemy)| {
+        let tiles: Vec<_> = (0..count).map(|i| ("Grassland", live(all, i), 0)).collect();
         let packet = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
         // Without the grass, which sways.
         let mut board = bare_board(&gpu, &packet.to_string(), (size, inland.clone()));
+        board.update_units(units).unwrap();
         board.set_view([400., 250.], 1.25, 50., 0., [1000., 600.]).unwrap();
         let still = gpu.picture(&mut board, [1000, 600]);
         assert_eq!(board.ambient(), 0, "a stopped clock");
-        // A few rounds, five looks at each.
-        (1..25).map(|n| {
+        // Six rounds, five looks at each.
+        let looks: Vec<_> = (1..31).map(|n| {
+            let mut poses = vec![];
+            if enemy { poses.extend(row(1., hidden)); }
+            if n % 7 > 3 { poses.extend(row(0., if n % 2 == 0 { edge } else { hidden })); }
+            board.pose_units(&poses);
             let then = gpu.picture_at(&mut board, [1000, 600], 12. * n as f32);
-            let changed = still.pixels().zip(then.pixels()).filter(|(a, b)| a != b);
-            (changed.count(), board.ambient())
-        }).collect::<Vec<_>>()
+            let changed = still.pixels().zip(then.pixels()).filter(|(a, b)| a != b).count();
+            (changed, board.ambient(), then)
+        }).collect();
+        board.set_view([400., 250.], 0.6, 50., 0., [1000., 600.]).unwrap();
+        for n in 31..40 {
+            gpu.picture_at(&mut board, [1000, 600], 12. * n as f32);
+            assert_eq!(board.ambient(), 0, "far out");
+        }
+        looks
     });
-    println!("{seen:?}");
+    let numbers: Vec<_> = seen.iter().map(|look| (look.0, look.1)).collect();
+    println!("{numbers:?}");
+    assert!(remembered.iter().all(|look| (look.0, look.1) == (0, 0)));
+    assert!(seen == other, "a hidden enemy changes the birds");
+    // It asks for frames when it shows birds, and only then, but for a flock that has only just come.
     assert!(
-        remembered.iter().all(|&look| look == (0, 0)),
-        "{remembered:?}"
-    );
-    // What the board asks for and what it shows agree, but for a flock just past the edge of the picture.
-    assert!(
-        seen.iter()
+        numbers
+            .iter()
             .all(|&(n, asked)| n < 8000 && (n == 0 || asked == 8))
     );
-    assert!(seen.iter().any(|look| look.0 > 300) && seen.contains(&(0, 0)));
+    assert!(numbers.iter().any(|look| look.0 > 300) && numbers.contains(&(0, 0)));
 }
 
 /// Near the sea the third number of a river's texels turns from a bearing into the depth of the water. A river that runs

@@ -1500,9 +1500,9 @@ impl Board {
             geom::ROW_H * h as f32 - 10.,
         ];
         let (sees, sun) = (view.sees(), light::Sun::over(&view, bounds));
-        let passed = seconds - std::mem::replace(&mut self.drawn, seconds);
+        self.drawn = seconds;
         self.crowd(&view, density, &sees, &sun.sees());
-        self.fly(d, q, &view, [seconds, passed], &sees);
+        self.fly(d, q, &view, &sees);
         self.crowds.iter_mut().for_each(|c| c.send(d, q));
         if self.fish.swim(d, q, seconds, &sees, scale(&view, 1.)) && seconds > 0. {
             self.ambient = 8;
@@ -1675,27 +1675,24 @@ impl Board {
     }
 
     /// Set out the birds, clear of every town's sign and every unit's.
-    fn fly(
-        &mut self,
-        d: &Device,
-        q: &Queue,
-        view: &View,
-        time: [f32; 2],
-        sees: &impl Fn([f32; 3], f32) -> bool,
-    ) {
-        let width = self.size()[0].max(1);
-        let town = |c: &City| geom::center(c.tile as i32 % width, c.tile as i32 / width);
-        let towns = self.cities.iter().map(town);
-        let signs: Vec<_> = towns.chain(self.poses.iter().map(|p| p.at)).collect();
+    fn fly(&mut self, d: &Device, q: &Queue, view: &View, sees: &impl Fn([f32; 3], f32) -> bool) {
         let Some(sight) = &self.land.sight else {
             return;
+        };
+        let width = sight.size[0];
+        let sign = |[x, y]: [f32; 2], far| {
+            let near = |[a, b]: [f32; 2]| (a - x).hypot(b - y) < far;
+            let town = |c: &City| near(geom::center(c.tile as i32 % width, c.tile as i32 / width));
+            self.poses.iter().any(|p| near(p.at)) || self.cities.iter().any(town)
         };
         let air = birds::Air {
             sight,
             ground: &|[x, y]| self.land.at(x, y),
-            signs: &signs,
+            sign: &sign,
+            view,
+            sees,
         };
-        let asks = (self.birds).fly(d, q, time, &air, sees, scale(view, 1.));
+        let asks = self.birds.fly(d, q, self.drawn, &air);
         self.ambient = self.ambient.max(asks);
     }
 

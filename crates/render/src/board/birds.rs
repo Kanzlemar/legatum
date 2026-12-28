@@ -1,46 +1,46 @@
-//! Now and then a few gulls wheel over the water along a coast in sight, or a flock crosses open grass and fields (birds.wgsl).
-//! They fly only where what lies behind them is plain, or no one would see them. Beside the trees they are larger than life,
-//! as units are, and they sail slowly, so that the page's slow clock carries them without a jump.
+//! Now and then a few gulls wheel over the water along a coast, or a flock crosses open grass and fields (birds.wgsl). They fly
+//! only where what lies behind them is plain, or no one would see them. Beside the trees they are larger than life, as units
+//! are, and they sail slowly, so that the page's slow clock carries them without a jump.
+//!
+//! There is one flock at a time. It is looked for once in a round, in the part of the map in view, and kept until it has gone.
 use super::gpu::{self, Draw, Into, Rows};
 use super::land::SEA;
 use super::light::SUN;
 use super::packets::Sight;
 use super::relief::smooth;
-use crate::{geom, noise::hash3};
+use crate::{geom, noise::hash3, view::View};
 use legatum_core::types::Terrain;
-use std::collections::BTreeMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_3, TAU};
 use wgpu::{
     BindGroupLayout, Device, Queue, RenderPass, RenderPipeline, VertexBufferLayout, VertexStepMode,
     vertex_attr_array,
 };
 
-/// Each part of the map this many hexes across and down has at most one flock, and a chance of one in every round.
-const PART: [i32; 2] = [9, 8];
-const CHANCE: f32 = 0.45;
-/// Seconds from one chance to the next, and how long a flock stays.
+/// Seconds from one search to the next, and how long a flock stays.
 const ROUND: f32 = 60.;
 const STAY: f32 = 36.;
-/// How many places in its part a flock looks at for one that is free.
+/// How many places it looks at for one that is free.
 const LOOKS: i32 = 24;
-/// Gulls come in from upwind and climb away downwind, in so many seconds and over so many map units. Every bird grows from
+/// A flock comes in from upwind and climbs away downwind, in so many seconds and over so many map units. Every bird grows from
 /// nothing and shrinks to it in the outer `FADE` of them.
 const COMES: f32 = 8.;
 const AWAY: f32 = 24.;
 const FADE: f32 = 3.;
-/// Seconds in which one makes off that has to.
-const FLEES: f32 = 5.;
 /// Map units a second.
 const SPEED: f32 = 7.;
 /// How high over the ground or the water they sail.
 const HIGH: f32 = 14.;
 /// From wing tip to wing tip.
 const WIDE: f32 = 10.;
-/// No bird's way comes this near to a town or a unit, whose signs stand over them.
+/// How far a bird or its shadow reaches from its middle, and how much more room it has to have when it is chosen.
+const REACH: f32 = 7.;
+const ROOM: f32 = 5.;
+/// The middle of a flock keeps this far from a town or a unit, whose signs stand over them, and makes off when one comes nearer.
 const CLEAR: f32 = 85.;
-/// They fade away between these of the page's pixels to a map unit (not the screen's, so that a plain screen and a sharp one
-/// show the same).
-const NEAR: [f32; 2] = [0.65, 0.95];
+/// A bird or a shadow this near to one is gone at once.
+const UNDER: f32 = 30.;
+/// They fade away between these zooms of the map.
+const ZOOM: [f32; 2] = [0.65, 0.95];
 /// A frame rate that moves no bird by more than its own chord.
 const RATE: u8 = 8;
 
@@ -64,147 +64,132 @@ pub struct Birds {
     sky: Sky,
 }
 
-/// The flock each part of the map has now.
 #[derive(Default)]
-struct Sky(BTreeMap<[i32; 2], Flock>);
+struct Sky {
+    /// The last round in which a flock was looked for, found or not.
+    round: Option<i32>,
+    flock: Option<Flock>,
+}
 
 /// What a flock looks about for.
 pub struct Air<'a> {
     pub sight: &'a Sight,
     pub ground: &'a dyn Fn([f32; 2]) -> f32,
-    /// Every town and unit.
-    pub signs: &'a [[f32; 2]],
+    /// Whether a town or a unit is so near to a place.
+    pub sign: &'a dyn Fn([f32; 2], f32) -> bool,
+    pub view: &'a View,
+    /// Whether a ball is in view.
+    pub sees: &'a dyn Fn([f32; 3], f32) -> bool,
 }
 
-/// A flock on its round, and the way it flies.
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Air<'_> {
+    /// What lies at a place, if the seat sees it now.
+    fn over(&self, [x, y]: [f32; 2]) -> Option<Terrain> {
+        let ([w, h], (col, row)) = (self.sight.size, geom::tile_at(x, y));
+        let on = (0..w).contains(&col) && (0..h).contains(&row);
+        let (terrain, live, _) = self.sight.tile((row * w + col) as u32).filter(|_| on)?;
+        live.then_some(terrain)
+    }
+}
+
 struct Flock {
-    own: i32,
-    round: i32,
+    seed: i32,
+    /// When it came, and when it will have gone.
+    from: f32,
+    until: f32,
     middle: [f32; 2],
     /// The way a flock crosses the fields. Gulls have none: they wheel about their middle.
     way: Option<[f32; 2]>,
-    /// How much of it is still there, from 1 down to 0 as it makes off.
-    there: f32,
-}
-
-/// The round a part of the map is in, and the seconds since it began, if it is one with a flock.
-fn round([col, row]: [i32; 2], seconds: f32) -> Option<(i32, f32)> {
-    let own = col * 4096 + row;
-    let clock = seconds / ROUND + hash3(own, 0, 1) as f32;
-    let (round, since) = (clock.floor() as i32, clock.fract() * ROUND);
-    (hash3(own, round, 2) < CHANCE.into() && since < STAY).then_some((round, since))
 }
 
 impl Flock {
-    /// The first place in this part of the map that suits a flock.
-    fn new([col, row]: [i32; 2], round: i32, air: &Air) -> Option<Self> {
-        let own = col * 4096 + row;
-        let [w, h] = air.sight.size;
-        (0..LOOKS).find_map(|look| {
-            let luck = |salt| hash3(own + look * 7919, round, salt) as f32;
-            let home = [
-                col * PART[0] + (luck(3) * PART[0] as f32) as i32,
-                row * PART[1] + (luck(4) * PART[1] as f32) as i32,
-            ];
-            let live = home[0] < w && home[1] < h;
-            let (terrain, ..) = air
-                .sight
-                .tile((home[1] * w + home[0]) as u32)
-                .filter(|_| live)?;
-            let angle = TAU * luck(5);
-            let way = match terrain {
-                Terrain::Coast => None,
-                Terrain::Grassland | Terrain::Plains => Some([angle.cos(), angle.sin()]),
-                _ => return None,
-            };
-            let flock = Self {
-                own,
-                round,
-                middle: geom::center(home[0], home[1]),
-                way,
-                there: 1.,
-            };
-            flock.free(air).then_some(flock)
-        })
+    /// One at a place in view, if it can stay its whole time there.
+    fn new(seed: i32, from: f32, air: &Air) -> Option<Self> {
+        let luck = |salt| hash3(seed, 0, salt) as f32;
+        let home = [0, 1].map(|i| {
+            let wide = air.view.size[i] / air.view.zoom;
+            air.view.aim[i] + (luck(3 + i as i32) - 0.5) * wide
+        });
+        let way = match air.over(home)? {
+            Terrain::Coast => {
+                let beside = |k| {
+                    let (s, c) = (k as f32 * FRAC_PI_3).sin_cos();
+                    air.over([home[0] + geom::HEX_W * c, home[1] + geom::HEX_W * s])
+                };
+                let dry = |t| !matches!(t, Terrain::Coast | Terrain::Ocean);
+                (0..6).filter_map(beside).any(dry).then_some(None)?
+            }
+            Terrain::Grassland | Terrain::Plains => Some((TAU * luck(5)).sin_cos().into()),
+            _ => return None,
+        };
+        let flock = Self {
+            seed,
+            from,
+            until: from + STAY,
+            middle: home,
+            way,
+        };
+        let free = |second| {
+            let now = from + second as f32;
+            let [x, y] = flock.middle(now);
+            (air.sees)([x, y, HIGH], -40.)
+                && !(air.sign)([x, y], CLEAR)
+                && (flock.birds(now, 1., air).iter()).all(|b| flock.open(b, REACH + ROOM, air))
+        };
+        (0..=STAY as i32).all(free).then_some(flock)
     }
 
-    /// Whether it has plain land or water in sight below it all the way, and no sign near.
-    fn free(&self, air: &Air) -> bool {
-        let [w, h] = air.sight.size;
-        let [x, y] = self.middle;
-        let live = |col, row| {
-            let on = (0..w).contains(&col) && (0..h).contains(&row);
-            let tile = air.sight.tile((row * w + col) as u32).filter(|_| on)?;
-            tile.1.then_some(tile.0)
+    fn middle(&self, now: f32) -> [f32; 2] {
+        let on = SPEED * (now - self.from - STAY / 2.);
+        let ([x, y], [dx, dy]) = (self.middle, self.way.unwrap_or_default());
+        [x + on * dx, y + on * dy]
+    }
+
+    /// Whether the seat sees all that lies under a bird and its shadow now, it is plain, and nothing stands there.
+    fn open(&self, bird: &Bird, reach: f32, air: &Air) -> bool {
+        let plain = |t| match t {
+            Terrain::Grassland | Terrain::Plains => true,
+            Terrain::Coast | Terrain::Ocean => self.way.is_none(),
+            _ => false,
         };
-        let [dx, dy] = self.way.unwrap_or_default();
-        let half = SPEED * STAY / 2.;
-        let plain = match self.way {
-            // Over the water, with land beside it.
-            None => {
-                let (col, row) = geom::tile_at(x, y);
-                let home = row * w + col;
-                let about = |e| {
-                    let next = crate::noise::neighbor_index(home as usize, e, w, h)?;
-                    live(next as i32 % w, next as i32 / w)
-                };
-                let dry = |t: &Terrain| !matches!(t, Terrain::Coast | Terrain::Ocean);
-                let all: Vec<_> = (0..6).filter_map(about).collect();
-                all.len() == 6 && (1..5).contains(&all.iter().filter(|t| dry(t)).count())
-            }
-            Some(_) => (-7..=7).all(|k| {
-                let far = k as f32 / 7. * half;
-                [-24., 24.].iter().all(|side| {
-                    let (col, row) =
-                        geom::tile_at(x + far * dx - side * dy, y + far * dy + side * dx);
-                    matches!(live(col, row), Some(Terrain::Grassland | Terrain::Plains))
-                })
-            }),
-        };
-        plain
-            && air.signs.iter().all(|s| {
-                let (a, b) = (s[0] - x, s[1] - y);
-                let along = (a * dx + b * dy).clamp(-half, half);
-                (a - along * dx).hypot(b - along * dy) > CLEAR
+        [[bird.at[0], bird.at[1]], [bird.under[0], bird.under[1]]]
+            .into_iter()
+            .all(|[x, y]| {
+                let corners = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]];
+                (corners.iter())
+                    .all(|[a, b]| air.over([x + reach * a, y + reach * b]).is_some_and(plain))
+                    && !(air.sign)([x, y], UNDER - REACH + reach)
             })
     }
 
-    /// How far on its way in, less than 0, or out it is: 1 at the end.
-    fn away(since: f32, there: f32) -> f32 {
-        let early = (1. - since / COMES).max(0.);
-        let late = (1. - (STAY - since) / COMES).max(0.);
-        late * late - early * early + (1. - there) * (1. - there)
-    }
-
-    /// Its birds so many seconds after it came. `goes` is how much of `there` is lost in a second.
-    fn birds(&self, since: f32, goes: f32, air: &Air, size: f32, out: &mut Vec<Bird>) {
-        let luck = |k: i32, salt| hash3(self.own + k * 7919, self.round, salt) as f32;
-        let [x, y] = self.middle;
+    /// Its birds at a time, `size` of their own size.
+    fn birds(&self, now: f32, size: f32, air: &Air) -> Vec<Bird> {
+        let luck = |k: i32, salt| hash3(self.seed, k, salt) as f32;
+        let ([x, y], since, stay) = (self.middle, now - self.from, self.until - self.from);
+        // How far on its way in, less than 0, or out it is: 1 at the end.
+        let away = |since: f32| {
+            let early = (1. - since / COMES).max(0.);
+            let late = (1. - (stay - since) / COMES).max(0.);
+            late * late - early * early
+        };
+        let climb = away(since).abs();
+        let floor = |at: [f32; 2]| (air.ground)(at).max(SEA);
         let turns = if luck(0, 20) < 0.5 { -1. } else { 1. };
-        let (reach, first) = (15. + 7. * luck(0, 21), TAU * luck(0, 22));
+        let (round, first) = (15. + 7. * luck(0, 21), TAU * luck(0, 22));
         let count = match self.way {
             None => 4 + (luck(0, 23) * 2.99) as i32,
             Some(_) => 7 + (luck(0, 23) * 4.99) as i32,
         };
-        for k in 0..count {
-            let far = reach + 9. * (luck(k, 24) - 0.5);
-            let pace = SPEED * (0.92 + 0.16 * luck(k, 25));
+        let bird = |k: i32| {
             let sway = |s: f32, salt| (0.45 * s + TAU * luck(k, salt)).sin();
-            let place = |since: f32, there: f32| {
-                let gone = AWAY * Self::away(since, there);
-                match self.way {
+            let place = |since: f32| {
+                let [a, b] = match self.way {
                     None => {
-                        let angle = first
-                            + turns
-                                * (pace * since / far
-                                    + TAU * (k as f32 + 0.5 * luck(k, 26)) / count as f32);
-                        // They drift with the wind (`WIND` in wind.wgsl).
-                        let gone = gone + 0.2 * (since - STAY / 2.);
-                        [
-                            x + far * angle.cos() + 0.966 * gone,
-                            y + far * angle.sin() - 0.259 * gone,
-                        ]
+                        let far = round + 9. * (luck(k, 24) - 0.5);
+                        let pace = SPEED * (0.92 + 0.16 * luck(k, 25));
+                        let apart = TAU * (k as f32 + 0.5 * luck(k, 26)) / count as f32;
+                        let (s, c) = (first + turns * (pace * since / far + apart)).sin_cos();
+                        [far * c, far * s]
                     }
                     // A loose wedge behind the first bird.
                     Some([dx, dy]) => {
@@ -214,96 +199,69 @@ impl Flock {
                         let side =
                             wing * (5.5 * rank + 3.5 * (luck(k, 27) - 0.5)) + sway(since, 34);
                         let on = SPEED * (since - STAY / 2.) - back + 12.;
-                        [
-                            x + on * dx - side * dy + 0.966 * (1. - there) * AWAY,
-                            y + on * dy + side * dx - 0.259 * (1. - there) * AWAY,
-                        ]
+                        [on * dx - side * dy, on * dy + side * dx]
                     }
-                }
+                };
+                // They come and go with the wind (`WIND` in wind.wgsl).
+                let gone = AWAY * away(since);
+                [x + a + 0.966 * gone, y + b - 0.259 * gone]
             };
-            let at = place(since, self.there);
-            let next = place(since + 0.1, self.there - 0.1 * goes);
+            let (at, next) = (place(since), place(since + 0.1));
             // Wingbeats for a part of the time, and glides between them. Gulls glide more.
-            let (part, pace) = if self.way.is_some() {
-                (0.75, 1.15)
-            } else {
-                (0.4, 1.)
-            };
+            let (part, pace) = self.way.map_or((0.4, 1.), |_| (0.75, 1.15));
             let turn = (since / (5. + 4. * luck(k, 28)) + luck(k, 29)).fract();
             let gate = smooth(0., 0.06, turn) * (1. - smooth(part, part + 0.08, turn));
-            let beat = gate * (TAU * pace * since + 6. * luck(k, 30)).sin();
-            let climb = Self::away(since, self.there).abs();
-            let floor = |at: [f32; 2]| (air.ground)(at).max(SEA);
             let high = HIGH + 4. * luck(k, 31) + 1.2 * sway(since, 32) + 10. * climb;
-            // From the middle's ground, so that it does not follow every rise.
-            let z = floor(self.middle) + high;
-            let fall = [0, 1].map(|i| at[i] - SUN.to_array()[i] / SUN.z * high);
-            out.push(Bird {
-                at: [at[0], at[1], z],
+            let under = [0, 1].map(|i| at[i] - SUN[i] / SUN.z * high);
+            let gull = f32::from(u8::from(self.way.is_none()));
+            Bird {
+                // Over the middle's ground, so that it does not follow every rise.
+                at: [at[0], at[1], floor(self.middle) + high],
                 turn: (next[1] - at[1]).atan2(next[0] - at[0]),
                 wide: WIDE * (0.9 + 0.2 * luck(k, 35)) * size,
-                beat: 0.55 * beat,
-                bank: if self.way.is_none() {
-                    0.3 * turns * (1. - climb).max(0.)
-                } else {
-                    0.
-                },
-                gull: f32::from(u8::from(self.way.is_none())),
-                under: [fall[0], fall[1], floor(fall) + 0.3, size],
-            });
-        }
+                beat: 0.55 * gate * (TAU * pace * since + 6. * luck(k, 30)).sin(),
+                bank: gull * 0.3 * turns * (1. - climb),
+                gull,
+                under: [under[0], under[1], floor(under) + 0.3, size],
+            }
+        };
+        (0..count).map(bird).collect()
     }
 }
 
 impl Sky {
-    /// Every bird in view after so many seconds. None fly on a stopped clock. `near` is the page's pixels to a map unit.
-    fn birds(
-        &mut self,
-        [seconds, passed]: [f32; 2],
-        air: &Air,
-        sees: &impl Fn([f32; 3], f32) -> bool,
-        near: impl Fn([f32; 3]) -> f32,
-    ) -> Vec<Bird> {
-        let mut out = Vec::new();
-        let before = std::mem::take(&mut self.0);
-        if seconds <= 0. {
-            return out;
+    /// Every bird that shows, itself or its shadow. None fly on a stopped clock.
+    fn birds(&mut self, now: f32, air: &Air) -> Vec<Bird> {
+        if now <= 0. {
+            *self = Self::default();
         }
-        let [w, h] = air.sight.size;
-        let parts = (0..=(h - 1) / PART[1])
-            .flat_map(|row| (0..=(w - 1) / PART[0]).map(move |col| [col, row]));
-        for part in parts {
-            let Some((round, since)) = round(part, seconds) else {
-                continue;
-            };
-            let old = before.get(&part).filter(|f| f.round == round);
-            // One that comes into view is already on the wing.
-            let Some(mut flock) = old.copied().or_else(|| Flock::new(part, round, air)) else {
-                continue;
-            };
-            let on = SPEED * (since - STAY / 2.);
-            let [dx, dy] = flock.way.unwrap_or_default();
-            let middle = [flock.middle[0] + on * dx, flock.middle[1] + on * dy, HIGH];
-            if !sees(middle, 70.) {
-                continue;
-            }
-            let step = passed.clamp(0., 0.5) / FLEES;
-            let there = if flock.free(air) {
-                flock.there + step
-            } else {
-                flock.there - step
-            };
-            let there = there.clamp(0., 1.);
-            let goes = f32::from(i8::from(flock.there > there) - i8::from(flock.there < there));
-            flock.there = there;
-            self.0.insert(part, flock);
-            let life = smooth(0., FADE, since) * (1. - smooth(STAY - FADE, STAY, since));
-            let size = smooth(0., 0.6, flock.there) * life * smooth(NEAR[0], NEAR[1], near(middle));
-            if size > 0.02 {
-                flock.birds(since, goes / FLEES, air, size, &mut out);
-            }
+        let near = smooth(ZOOM[0], ZOOM[1], air.view.zoom);
+        if now <= 0. || near == 0. {
+            return vec![];
         }
-        out
+        self.flock.take_if(|f| !(f.from..f.until).contains(&now));
+        let round = (now / ROUND) as i32;
+        if self.flock.is_none() && self.round.replace(round) != Some(round) {
+            let mut looks = round * LOOKS..(round + 1) * LOOKS;
+            self.flock = looks.find_map(|seed| Flock::new(seed, now, air));
+        }
+        let Some(flock) = &mut self.flock else {
+            return vec![];
+        };
+        if (air.sign)(flock.middle(now), CLEAR) {
+            flock.until = flock.until.min(now + COMES);
+        }
+        let shown = smooth(0., FADE, now - flock.from) * smooth(0., FADE, flock.until - now);
+        let mut birds = flock.birds(now, near * shown, air);
+        if !birds.iter().all(|b| flock.open(b, REACH, air)) {
+            self.flock = None;
+            return vec![];
+        }
+        birds.retain(|b| {
+            let [x, y, z, _] = b.under;
+            (air.sees)(b.at, REACH) || (air.sees)([x, y, z], REACH)
+        });
+        birds
     }
 }
 
@@ -317,61 +275,20 @@ impl Birds {
             step_mode: VertexStepMode::Instance,
             attributes: &attributes,
         };
-        let draw = Draw {
-            module: &module,
-            groups: &[light],
-            vertex: "bird",
-            fragment: Some("bird_color"),
-            buffers: std::slice::from_ref(&rows),
-            strip: false,
+        let pipe = |vertex, fragment, strip, into| {
+            let draw = Draw {
+                module: &module,
+                groups: &[light],
+                vertex,
+                fragment: Some(fragment),
+                buffers: std::slice::from_ref(&rows),
+                strip,
+            };
+            draw.pipeline(d, into)
         };
-        let pipe = draw.pipeline(d, Into::Picture);
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("bird shade"),
-            bind_group_layouts: &[Some(light)],
-            immediate_size: 0,
-        });
-        let shade = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bird shade"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("bird_shade"),
-                compilation_options: Default::default(),
-                buffers: &[Some(rows)],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            // What stands in front hides it, and it hides nothing itself.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: gpu::DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: crate::gpu::SAMPLES,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("bird_shade_color"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: gpu::PICTURE,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
         Self {
-            pipe,
-            shade,
+            pipe: pipe("bird", "bird_color", false, Into::Picture),
+            shade: pipe("bird_shade", "bird_shade_color", true, Into::Over),
             rows: Rows::default(),
             sky: Sky::default(),
         }
@@ -381,17 +298,9 @@ impl Birds {
         self.sky = Sky::default();
     }
 
-    /// Set out the flocks in view, and say how many frames a second they ask for.
-    pub fn fly(
-        &mut self,
-        d: &Device,
-        q: &Queue,
-        time: [f32; 2],
-        air: &Air,
-        sees: &impl Fn([f32; 3], f32) -> bool,
-        near: impl Fn([f32; 3]) -> f32,
-    ) -> u8 {
-        let birds = self.sky.birds(time, air, sees, near);
+    /// Set out the flock, and say how many frames a second it asks for.
+    pub fn fly(&mut self, d: &Device, q: &Queue, now: f32, air: &Air) -> u8 {
+        let birds = self.sky.birds(now, air);
         self.rows.set(d, q, &birds);
         if birds.is_empty() { 0 } else { RATE }
     }
@@ -412,8 +321,10 @@ impl Birds {
 mod tests {
     use super::*;
     use crate::board::packets::FORMAT;
+    use std::cell::Cell;
 
     const STEP: f32 = 1. / RATE as f32;
+    const NONE: fn([f32; 2], f32) -> bool = |_, _| false;
 
     fn sight(land: impl Fn(i32, i32) -> (&'static str, bool)) -> Sight {
         let tiles: Vec<_> = (0..27 * 24)
@@ -424,124 +335,183 @@ mod tests {
         Sight::read(&land.to_string()).unwrap()
     }
 
-    /// Everything flown over this land in ten minutes, a frame at a time.
-    fn flown(sight: &Sight, signs: &[[f32; 2]]) -> Vec<Vec<Bird>> {
-        let ground = |_| 3.;
+    fn view(zoom: f32) -> View {
+        View::new([850., 640.], zoom, 50., 0., [1000., 600.]).unwrap()
+    }
+
+    /// One frame at a zoom, with `sign` near a place or not.
+    fn look(
+        sky: &mut Sky,
+        now: f32,
+        sight: &Sight,
+        zoom: f32,
+        sign: &dyn Fn([f32; 2], f32) -> bool,
+    ) -> Vec<Bird> {
+        let view = view(zoom);
         let air = Air {
             sight,
-            ground: &ground,
-            signs,
+            ground: &|_| 3.,
+            sign,
+            view: &view,
+            sees: &view.sees(),
         };
+        sky.birds(now, &air)
+    }
+
+    /// Every frame of so many seconds.
+    fn flown(sight: &Sight) -> Vec<Vec<Bird>> {
         let mut sky = Sky::default();
-        (1..4800)
-            .map(|n| sky.birds([n as f32 * STEP, STEP], &air, &|_, _| true, |_| 1.25))
+        (1..8 * 900)
+            .map(|n| look(&mut sky, n as f32 * STEP, sight, 1.25, &NONE))
             .collect()
     }
 
+    /// A flock over open land in full flight, and the time.
+    fn flying(sight: &Sight) -> (Sky, f32) {
+        let mut sky = Sky::default();
+        let mut now = STEP;
+        while look(&mut sky, now, sight, 1.25, &NONE).is_empty() {
+            now += STEP;
+        }
+        (sky, now + STAY / 2.)
+    }
+
+    fn wide(birds: &[Bird]) -> f32 {
+        birds.iter().map(|b| b.wide).sum()
+    }
+
     #[test]
-    fn birds_come_now_and_then_and_move_smoothly() {
-        let coast = |_, row| {
-            if row < 12 {
-                ("Grassland", true)
-            } else {
-                ("Coast", true)
-            }
+    fn birds_come_and_go_smoothly_and_only_over_plain_land_in_sight() {
+        // Sea in the south, a wood in the west, and land it only remembers in the east.
+        let land = |col, row| {
+            let terrain = match (col, row) {
+                (_, 13..) => "Coast",
+                (..=6, _) => "Forest",
+                _ => "Grassland",
+            };
+            (terrain, col < 21)
         };
-        let frames = flown(&sight(coast), &[]);
-        let none = frames.iter().filter(|f| f.is_empty()).count();
-        let most = frames.iter().map(Vec::len).max().unwrap();
-        println!(
-            "{none} of {} frames without a bird, {most} at most",
-            frames.len()
-        );
-        assert!(most <= 60);
+        let frames = flown(&sight(land));
         let all = frames.concat();
         assert!(all.iter().any(|b| b.gull == 1.) && all.iter().any(|b| b.gull == 0.));
-        for pair in frames.windows(2).filter(|p| p[0].len() == p[1].len()) {
-            for (a, b) in pair[0].iter().zip(&pair[1]).filter(|p| p.0.wide > 3.) {
+        assert!(frames.iter().any(Vec::is_empty) && frames.iter().all(|f| f.len() <= 11));
+        for b in &all {
+            for [x, y] in [[b.at[0], b.at[1]], [b.under[0], b.under[1]]] {
+                for (a, c) in [(-6., 0.), (6., 0.), (0., -6.), (0., 6.)] {
+                    let (col, row) = geom::tile_at(x + a, y + c);
+                    let (terrain, live) = land(col, row);
+                    assert!(live && terrain != "Forest", "{terrain} {live} {b:?}");
+                    assert!(terrain == "Grassland" || b.gull == 1., "{b:?}");
+                }
+            }
+        }
+        for pair in frames.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.len() != b.len() {
+                assert!(wide(a) < 5. && wide(b) < 5., "{} {}", wide(a), wide(b));
+                continue;
+            }
+            for (a, b) in a.iter().zip(b) {
                 let far = |a: &[f32], b: &[f32]| {
                     glam::Vec3::from_slice(a).distance(glam::Vec3::from_slice(b))
                 };
-                assert!(far(&a.at, &b.at) < 1.8, "{a:?} {b:?}");
-                assert!(far(&a.under, &b.under) < 2., "{a:?} {b:?}");
+                assert!(far(&a.at, &b.at) < 2. && far(&a.under, &b.under) < 2.5);
                 assert!((a.wide - b.wide).abs() < 1.);
             }
         }
     }
 
     #[test]
-    fn birds_keep_to_plain_land_and_coasts_in_sight() {
-        for (terrain, live) in [
-            ("Forest", true),
-            ("Hills", true),
-            ("Coast", true),
-            ("Grassland", false),
-        ] {
-            assert!(
-                flown(&sight(|_, _| (terrain, live)), &[])
-                    .concat()
-                    .is_empty(),
-                "{terrain} {live}"
-            );
-        }
-        // Gulls stay over the water, and the others off the wood.
-        let land = |col, row| match (col, row) {
-            (_, 16..) => ("Coast", true),
-            (12..15, _) => ("Forest", true),
-            _ => ("Plains", true),
-        };
-        let sight = sight(land);
-        let birds = flown(&sight, &[]).concat();
-        assert!(birds.iter().any(|b| b.gull == 1.) && birds.iter().any(|b| b.gull == 0.));
-        let over = |b: &Bird| {
-            let (col, row) = geom::tile_at(b.at[0], b.at[1]);
-            land(col, row).0
-        };
-        let gulls = || birds.iter().filter(|b| b.gull == 1.);
-        let out = gulls().filter(|b| over(b) == "Coast").count();
-        assert!(
-            out * 10 > gulls().count() * 9,
-            "{out} of {}",
-            gulls().count()
-        );
-        for b in birds.iter().filter(|b| b.wide > 0.9 * WIDE) {
-            assert_ne!(over(b), "Forest", "{b:?}");
+    fn birds_go_at_once_with_the_sight_of_their_ground_and_stay_gone() {
+        let open = sight(|_, _| ("Grassland", true));
+        // Under the last bird, then under its shadow alone.
+        for shadow in [false, true] {
+            let (mut sky, now) = flying(&open);
+            let birds = look(&mut sky, now, &open, 1.25, &NONE);
+            assert!(wide(&birds) > 60.);
+            let tile = |[x, y]: [f32; 2]| geom::tile_at(x, y);
+            let own = |b: &Bird| tile([b.at[0], b.at[1]]);
+            let shade = |b: &Bird| tile([b.under[0], b.under[1]]);
+            let lost = if shadow {
+                let alone = |t: &(i32, i32)| birds.iter().all(|b| own(b) != *t);
+                birds.iter().map(shade).find(alone).unwrap()
+            } else {
+                own(birds.last().unwrap())
+            };
+            let less = sight(|col, row| ("Grassland", (col, row) != lost));
+            assert!(look(&mut sky, now, &less, 1.25, &NONE).is_empty());
+            // Seen again, the land stays empty for the rest of the round.
+            for n in 1..80 {
+                let then = now + n as f32 * STEP;
+                assert!(then > ROUND || look(&mut sky, then, &open, 1.25, &NONE).is_empty());
+            }
         }
     }
 
     #[test]
-    fn birds_keep_clear_of_signs_and_make_off_when_a_unit_comes_near() {
-        let sight = sight(|_, _| ("Grassland", true));
-        let signs = [geom::center(9, 8), geom::center(18, 14)];
-        let frames = flown(&sight, &signs);
-        assert!(!frames.concat().is_empty());
-        for b in frames.iter().flatten() {
-            let far = |s: &[f32; 2]| (b.at[0] - s[0]).hypot(b.at[1] - s[1]);
-            assert!(signs.iter().all(|s| far(s) > 45.), "{b:?}");
-        }
-        let mut sky = Sky::default();
-        let mut wide = |seconds: f32, signs: &[[f32; 2]]| {
-            let air = Air {
-                sight: &sight,
-                ground: &|_| 0.,
-                signs,
-            };
-            let birds = sky.birds([seconds, STEP], &air, &|_, _| true, |_| 1.25);
-            birds.iter().map(|b| b.wide).sum::<f32>()
-        };
-        let come = (1..4800)
-            .map(|n| n as f32 * STEP)
-            .find(|&t| wide(t, &[]) > 2.);
-        let start = come.unwrap() + 4.;
-        let whole = wide(start, &[]);
-        let all: Vec<_> = (0..27 * 24).map(|i| geom::center(i % 27, i / 27)).collect();
-        let after: Vec<_> = (1..48)
-            .map(|n| wide(start + n as f32 * STEP, &all))
+    fn birds_make_off_from_a_unit_and_never_fly_over_one() {
+        let open = sight(|_, _| ("Grassland", true));
+        let near = |at: [f32; 2]| move |[x, y]: [f32; 2], far| (x - at[0]).hypot(y - at[1]) < far;
+        let (mut sky, now) = flying(&open);
+        let birds = look(&mut sky, now, &open, 1.25, &NONE);
+        // One beside them: they go, but not in a moment.
+        let [x, y] = sky.flock.as_ref().unwrap().middle(now);
+        let [dx, dy] = sky.flock.as_ref().unwrap().way.unwrap();
+        let beside = near([x + 80. * dy, y - 80. * dx]);
+        let after: Vec<_> = (0..80)
+            .map(|n| wide(&look(&mut sky, now + n as f32 * STEP, &open, 1.25, &beside)))
             .collect();
         assert!(
-            after[0] > 0.8 * whole && after[46] == 0.,
-            "{whole} {after:?}"
+            after[8] > 0.9 * wide(&birds) && after[70] == 0.,
+            "{after:?}"
         );
-        assert_eq!(wide(0., &[]), 0., "a stopped clock");
+        // One that appears under them.
+        let (mut sky, now) = flying(&open);
+        let under = near([birds[0].under[0], birds[0].under[1]]);
+        assert!(look(&mut sky, now, &open, 1.25, &under).is_empty());
+        assert!(look(&mut sky, now + STEP, &open, 1.25, &NONE).is_empty());
+    }
+
+    #[test]
+    fn a_flock_is_looked_for_once_in_a_round_and_kept() {
+        let open = sight(|_, _| ("Grassland", true));
+        let asked = Cell::new(0);
+        // Found or not, it is not looked for again.
+        for taken in [false, true] {
+            let sign = |_, _| {
+                asked.set(asked.get() + 1);
+                taken
+            };
+            let mut sky = Sky::default();
+            look(&mut sky, 1., &open, 1.25, &sign);
+            assert_eq!(sky.flock.is_none(), taken);
+            assert!(asked.replace(0) > 0);
+            for n in 1..200 {
+                look(&mut sky, 1. + n as f32 * STEP, &open, 1.25, &sign);
+                // The middle, and each bird and its shadow.
+                assert!(asked.replace(0) <= if taken { 0 } else { 23 });
+            }
+        }
+        // Far out there is no search at all, and the same flock is there on coming back.
+        let (mut sky, now) = flying(&open);
+        let birds = look(&mut sky, now, &open, 1.25, &NONE);
+        let count = |_, _| {
+            asked.set(asked.get() + 1);
+            false
+        };
+        assert!(look(&mut sky, now, &open, 0.6, &count).is_empty());
+        assert!(look(&mut Sky::default(), now, &open, 0.6, &count).is_empty());
+        assert_eq!(asked.get(), 0);
+        let away = View::new([9000., 640.], 1.25, 50., 0., [1000., 600.]).unwrap();
+        let air = Air {
+            sight: &open,
+            ground: &|_| 3.,
+            sign: &NONE,
+            view: &away,
+            sees: &away.sees(),
+        };
+        assert!(sky.birds(now, &air).is_empty());
+        assert_eq!(look(&mut sky, now, &open, 1.25, &NONE), birds);
+        assert!(look(&mut sky, 0., &open, 1.25, &NONE).is_empty() && sky.flock.is_none());
     }
 }
