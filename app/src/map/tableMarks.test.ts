@@ -102,6 +102,7 @@ describe('a unit\'s badge', () => {
 
   it.each([
     ['crossbowman', 'Crossbowman', 'Rome', true], ['arquebusier', 'Arquebusier', 'Rome', true], ['gun', 'FieldCannon', 'Rome', true], ['howitzer', 'Howitzer', 'Rome', true], ['artillery', 'Artillery', 'Rome', true],
+    ['main-battle-tank', 'MainBattleTank', 'Rome', true], ['autonomous-armour', 'AutonomousArmour', 'Rome', true],
     ['chariot', 'Archer', 'Egypt', false], ['keshig', 'Cataphract', 'Mongols', false],
   ] as const)('lets a shot go from where the weapon is on the model: %s', (pack, kind, faction, barrel) => {
     const at = `../assets/tabletop/unit-${pack}/`, { bones, clips: { strike }, models } = JSON.parse(readFileSync(`${at}manifest.json`, 'utf8'));
