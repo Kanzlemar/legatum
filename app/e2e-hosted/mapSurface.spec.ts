@@ -28,6 +28,7 @@ type MapDevice = {
   createShaderModule(d: { code: string }): unknown;
   pushErrorScope(filter: 'validation'): void;
   popErrorScope(): Promise<unknown>;
+  queue: { submit(buffers: []): void };
 };
 
 type Host = Window & {
@@ -478,7 +479,12 @@ test.describe('optional Rust map surface', () => {
       });
       await page.waitForTimeout(500);
       await mode(page, '3d');
-      await page.evaluate(() => { for (let i = 0; i < 3; i++) (window as unknown as Host).mapDevice!.createShaderModule({ code: 'broken' }); });
+      await page.evaluate(() => {
+        const device = (window as unknown as Host).mapDevice!;
+        for (let i = 0; i < 3; i++) device.createShaderModule({ code: 'broken' });
+        // A still view submits nothing, and Chrome may sit on the errors until something is submitted.
+        device.queue.submit([]);
+      });
     }
     await expect(map(page)).toHaveAttribute('data-map-status', 'failed');
     await mode(page, '2d');
