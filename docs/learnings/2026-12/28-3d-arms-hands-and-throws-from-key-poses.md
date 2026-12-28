@@ -16,3 +16,10 @@
 - **A shape can vanish without an error.** The sling's stone was turned about the same axis its frame leaned on, so every triangle had no area
   and was filtered out. The sling flew empty through a whole review of sheets, because the grey stones in the bag looked like it. A part
   without a surface now stops the builder, and `tools/art/tabletop/test_sling.py` follows the stone through the cast.
+- **Dark spikes on bent cloth: draw it alone before blaming the lining.** The Peltast's cloak showed jagged dark patches after his throw. A lining
+  coming through was the first guess and was wrong. They stayed with the cloak drawn alone, in one layer, one colour and with every normal the
+  same, so only the cloak's own shape was left: long, uneven triangles that crease and shade each other where chest and cloak bones share them.
+  An even grid with the shares spread over nearly half its length ended it. The same change ended the specks at his hem.
+- **A garment remade as a grid beats a mended one for the far copy.** The coarser copies keep the same folds at fewer places, so their outline agrees.
+- **Judge a headdress from the game's tilt.** At lean 50 a point ahead of the face drops on the screen by 0.64 of its reach and rises by 0.77 of its height.
+  The eagle's upper beak has to rise about as much as it reaches, or it covers the eyes. Large pale-ringed eyes and a yellow beak carry the bird at play size.

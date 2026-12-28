@@ -94,8 +94,29 @@ def lining(parts, middle, deep):
         part.v['o'] = np.where(inside > .5, 112, part.v['o'])
 
 
+def relined(part, middle, deep):
+    """A new inside for thin cloth: its outside again, turned about and `deep` under it, and at one with it along the edges, so
+    that neither side can come through the other."""
+    p = part.v['p'].astype(float)
+    q = p[part.t]
+    face = -unit(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]))
+    part.t = part.t[(face * unit((q.mean(1) - [*middle, 0]) * [1, 1, 0])).sum(1) > 0]
+    keep = part.pick(np.ones(len(part.t), bool)).smooth()
+    spot = np.unique(keep.v['p'].round(3), axis=0, return_inverse=True)[1].ravel()
+    f = spot[keep.t]
+    pairs, many = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0, return_counts=True)
+    edge = np.isin(spot, pairs[many == 1])
+    inside = Part(keep.v, keep.h, keep.t[:, ::-1])
+    n = unit(keep.v['n'].astype(float))
+    inside.v['p'] -= (n * np.where(edge, 0, deep)[:, None]).astype('f4')
+    inside.v['n'] = np.rint(-127 * n)
+    both = join([keep, inside])
+    part.v, part.h, part.t = both.v, both.h, both.t
+
+
 def evened(part, where, times=4):
-    """Take the teeth out of a cloth's edge."""
+    """Take the teeth out of a cloth's edge. `where(places)` says how much, from 0 to 1.
+    Every second step goes back out, so that the cloth doesn't shrink."""
     p = part.v['p'].astype(float)
     spot = np.unique(p.round(3), axis=0, return_inverse=True)[1].ravel()
     f = spot[part.t]
@@ -103,13 +124,13 @@ def evened(part, where, times=4):
     pairs = np.unique(edges, axis=0)
     place = np.zeros((spot.max() + 1, 3))
     place[spot] = p
-    for _ in range(times):
+    for k in range(2 * times):
         total, seen = np.zeros_like(place), np.zeros(len(place))
         for a, b in (pairs.T, pairs.T[::-1]):
             np.add.at(total, a, place[b])
             np.add.at(seen, a, 1)
-        on = where(place) & (seen > 0)
-        place[on] = .5 * place[on] + .5 * (total[on].T / seen[on]).T
+        on = seen > 0
+        place[on] += ((-.53 if k % 2 else .5) * where(place[on]) * (total[on].T / seen[on] - place[on].T)).T
     part.v['p'] = place[spot]
     return part.smooth()
 
@@ -666,18 +687,56 @@ def peltast():
         a, d = np.arctan2(-p[:, 1] - 1, p[:, 0] - .8), np.clip((30.5 - p[:, 2]) / 21, 0, 1)
         return np.sin(a * 9 + 1.1 * np.sin(a * 2.3 + .6) + 1.4 * d) * .75 + .25 * np.sin(a * 17 + 2), d
 
-    def cloth(p, n, c):
-        f, d = folds(p)
-        tone = mix(*NAVY, .5 + .5 * f * (.4 + .6 * d))
-        hem = step(.055, .04, np.abs(d - .925))
-        return mix(tone * np.clip(.86 + .14 * light(c) / max(np.median(light(c)), 1), .8, 1.12)[:, None], (186, 170, 130), hem * .8)
+    def hanging(u, v):
+        """The cloak from his right edge to his left and from the neck to the hem, both 0 to 1: its places and the folds there."""
+        x = u * 2 - 1
+        a, z = np.radians(-84 + 91 * x), (31 - 2.6 * x ** 2) * (1 - v) + (9.6 + 4.2 * np.abs(x) ** 2.5) * v
+        r = np.interp(z, [9.5, 13, 17, 21, 24.5, 26.5, 28.2, 30, 31], [10.7, 10.2, 9, 7.5, 6.3, 5.7, 5, 3.5, 2.6]) * (1 + .15 * x ** 2)
+        way = np.stack([np.cos(a), np.sin(a), 0 * a], -1)
+        p = way * r[..., None] + np.stack([0 * z + .8, 0 * z - .6, z], -1)
+        f, d = folds(p.reshape(-1, 3))
+        f, d = f.reshape(a.shape), d.reshape(a.shape)
+        drift = np.stack([-3.2 * d ** 2, -.8 * d ** 2, d ** 2 * (1 + 1.6 * np.sin(a * -2.2 + .4))], -1)
+        return p + way * (1.45 * f * d)[..., None] + drift, f, d
+
+    def cloth(u, v):
+        _, f, d = hanging(u, v)
+        tone = mix(*NAVY, .5 + .5 * f * (.4 + .6 * d) + .05 * np.sin(u * 700) * np.sin(v * 330))
+        return mix(tone, (186, 170, 130), step(.05, .036, np.abs(v - .945)) * .8)
+
+    def drape(p, n, c):
+        """The cloak over his shoulders: folds that spread from the brooch and lie level across his back."""
+        a = np.arctan2(p[:, 1] + .3, p[:, 0] - .8)
+        s = -((a - np.arctan2(3., -4.) + np.pi) % (2 * np.pi) - np.pi) * 4.6
+        rise, far = p[:, 2] - 30.2, np.hypot(s, p[:, 2] - 30.2)
+        fan = np.sin(np.arctan2(rise, np.abs(s) + .4) * 12 + .25 * far) * step(.6, 2.2, far)
+        level = np.sin(p[:, 2] * 2.3 + 1.2 * np.sin(a * 2 + .5) + .4 * np.sin(a * 5))
+        back = step(6.5, 11, np.abs(s))
+        return mix(*NAVY, .56 + .34 * (fan * (1 - back) + level * back))
+
+    def pleat(a):
+        return np.sin(a * 9 + .8 * np.sin(a * 3 + 1))
+
+    def skirt(sides, rows):
+        """The tunic from the belt down: a ring at a time, in folds that deepen to the hem. Hips and thighs share it."""
+        a, d = np.meshgrid(np.arange(sides) / sides * 2 * np.pi, np.linspace(0, 1, rows))
+        z = 22.7 * (1 - d) + (15.5 + .3 * np.sin(a * 2 + 1)) * d
+        wide = .84 + .2 * np.cos(a - .35) ** 2
+        r = np.interp(z, [15.2, 16, 17, 18, 19.5, 21, 22.7], [7.5, 7.2, 6.75, 6.15, 5.35, 4.7, 4.1]) * wide + pleat(a) * (.08 + .42 * d)
+        part = k.sheeted(np.stack([.7 + r * np.cos(a), -.2 + r * np.sin(a), z], -1), tunic, 1, 64, k.__dict__.get('_skirt'))
+        k._skirt = k.place
+        q = part.v['p'].astype(float)
+        legs = .62 * step(22, 16, q[:, 2])
+        left = step(-.6, .6, np.cos(np.arctan2(q[:, 1] + .2, q[:, 0] - .7) - .26))
+        part.h = np.array([fig.hold((1, 1 - g), (10, g * s), (16, g * (1 - s))) for g, s in zip(legs, left)])
+        return part
 
     def tunic(p, n, c):
         """Wool in long folds that run from the belt to the hem and from the shoulder to the belt."""
         a, z = np.arctan2(p[:, 1] + .2, p[:, 0] - .7), p[:, 2]
         low = step(22.6, 21.6, z)
-        f = np.sin(a * 13 + .8 * np.sin(a * 3 + 1)) * low + (1 - low) * np.sin(a * 7 + z * .55 + np.sin(a * 2)) * .7
-        tone = np.asarray(MADDER) * (1 + .26 * f + .06 * np.sin(a * 31))[:, None]
+        f = pleat(a) * low + (1 - low) * np.sin(a * 7 + z * .55 + np.sin(a * 2)) * .7
+        tone = np.asarray(MADDER) * (.97 + .36 * f + .06 * np.sin(a * 31))[:, None]
         belt = step(.62, .5, np.abs(z - 22.7)) * (np.hypot(p[:, 0] - .7, p[:, 1] + .2) < 5.4)
         tone = mix(tone, np.array([88, 54, 32]) * (1 + .1 * np.sin(z * 14))[:, None], belt)
         return tone * (1 - .22 * step(1.5, .4, np.abs(z - 21.4)) * (1 - belt))[:, None]
@@ -700,27 +759,30 @@ def peltast():
         eye = np.hypot((np.abs(s) - 1.2) / 2.2, z - 2.5 - .35 * (np.abs(s) - 1.2)) + 9 * (f < 1)
         return mix(tone, (34, 22, 16), .8 * step(.19, .1, eye))
 
+    weave = k.swatch(140, cloth)
     for n in range(3):
         k.drop(n, k.near(n, (7, 8, 9, 13, 14, 15), (-6.5, -1.6, 29.8), (9, .3, 27.3), (-9, -2.9, 35.2), (10.5, 4.2, 25.4), (-8.9, -3.6, 28.8), (10.3, -1.8, 27.2)))
         k.drop(n, k.near(n, WEAPON, (-7.5, -2.4, 36.7), (7.9, -2.4, 43.7), far=1.5))
-        cloak = k.near(n, 1, (1.2, -4.8, 20.1), far=1.2)
-        k.paint(cloak, cloth)
-        k.paint(k.near(n, 4, (1.7, 0, 29.7), far=.7), lambda p, _, c: mix(*NAVY, step(18, 105, light(c))))
+        k.drop(n, k.near(n, 1, (1.2, -4.8, 20.1), far=1.2))
+        k.paint(k.near(n, 4, (1.7, 0, 29.7), far=.7), drape)
         for part in k.near(n, 4, (1.7, 0, 29.7), far=.7):
-            evened(part, lambda q: (q[:, 0] < -1.5) & (q[:, 1] < 1.5) & (q[:, 2] < 31))
-        for part in cloak:
-            p = part.v['p'].astype(float)
-            f, d = folds(p)
-            out = unit((p - [.8, -1, 0]) * [1, 1, 0])
-            wave = np.sin(np.arctan2(-p[:, 1] - 1, p[:, 0] - .8) * 2.2 + .4)
-            part.v['p'] = p + out * (f * d * 1.05)[:, None] + np.c_[-3.2 * d ** 2, -.8 * d ** 2, d ** 2 * (1 + 1.6 * wave)]
-            part.smooth()
-            part.h = np.array([fig.hold((21, s), (4, 1 - s)) for s in step(.02, .34, d)])
+            evened(part, lambda q: (q[:, 0] < -1.5) * step(2.6, 1.2, q[:, 1]), (12, 4, 0)[n])
+        for part in k.near(n, 4, (-3.2, 2.7, 30.2), far=.3):  # The brooch lies on the cloth.
+            part.v['p'] += np.array([.14, -.16, 0], 'f4')
+        uv = np.stack(np.meshgrid(np.linspace(0, 1, (27, 14, 7)[n]), np.linspace(0, 1, (13, 7, 4)[n])), -1)
+        spots, _, d = hanging(uv[..., 0], uv[..., 1])
+        cloak = grid(spots, uv, weave, 1, closed=False)
+        cloak.h = np.array([fig.hold((21, s), (4, 1 - s)) for s in step(.02, .45, d.ravel())])
+        relined(cloak, (.8, -.6), .3)
+        k.levels[n].append(cloak)
         k.calm(k.near(n, (10, 11, 16, 17), (-3.1, -1.8, 12.2), (4.2, 2.5, 12.5), far=1.5))
-        coat = k.near(n, 1, (.7, -.1, 18.3), (1.5, -.2, 17.9), (.7, 0, 26.5), far=1)
+        k.drop(n, k.near(n, 1, (.7, -.1, 18.3), (1.5, -.2, 17.9), far=1))
+        coat = k.near(n, 1, (.7, 0, 26.5), far=1)
         k.paint(coat, tunic)
-        lining(k.near(n, 1, (.7, -.1, 18.3), (.7, 0, 26.5), far=1), (.8, -.3), .6)
-        lining(cloak, (.8, -.6), .4)
+        lining(coat, (.8, -.3), .6)
+        k.levels[n].append(skirt((45, 27, 27)[n], (7, 4, 3)[n]))
+        if n < 2:
+            relined(k.levels[n][-1], (.7, -.2), .3)
         for part in k.near(n, 1, (.7, 0, 26.5), far=1):  # Under the cloak it keeps clear of it.
             part.v['p'][:, :2] -= (part.v['p'][:, :2] - [.7, -.3]) * (.12 + .2 * step(1, -2, part.v['p'][:, :1])) * step(25.5, 28, part.v['p'][:, 2:])
         for part in k.near(n, HEAD, (1.1, -.8, 34.7), far=.8):  # The old cap's ears are pulled in; new ones stand on it.
@@ -738,8 +800,8 @@ def peltast():
                 line = p.min(0) / 2 + p.max(0) / 2
                 part.v['p'] = p - (p - line - ((p - line) @ axis)[:, None] * axis) * .36
     # The far copy wears the outside of the middle copy's tunic: its own let the legs show through (#3595).
-    k.drop(2, k.near(2, 1, (1.5, -.2, 17.9), (1, .3, 24.7), far=1.8))
-    coat = join(k.near(1, 1, (.7, -.1, 18.3), (.6, 0, 26.5), far=1))
+    k.drop(2, k.near(2, 1, (1, .3, 24.7), far=1.8))
+    coat = join(k.near(1, 1, (.6, 0, 26.5), far=1))
     p = coat.v['p'][coat.t].astype(float)
     face = -unit(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]))
     out = (face * unit((p.mean(1) - [.7, -.2, 0]) * [1, 1, 0])).sum(1) > .12
@@ -1312,9 +1374,9 @@ def eagle_warrior():
     face = np.array([1.15, -.05, 36.4 + LEGS])
     ahead, aside = unit([.69, .72, 0]), unit([.72, -.69, 0])
     put = lambda f, s, u: face + ahead * f + aside * s + UP * u  # noqa: E731
-    horn = k.swatch(28, lambda u, v: mix(mix((164, 122, 60), (132, 100, 62), step(.12, .42, u)), (50, 46, 44), step(.4, .72, u)) * (.86 + .2 * np.sin(np.pi * 2 * v) ** 2)[..., None]
-                    * np.where(np.hypot((u - .27) * 5, np.abs(np.abs(v - .25) - .13) * 8) < .28, .3, 1)[..., None])
-    eye = k.swatch(16, lambda u, v: mix(mix((40, 28, 22), (172, 122, 48), step(.36, .46, u)), (14, 11, 10), step(.66, .72, u)))
+    horn = k.swatch(28, lambda u, v: mix(mix((222, 160, 58), (196, 142, 62), step(.12, .5, u)), (58, 50, 46), step(.66, .92, u)) * (.86 + .2 * np.sin(np.pi * 2 * v) ** 2)[..., None]
+                    * np.where(np.hypot((u - .27) * 5, np.abs(np.abs(v - .25) - .13) * 8) < .24, .35, 1)[..., None])
+    eye = k.swatch(16, lambda u, v: mix(mix(np.where((u < .4)[..., None], (236, 222, 188), (30, 22, 18)), (214, 150, 46), step(.47, .5, u)), (12, 10, 10), step(.68, .72, u)))
     dusk = k.swatch(12, lambda u, v: np.array([62, 42, 32]) * (1 + .2 * grain(12, u, v))[..., None])
     hoods = {}
 
@@ -1322,9 +1384,10 @@ def eagle_warrior():
         q = p - face
         f, s, u = q @ ahead, q @ aside, q[:, 2]
         back = np.degrees(np.arctan2(np.hypot(s / 2.75, u / 3.1), f / 3))
-        a = np.arctan2(u, s) / 2 / np.pi * 23
-        tone = plumage((back - 50) / 12.5, a, 3, lambda r: (.8 - .06 * r, .2 + .05 * r), count=23)
-        pale = step(-.9, -2.2, u) * .4
+        a = np.arctan2(u, s) / 2 / np.pi * 27
+        # Small feathers by the beak, each row a fifth longer than the last, down to the neck.
+        tone = plumage(np.log(1 + (back - 54) / 32) / np.log(1.2), a, 3, lambda r: (.84 - .05 * r, .16 + .03 * r), count=27)
+        pale = np.maximum(step(-.3, -1.7, u) * .9, step(74, 64, back) * step(1.6, .4, u) * .8)
         return mix(tone, np.array(CREAM) * (light(tone) / 120)[:, None].clip(.5, 1.05), pale)
 
     for n in range(3):
@@ -1334,27 +1397,27 @@ def eagle_warrior():
         # The hood: an eagle's head about the wearer's, open where it gapes.
         turns = np.arange((16, 11, 7)[n]) / (16, 11, 7)[n] * 2 * np.pi
         rows = []
-        for a in np.radians([(54, 60, 74, 92, 112, 132, 154, 176), (56, 74, 98, 126, 172), (58, 96, 170)][n]):
+        for a in np.radians([(61, 67, 78, 94, 112, 132, 154, 176), (62, 78, 100, 128, 172), (63, 98, 170)][n]):
             low = np.clip(-np.sin(turns), 0, 1) * step(1.0, 1.7, a) * 1.1
             rows.append(np.array(put(0, 0, .1)) + np.outer(np.full(len(turns), np.cos(a) * 3.3), ahead) + np.outer(np.cos(turns) * np.sin(a) * 2.8, aside)
                         + np.outer(np.sin(turns) * np.sin(a) * np.where(np.sin(turns) > 0, 2.95, 3.0) - low, UP))
         k.levels[n].append(k.sheeted(np.array(rows), crown, HEAD, 72, hoods.get('at')))
         hoods['at'] = k.place
-        for line in (((.9, 2.3, 1.5, .7), (2.0, 2.75, 1.28, .82), (3.0, 2.85, .92, .74), (3.85, 2.5, .56, .55), (4.25, 1.85, .28, .33), (4.28, 1.25, .03, .03)),
-                     ((.9, -2.45, 1.6, .34), (1.9, -2.75, 1.3, .36), (2.8, -2.7, .8, .3), (3.35, -2.42, .05, .05))):
+        for line in (((.6, 2.65, 1.5, .7), (1.7, 3.5, 1.34, .86), (2.7, 4.0, 1.0, .8), (3.6, 4.1, .64, .62), (4.25, 3.65, .33, .38), (4.35, 2.95, .03, .03)),
+                     ((.8, -2.5, 1.75, .36), (2.0, -3.05, 1.45, .42), (3.1, -3.2, .95, .34), (3.8, -2.85, .05, .05))):
             line = np.array(line if n == 0 else [line[0], line[2], line[-2], line[-1]] if n == 1 else [line[0], line[2], line[-1]])
             path = np.array([put(f, 0, u) for f, u, _, _ in line])
             ways = unit(np.gradient(path, axis=0))
             sides = (8, 6, 4)[n]
             a = np.arange(sides) / sides * 2 * np.pi
             spots = np.array([o + np.outer(np.cos(a) * w, aside) + np.outer(np.sin(a) * h, unit(np.cross(aside, d))) for o, d, (_, _, w, h) in zip(path, ways, line)])
-            u = np.linspace(0, 1, len(line)) if len(line) > 4 or n else np.linspace(0, .7, len(line))
+            u = np.linspace(0, 1, len(line)) if line[0, 1] > 0 else np.linspace(0, .2, len(line))
             k.levels[n].append(grid(spots, np.stack(np.broadcast_arrays(u[:, None], np.linspace(0, 1, sides + 1)), -1), horn, HEAD, 60))
         if n < 2:
             for s in (-1, 1):
-                out = unit(aside * s + ahead * .3 + UP * .1)
-                k.levels[n].append(lathe(put(1.05, 2.08 * s, 1.75), out, [(0, .42), (.2, .37), (.32, .2), (.35, .01)], (8, 5)[n], eye, HEAD, 190))
-                k.levels[n].append(rod([put(2.15, 1.2 * s, 2.2), put(1.4, 1.98 * s, 2.2), put(.3, 2.42 * s, 2.0)], [.16, .3, .1], (5, 3)[n], dusk, HEAD))
+                out = unit(aside * s + ahead * .55 + UP * .35)
+                k.levels[n].append(lathe(put(.95, 2.0 * s, 1.85), out, [(0, .9), (.2, .84), (.3, .6), (.4, .36), (.44, .01)], (12, 7)[n], eye, HEAD, 150))
+                k.levels[n].append(rod([put(2.0, 1.25 * s, 3.1), put(1.35, 2.0 * s, 2.95), put(.1, 2.7 * s, 2.45)], [.18, .34, .08], (5, 3)[n], dusk, HEAD))
         # The chin a little up, so that the beak doesn't hide the face from above.
         nod = turned(aside * np.sign((turned(aside) @ ahead)[2]) * np.radians(9))
         for part in k.levels[n]:
@@ -1375,6 +1438,8 @@ def eagle_warrior():
             for p0, p1 in zip(lie(z0, w0), lie(z1, w1)):
                 out = unit((p1 - [*middle, p1[2]]) + UP * 1.5)
                 add(p0 + up, p1 + up + out * .16, 1.75 * few ** .8, out, h)
+                if z0 == 33:  # A light throat.
+                    which[-1] = 2 if len(which) % 4 else 1
         for s in 'lr':
             arm = fig.Arm(J, s)
             for t in np.linspace(.12, 1.86, (15, 8, 3)[n]):
