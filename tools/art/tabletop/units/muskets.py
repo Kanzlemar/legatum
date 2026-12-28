@@ -246,31 +246,6 @@ class Shooter(Man):
             gun, right, left = (np.c_[f[:, :3], f[:, 3] + pull] for f in (gun, right, left))
         return row
 
-    def march(self, t, i):
-        """After the drill book: the gun slopes over one shoulder with that hand at its butt."""
-        trunk = self.walk(i)
-        a = 2 * np.pi * t
-        turn, elbow, y, s = self.CARRY
-        o = {'l': 'r', 'r': 'l'}[s]
-        out = X * (1 if s == 'l' else -1)
-        near = at(trunk['spine_03'], self.J[f'upperarm_{s}'])
-        # It lies on its side. The map turns the standing pose into this one along straight lines, so a gun that went half round would shrink to nothing.
-        way = unit(out * .21 - Y * .61 + Z * (.766 + .012 * np.cos(2 * a)))
-        up = unit(Z - way * way[2])
-        gun = frame([0, 0, 0], way, up * .30 + np.cross(way, up) * .95)
-        gun[:, 3] = near + out * -.2 + Y * .2 + Z * 1.7 - way * (y + 8) - gun[:, 2] * self.middle(y + 8)
-        hand = self.reach_to(gun[:, 3] + way * y + gun[:, 2] * self.middle(y), up * np.cos(turn) + out * np.sin(turn), up * np.sin(turn) - out * np.cos(turn), s)
-        other = self.other(gun, hand, at(trunk['spine_03'], self.J[f'upperarm_{o}']), a)
-        return posed(self, trunk, head=self.ahead(4), gun=gun, hands={s: hand, o: other['hand']}, poles={o: other['pole'], s: out * elbow[0] + Y * elbow[1] + Z * elbow[2]}, rest=other.get('rest'))
-
-    # How far the back of that hand turns from up to outward, the way of the elbow, where on the stock the hand is, and which shoulder.
-    CARRY = np.radians(30), (.6, -.6, -1), 6.5, 'r'
-
-    def other(self, gun, hand, shoulder, a):
-        """What the left arm does on the march: it swings."""
-        swing = -np.sin(a)
-        return dict(hand=self.reach_to(shoulder + [1.9, .6 + 3.2 * swing, abs(swing) - 11.6], [1, .7, 0], [0, .25 + .3 * swing, -1], 'l'), pole=[.4, -1, 0])
-
     @staticmethod
     def reach_to(place, palm, fingers, s='r'):
         """A free hand's frame."""
@@ -353,8 +328,24 @@ class Arquebusier(Shooter):
                  barrel=[(7.9, .5), (12, .42), (20, .35), (26.8, .33), (27.0, .43), (27.6, .43)])
     pouch = [-4.6, 1.6, 23.2], [-.8, .5, -.35], [.1, .75, -.65]
 
+    def march(self, t, i):
+        """After the drill book: the gun slopes over his shoulder, that hand is at its butt, and the other arm swings."""
+        trunk = self.walk(i)
+        a = 2 * np.pi * t
+        right, left = (at(trunk['spine_03'], self.J[f'upperarm_{s}']) for s in 'rl')
+        # It lies on its side, and against the front of the shoulder. The map turns the standing pose into this one along straight lines: a gun that went half
+        # round would shrink to nothing, and one farther back would go through his sleeve.
+        way = unit(X * -.23 - Y * .46 + Z * (.88 + .012 * np.cos(2 * a)))
+        up = unit(Z - way * way[2])
+        gun = frame([0, 0, 0], way, up * .30 + np.cross(way, up) * .95)
+        gun[:, 3] = right + [-.4, 1.95, 1.7] - way * 14.5 - gun[:, 2] * self.middle(14.5)
+        turn, swing = np.radians(30), -np.sin(a)
+        hand = self.reach_to(gun[:, 3] + way * 6.5 + gun[:, 2] * self.middle(6.5), up * np.cos(turn) - X * np.sin(turn), up * np.sin(turn) + X * np.cos(turn), 'r')
+        free = self.reach_to(left + [1.9, .6 + 3.2 * swing, abs(swing) - 11.6], [1, .7, 0], [0, .25 + .3 * swing, -1], 'l')
+        return posed(self, trunk, head=self.ahead(4), gun=gun, hands={'r': hand, 'l': free}, poles={'r': [-.6, -.6, -1], 'l': [.4, -1, 0]})
+
     def stand(self):
-        self.gun = frame([-6.6, 2.7, STONE + .25], [.035, -.03, 1], [-1, .25, 0])
+        self.gun = frame([-7.05, 4.3, STONE + .25], [-.055, -.03, 1], [-1, .25, 0])
         self.arms(r=(grip(self.gun, 18.0, self.middle(18.0), 10, 'r'), [-.9, -.75, -.1], -32),
                   l=(np.c_[[0, .94, .34], [-.62, -.27, .74], unit([-.78, .21, -.58]), [4.9, .9, 24.6]], [1, -.55, .1], 0))
 
@@ -503,7 +494,6 @@ class Musketman(Shooter):
                  barrel=[(8, .56), (13, .47), (22, .4), (31.6, .36), (31.8, .46), (32.6, .46)])
     FORK, STAFF = 16.6, 28.8
     LEFT, POLE = -188, (.4, -.9, -.9)
-    CARRY = np.radians(34), (.2, -.8, -1.2), 3, 'l'
     pouch = [-4.3, 2.2, 22.6], [-.8, .5, -.35], [.15, .8, -.6]
     LIES, CLEAR, SLIDE = ((-14.4, -9, .95), (.06, 1, 0.), (-1, .1, .25)), np.array([-4., 2.5, 3.5]), 2.2
 
@@ -519,7 +509,7 @@ class Musketman(Shooter):
     def stand(self):
         self.gun = frame([0, 0, 0], [.40, .57, .72], [-.15, 0, 1])
         self.gun[:, 3] = np.array([-4.7, .6, 23.6]) - self.gun[:, 1] * 6.4 - self.gun[:, 2] * self.middle(6.4)
-        self.step = np.array([-2.5, 1.0, STONE])
+        self.step = np.array([-2.5, 2.4, STONE])
         self.fork = self.staff(self.gun, self.step)
         self.arms(r=(grip(self.gun, 6.4, self.middle(6.4), 95, 'r'), [-.7, -1, -.35], 20),
                   l=(grip(self.gun, 15.2, self.middle(15.2), self.LEFT, 'l'), self.POLE, 30))
@@ -684,10 +674,20 @@ class Musketman(Shooter):
         self.add('fork', tube([out(k) for k in ((-.95, -1.15, 0), (-.85, .1, 0), (-.45, .85, 0), (0, 1.05, 0), (.45, .85, 0), (.85, .1, 0), (.95, -1.15, 0))], lambda u, v: ring(u, .17, .2), lambda v: v, self.fork[:, 2]),
                  ((4, 9), (4, 5), (3, 3)), (24, 60), only, metal((104, 102, 100)), group='rest', gloss=120)
 
-    def other(self, gun, hand, shoulder, a):
-        """The right hand stays where it is when he stands, so the gun is held all the way from one pose to the other. The left has the rest too."""
-        way = unit([.05, .02 + .03 * np.sin(a), -1])
-        return dict(hand=grip(gun, 6.4, self.middle(6.4), 95, 'r'), pole=[-1, -.5, -1.2], rest=frame(hand[:, 3] + [1.0, .3, 0] - way * 5.8, way, [0, 1, .1]))
+    def march(self, t, i):
+        """As he stands, with the rest taken up beside the stock. The map draws the way from one pose to the other along straight lines: a gun that went to his
+        shoulder would go through hat and coat."""
+        trunk = self.walk(i)
+        a = 2 * np.pi * t
+        chest = trunk['spine_03']
+        still = halfway(chest[:, :3], deg(0, 0, 14), .45)
+        place = np.array([-4.7, .6, 23.6])
+        gun = times(np.c_[still, at(chest, place) + self.LIFT + [.1 * np.sin(a), .15 * np.sin(2 * a), .22 * np.cos(2 * a)] - still @ place], self.gun)
+        fork = gun[:, 3] + gun[:, 1] * self.FORK + gun[:, 2] * (self.middle(self.FORK) - .72)
+        return posed(self, trunk, head=self.ahead(3), gun=gun, hands={'r': grip(gun, 6.4, self.middle(6.4), 95, 'r'), 'l': grip(gun, 15.2, self.middle(15.2), self.LEFT, 'l')},
+                     poles={'r': chest[:, :3] @ [-.7, -1, -.35], 'l': chest[:, :3] @ np.asarray(self.POLE, float)}, rest=frame(fork, unit(self.BESIDE), gun[:, 0]))
+
+    LIFT, BESIDE = np.array([0, .8, .6]), (-.5, .08, -.86)
 
     AIM = dict(hips=(0, 1.0, -.2), turn=(-1, 0, 0), spine=(-6, 0, 4))
     plant = np.array([-1.6, 8.3, STONE])
