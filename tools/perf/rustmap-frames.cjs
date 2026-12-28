@@ -125,7 +125,10 @@ async function measure(browser, url, map, [width, height]) {
 (async () => {
   const { startStaticServer } = await import(`${repo}/app/e2e-hosted/serve.mjs`);
   const server = await startStaticServer(0, `${repo}/app/dist`);
-  const browser = await chromium.launch({ channel: arg('channel'), args: ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu'] });
+  const gpuArgs = process.platform === 'darwin'
+    ? ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu']
+    : ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-software-rasterizer'];
+  const browser = await chromium.launch({ channel: arg('channel'), args: gpuArgs });
   const best = {};
   const failed = new Set();
   try {

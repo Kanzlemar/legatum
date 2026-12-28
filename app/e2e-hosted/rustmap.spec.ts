@@ -8,6 +8,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { clearOverlays } from './clearOverlays';
+import { hasLinuxHardwareGpu, LINUX_HARDWARE_GPU_ARGS } from '../e2e/chromiumGpu';
 import { setMapSeed } from '../e2e/mapSeed';
 import type { useGame } from '../src/store';
 
@@ -23,7 +24,10 @@ const assets = new URL('../dist/assets/', import.meta.url);
 const built = existsSync(assets) && readdirSync(assets).some((f) => /^legatum_rustmap_bg-.*\.wasm$/.test(f));
 
 const webgpu = process.env.LEGATUM_WEBGPU === '1';
-test.use({ viewport: { width: 1000, height: 600 }, ...(webgpu ? { launchOptions: { args: ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu'] } } : {}) });
+const webgpuArgs = process.platform === 'darwin'
+  ? ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu']
+  : (hasLinuxHardwareGpu() || webgpu ? [...LINUX_HARDWARE_GPU_ARGS] : []);
+test.use({ viewport: { width: 1000, height: 600 }, ...(webgpu && webgpuArgs.length ? { launchOptions: { args: webgpuArgs } } : {}) });
 
 async function open(page: Page, query: string) {
   const errors: string[] = [];

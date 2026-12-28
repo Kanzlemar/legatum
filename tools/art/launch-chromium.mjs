@@ -2,9 +2,28 @@
 // Playwright pins one browser build per release; after a Playwright bump the pinned build is often missing on the
 // Mac and in cloud containers, though an older Chromium sits next to it. Order: LEGATUM_CHROMIUM (an executable
 // path), Playwright's default, then the newest Chromium already in the Playwright browser folder.
-import { existsSync, readdirSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+
+const LINUX_HARDWARE_GPU_ARGS = [
+  '--use-gl=angle',
+  '--use-angle=vulkan',
+  '--enable-features=Vulkan',
+  '--enable-unsafe-webgpu',
+  '--ignore-gpu-blocklist',
+  '--disable-software-rasterizer',
+];
+
+function linuxGpuLaunchArgs() {
+  if (process.platform !== 'linux' || process.env.LEGATUM_SOFTWARE === '1') return [];
+  try {
+    accessSync('/dev/dri/renderD128', constants.R_OK | constants.W_OK);
+    return LINUX_HARDWARE_GPU_ARGS;
+  } catch {
+    return [];
+  }
+}
 
 const EXECUTABLES = [
   ['chrome-linux64', 'chrome'], ['chrome-linux', 'chrome'],
@@ -35,13 +54,15 @@ export function installedChromiums() {
 }
 
 export async function launchChromium(chromium) {
-  if (process.env.LEGATUM_CHROMIUM) return chromium.launch({ executablePath: process.env.LEGATUM_CHROMIUM });
+  const args = linuxGpuLaunchArgs();
+  const base = args.length ? { args } : {};
+  if (process.env.LEGATUM_CHROMIUM) return chromium.launch({ ...base, executablePath: process.env.LEGATUM_CHROMIUM });
   try {
-    return await chromium.launch();
+    return await chromium.launch(base);
   } catch (err) {
     for (const exe of installedChromiums()) {
       try {
-        const browser = await chromium.launch({ executablePath: exe });
+        const browser = await chromium.launch({ ...base, executablePath: exe });
         console.warn(`render-sets: Playwright's pinned Chromium is not installed; using ${exe}`);
         return browser;
       } catch { /* try the next one */ }

@@ -27,7 +27,9 @@ let b;
 (async () => {
   const [save, out, col, row, zoom] = [fs.readFileSync(process.argv[2], 'utf8'), process.argv[3], Number(process.argv[4]), Number(process.argv[5]), Number(process.argv[6])];
   const [w, h, dpr] = [Number(process.argv[7] || 1200), Number(process.argv[8] || 800), Number(process.argv[9] || 1)];
-  b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
+  const linuxGpu = process.platform === 'linux' && process.env.LEGATUM_SOFTWARE !== '1' && (() => { try { fs.accessSync('/dev/dri/renderD128', fs.constants.R_OK | fs.constants.W_OK); return true; } catch { return false; } })();
+  const args = linuxGpu ? ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--disable-software-rasterizer'] : ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'];
+  b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args });
   const page = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: dpr });
   await page.route('**/*', (route) => {
     const url = route.request().url();
