@@ -249,7 +249,7 @@ def turret(m):
 
 
 def bay(m):
-    """The hollow of the bay, its two doors and four bombs of 500 lb in it."""
+    """The hollow of the bay, and its two doors. The far copy keeps its belly shut."""
     if m.fine == 2:
         return
     ends = np.array([Y(BAY[1]), Y(BAY[0])])
@@ -287,17 +287,21 @@ def bay(m):
         m.on(bone, 0.6)
         look = np.stack([(p[:, 1] - ends[0]) / np.ptp(ends), 0.3 + 0.4 * np.abs(p[:, 0]) / w], -1)
         m.add(p + [0, 0, 0.07], f, "bay", look, p - [0, 0, 3], 50, 20)
+    m.on(1)
 
+
+def bombs(m):
+    """Four of 500 lb, in every copy: they fall where anyone can see them."""
     def shell(s, t):
-        rgb = tone(OLIVE * 0.92, 4 * s, 2 * t, 281, 0.12)
+        rgb = tone(OLIVE * 0.6, 4 * s, 2 * t, 281, 0.12)
         return over(rgb, YELLOW, step(0.018, 0.01, np.abs(s - 0.8)))
     m.sheet.ask("bomb", (64, 20), shell)
-    rows = m.pick([(-1.02, 0.14), (-0.55, 0.3), (0.45, 0.33), (0.9, 0.22), (1.13, 0)], [(-0.9, 0.16), (0.3, 0.33), (1.13, 0)])
+    rows = m.pick([(-1.02, 0.14), (-0.55, 0.3), (0.45, 0.33), (0.9, 0.22), (1.13, 0)], [(-0.9, 0.16), (0.3, 0.33), (1.13, 0)], [(-1.6, 0.36), (0.3, 0.52), (1.5, 0)])  # Larger than life far off, or they are lost.
     for k, bone in enumerate(BOMBS):
         m.on(bone, 0.85)
         at = home(k)
-        m.turned("bomb", at, AHEAD, rows, m.pick(8, 5), lambda i, a: ((rows[i][0] + 1.35) / 2.5, 0.5 + 0.4 * np.sin(a)), 50, 60)
-        for q in range((4, 1)[m.fine]):
+        m.turned("bomb", at, AHEAD, rows, m.pick(8, 5, 4), lambda i, a: (np.clip((rows[i][0] + 1.35) / 2.5, 0, 1), 0.5 + 0.4 * np.sin(a)), 50, 60)
+        for q in range(m.pick(4, 1, 0)):
             u = np.array([np.cos(q * PI / 2 + PI / 4), 0, np.sin(q * PI / 2 + PI / 4)])
             fin = [at + r * u + y * AHEAD for r, y in ((0.08, -0.7), (0.42, -1.0), (0.42, -1.35), (0.08, -1.35))]
             if m.fine:
@@ -613,8 +617,6 @@ def check(craft):
     for name, want in real.items():
         room = 0.05 * (real["length"]["metres"] if want["is"] == "place" else want["metres"])
         off = found[name] - want["metres"]
-        if want["is"] != "place" and want["metres"] < 0.5:
-            room = 0.05  # Too small to be held to a share of itself.
         print(f"  {name:22}{want['metres']:7.2f}{found[name]:7.2f}")
         if abs(off) > room:
             bad.append(f"{name}: {found[name]:.2f} for {want['metres']}")
@@ -681,7 +683,7 @@ def build(out, rays=48):
     sheet = Plates()
     crafts = [Plane(sheet, fine) for fine in range(3)]
     for m in crafts:
-        for part in (hull, turret, bay, wings, engines):
+        for part in (hull, turret, bay, bombs, wings, engines):
             part(m)
     check(crafts[0])
     used = sheet.lay()

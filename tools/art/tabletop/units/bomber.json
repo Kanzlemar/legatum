@@ -6,7 +6,7 @@
     "https://www.historyofwar.org/Pictures/pictures_B-25_glazed_nose_plans.html": "recognition plan of the B, C and D: every place and size below was measured on it, scaled by the span and the length",
     "https://www.historyofwar.org/Pictures/pictures_B-25_plans.html": "recognition plan of a later model with the same wing, engines and fins: a second reading of those"
   },
-  "notes": "Places are back from the tip of the nose, heights up from the belly, in metres. A size passes within 5% of itself (within 5 cm under half a metre) and a place within 5% of the length: the build fails otherwise. The turret is 9.5 back on the plan from above and 11.1 on the one from the side; 10.3 is between. Guns, pods and the probe are not in the length. Gun barrels and propeller blades are a little thicker than life, so that they show.",
+  "notes": "Places are back from the tip of the nose, heights up from the belly, in metres. A size passes within 5% of itself and a place within 5% of the length: the build fails otherwise. The turret is 9.5 back on the plan from above and 11.1 on the one from the side; 10.3 is between. Guns, pods and the probe are not in the length. Gun barrels and propeller blades are a little thicker than life, so that they show.",
   "budget": {
     "triangles": [
       6500,
