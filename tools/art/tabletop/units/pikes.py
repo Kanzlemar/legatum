@@ -207,8 +207,9 @@ def pikeman():
         "foot_r": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.72: (-1.6, 9.5, -0.6), 1: (-1.6, 9.5, -0.6)},
         "tilt_r": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.72: (52, 0, 0), 1: (52, 0, 0)},
         "foot_l": {0: (0, 0, 0), 0.4: (0, 0, 0), 0.72: (0.8, 1.2, 0), 1: (0.8, 1.2, 0)},
+        "ahead": {0: 0, 0.25: 12, 1: 12},
     }  # fmt: skip
-    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall")), [WEAPON], 21.0)
+    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON], 21.0)
 
 
 def pikework(fig, q, d, wide):
@@ -231,7 +232,7 @@ def pikework(fig, q, d, wide):
         chest = m["spine_03"]
         way = unit(d * 0.6 + chest[:, :3] @ d * 0.4)
         pike = upright(at(chest, q) * 0.8 + (q + at(m["pelvis"], fig.K["pelvis"]) - fig.K["pelvis"]) * 0.2, way, d, q)
-        return fig.row(m, {}, hands(wide - 1.0), {WEAPON: pike}, "march")
+        return fig.row(m, {"ahead": 12}, hands(wide - 1.0), {WEAPON: pike}, "march")
     return hands, make, walk
 
 
@@ -430,9 +431,10 @@ def reislaufer():
         "head": {0: (0, 0, 0), 0.20: (-2, 0, -26), 0.35: (12, 0, 42), 0.43: (12, 0, 42), 0.70: (0, 0, -6), 1: (0, 0, 0)},
         "foot_l": {0: (0, 0, 0), 0.10: (0, 0, 0), 0.23: (-0.6, 2.2, 1.5), 0.33: (-1.0, 3.8, 0), 0.60: (-1.0, 3.8, 0), 0.72: (-0.4, 1.8, 0.9), 0.84: (0, 0, 0), 1: (0, 0, 0)},
         "heel_r": {0: 0, 0.2: 0, 0.34: 36, 0.44: 36, 0.62: 0, 1: 0},
+        "ahead": {0: 0, 0.08: 12, 0.85: 12, 1: 0},
     }  # fmt: skip
     down = collapse(fig, q, d, wide)
-    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall")), [WEAPON], 19.5)
+    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON], 19.5)
 
 
 def collapse(fig, q, d, wide):
@@ -451,6 +453,7 @@ def collapse(fig, q, d, wide):
         "head": {0: (0, 0, 0), 0.12: (-20, 0, 0), 0.42: (-16, 6, 0), 0.74: (8, 12, 14), 1: (4, 14, 16)},
         "foot_r": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.72: (-0.8, 8.5, -0.6), 1: (-0.8, 8.5, -0.6)}, "tilt_r": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.72: (52, 0, 0), 1: (52, 0, 0)},
         "foot_l": {0: (0, 0, 0), 0.4: (0, 0, 0), 0.72: (0.8, 2.6, 0), 1: (0.8, 2.6, 0)},
+        "ahead": {0: 0, 0.25: 12, 1: 12},
     }  # fmt: skip
 
 
@@ -707,7 +710,7 @@ def tagmatic_soldier():
         chest = m["spine_03"]
         spear = upright(at(chest, q), unit(d * 0.6 + chest[:, :3] @ d * 0.4), d, q)
         shield = about(turned(np.radians((0, 0, 0))), left, at(chest, left))
-        return fig.row(m, {}, {"r": lambda m, w: fig.grip("r", at(w[WEAPON], q), w[WEAPON][:, :3] @ -d, chest), "l": lambda m, w: w[SH]}, {WEAPON: spear, SH: shield}, "march")
+        return fig.row(m, {"ahead": 12}, {"r": lambda m, w: fig.grip("r", at(w[WEAPON], q), w[WEAPON][:, :3] @ -d, chest), "l": lambda m, w: w[SH]}, {WEAPON: spear, SH: shield}, "march")
 
     # Over the shield's edge: he draws back, steps in behind the shield, and the whole right side comes over with the spear.
     strike = {
@@ -729,7 +732,7 @@ def tagmatic_soldier():
         "shield": {0: (0, 0, 0), 0.2: (0.6, -1, 0.8), 1: (0.6, -1, 0.8)}, "shield_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 1: (8, 0, 0)},
         "dropped": {0: left, 0.2: left + [0.6, -1, 0.8], 0.72: (12.5, 3.0, 2.2), 1: (12.5, 3.0, 2.2)}, "dropped_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 0.72: (84, 0, 10), 1: (84, 0, 10)},
     }  # fmt: skip
-    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall")), [WEAPON, SH], 18.5)
+    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON, SH], 18.5)
 
 
 def pads(fig, level, arm, s, paint):
@@ -1065,6 +1068,9 @@ def crossbowman():
         "to_l": {0: left, 0.4: (6.0, 4.0, 33), 0.72: (6.2, 0.5, 29), 1: (6.2, 0.2, 28.5)},
         "pavise_turn": {0: (0, 0, 0), 0.2: (3, 0, 0), 0.5: (-28, 0, 6), 0.78: (-86, 0, 10), 0.84: (-82, 0, 10), 0.9: (-86, 0, 10), 1: (-86, 0, 10)},
         "pavise": {0: (0, 0, 0), 0.5: (1.5, 0.5, 0), 0.78: (4.0, 1.0, -0.6), 1: (4.0, 1.0, -0.6)},
+        # His feet slide out from under him, or his thighs come up and turn the skirt of his coat inside out.
+        "foot_r": {0: (0, 0, 0), 0.25: (0, 0, 0), 0.68: (-1.4, 12, -0.6), 1: (-1.4, 12, -0.6)},
+        "foot_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (1.6, 10, -0.4), 1: (1.6, 10, -0.4)}, "tilt_l": {0: (0, 0, 0), 0.3: (0, 0, 0), 0.70: (40, 0, 0), 1: (40, 0, 0)},
     }  # fmt: skip
 
     def walk(m):
@@ -1072,8 +1078,8 @@ def crossbowman():
         move = at(m["spine_03"], fig.K["upperarm_r"]) - fig.K["upperarm_r"]
         carried = np.c_[np.eye(3), move * 0.5 + Z * 0.8]
         held = np.c_[np.eye(3), (at(m["spine_03"], fig.K["upperarm_l"]) - fig.K["upperarm_l"]) * 0.5 + Z * 0.8]
-        return fig.row(m, {}, grip, {WEAPON: carried, STRING: carried, BOLT: m["pelvis"], PAVISE: held}, "march")
-    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, act), fig.clip(FALL, down_, drop), [WEAPON, STRING, BOLT, PAVISE], 17.0)
+        return fig.row(m, {"ahead": 12}, grip, {WEAPON: carried, STRING: carried, BOLT: m["pelvis"], PAVISE: held}, "march")
+    return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, act), fig.clip(FALL, down_, drop, steady=True), [WEAPON, STRING, BOLT, PAVISE], 17.0)
 
 
 UNITS = {"pikeman": pikeman, "reislaufer": reislaufer, "tagmatic-soldier": tagmatic_soldier, "crossbowman": crossbowman}

@@ -269,6 +269,7 @@ class Figure:
         self.was = rows[clips["march"]["first"] :][: clips["march"]["count"]]
         self.toes()
         self.parts, self.done, self.patches, self.kept, self.short = [], [], {}, [], []
+        self.rolled = None
         self.stand(rest, hold)
 
     def toes(self):
@@ -341,9 +342,11 @@ class Figure:
         return self.row(m, key, hands, things, name)
 
     def row(self, m, key, hands, things, name=""):
-        """The limbs for a trunk and feet, and all of it as a row of matrices."""
+        """The limbs for a trunk and feet, and all of it as a row of matrices. With `ahead` in the key, his knees bend the way his toes
+        point as seen from his hips, however far he leans or lifts a foot. Without it a knee can bend backwards there."""
         for s in "lr":
-            self.limb(m, "pelvis", f"thigh_{s}", f"calf_{s}", f"foot_{s}", key.get(f"knee_{s}", (0, 0, 0)), name)
+            knee = np.asarray(key.get(f"knee_{s}", (0, 0, 0)), float) + m["pelvis"][:, :3] @ self.toe[s] * float(np.ravel(key.get("ahead", 0))[0])
+            self.limb(m, "pelvis", f"thigh_{s}", f"calf_{s}", f"foot_{s}", knee, name)
         things = {b: (f(m) if callable(f) else f) for b, f in things.items()}
         for s in "lr":
             m[f"hand_{s}"] = hands[s](m, things)
@@ -385,11 +388,16 @@ class Figure:
         way = unit(goal - mid)
         roll = angle(m[c][:, :3] @ two.T) @ way
         if a.startswith("upperarm"):
+            if self.rolled is not None:  # Past half a turn it goes on, and doesn't start again from the other side.
+                roll += 2 * np.pi * np.round((self.rolled.get(a, roll) - roll) / (2 * np.pi))
+                self.rolled[a] = roll
             two = turned(way * np.clip(roll, -1.6, 1.6) * 0.5) @ two
         m[a], m[b] = about(one, K[a], start), about(two, K[b], mid)
 
-    def clip(self, count, keys, make):
-        """Rows between keyed poses. `keys` maps a channel to {share: value}; `make` turns the values at one share into a row."""
+    def clip(self, count, keys, make, steady=False):
+        """Rows between keyed poses. `keys` maps a channel to {share: value}; `make` turns the values at one share into a row.
+        `steady`: a forearm goes on from its roll in the row before. A strike does without, as roll.py mends the arms there."""
+        self.rolled = {} if steady else None
         t = np.linspace(0, 1, count)
         tracks = {n: pchip(list(k), np.array([np.atleast_1d(np.asarray(v, float)) for v in k.values()]), t) for n, k in keys.items()}
         return np.array([make(float(x), {n: v[i] for n, v in tracks.items()}) for i, x in enumerate(t)])
