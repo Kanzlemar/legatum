@@ -633,10 +633,13 @@ def drone(sheet, near, warhead):
             if along[2, 2] < 0:
                 along = along @ np.diag([1, -1, -1])
             long = np.linalg.norm(b - a)
-            s.take(loft(sheet, "stub", [slab(0, 0.044 * up, -0.026 * up, 0.026 * up), slab(0.105 * up, 0.031 * up, -0.022 * up, 0.022 * up)], look="shell+rivets", open_=(4,)), along, a)
+            stub = 0.105
+            s.take(loft(sheet, "stub", [slab(0, 0.044 * up, -0.026 * up, 0.026 * up), slab(stub * up, 0.031 * up, -0.022 * up, 0.022 * up)], look="shell+rivets", open_=(4,)), along, a)
             pole = along @ np.array([[0, 0, 1], [1, 0, 0], [0, 1, 0]], float)
             tube = [(0.030, 0.100, "black"), (0.030, 0.150, "edge"), (0.022, 0.153, "shell"), (0.019, long / up, "shell")]
-            s.take(spun(tube if near else tube[2:], 8 if near else 4), pole, a)
+            tube = tube if near else [tube[0], tube[-1]]
+            assert tube[0][1] < stub < tube[-1][1], "an arm does not reach into its stub"
+            s.take(spun(tube, 8 if near else 4), pole, a)
             motor = [(0.014, -0.070, "dark"), (0.026, -0.065, "amber"), (0.026, -0.038, "steel"), (0.033, -0.034, "black"), (0.033, -0.012, "edge"), (0.028, -0.007, "steel"), (0.013, -0.005, "dark"), (0.013, 0.010, "steel"), (0, 0.012, "steel")]
             if not near:
                 motor = [(0.026, -0.066, "amber"), motor[4], (0.013, 0.006, "steel"), (0, 0.010, "steel")]
