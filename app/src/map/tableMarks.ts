@@ -49,10 +49,12 @@ export function shotStart(view: PlayerView, u: UnitView, faction: Faction | unde
 }
 /** Half the width of a piece's base, in world units. */
 const PIECE_BASE = 12;
-/** Half the width of a solid town, and how high its roofs are, as its models are made (the town packs' `radius` and `high`). */
-const TOWN_RADIUS = 22, TOWN_HIGH = 9;
-/** How large the board draws those models for each size of city (`scale` in crates/render/src/board/towns.rs). */
-export const TOWN_SCALE: Record<CityTier, number> = { hamlet: 0.9, town: 1.05, city: 1.19, metropolis: 1.32 };
+/** How far a solid town of each size goes from the middle of its hex, open and with Walls (`reach` in crates/render/src/board/towns.rs). */
+export const TOWN_REACH: Record<CityTier, readonly [number, number]> = { hamlet: [22, 29], town: [28, 35], city: [38, 44], metropolis: [47, 51] };
+/** How high its roofs are. Houses are one size in every town, and larger towns have taller landmarks. */
+const TOWN_HIGH: Record<CityTier, number> = { hamlet: 8, town: 9, city: 12, metropolis: 14 };
+/** Half the width of the standing picture of a remembered town, and how high it is. */
+const PICTURE = { half: 22, high: 34 };
 
 /** The room under a badge for the end of its cloth, kept free on every unit, so that it never covers a head and the badge never jumps. */
 const HEM_ROOM = 7;
@@ -334,17 +336,17 @@ export function drawPlateStem(ctx: CanvasRenderingContext2D, { from, to }: NonNu
   }
 }
 
-/** What a town covers for a mark beside it. The corners of its box are bare ground, as the town is round. */
-export function townCore(cam: Camera, w: number, h: number, pos: Hex, size: CityTier | null): Rect {
-  const { x, y, w: wide, h: high } = townBox(cam, w, h, pos, size);
+/** What a town covers for a wonder's label beside it: a town never goes past its own hex towards a wonder, and its houses there thin out before the edge. The corners of its box are bare ground, as the town is round. */
+export function townCore(cam: Camera, w: number, h: number, pos: Hex, size: CityTier | null, walled = false): Rect {
+  const { x, y, w: wide, h: high } = townBox(cam, w, h, pos, size, walled, 0.8 * HEX_SIZE);
   return { x: x + wide * 0.1, y, w: wide * 0.8, h: high };
 }
 
-/** The screen box of a town: a solid one of its size, or the standing picture of one that is remembered (null). */
-export function townBox(cam: Camera, w: number, h: number, pos: Hex, size: CityTier | null): Rect {
-  const scale = size ? TOWN_SCALE[size] : 1, high = size ? TOWN_HIGH * scale : 34;
+/** The screen box of a town: a solid one of its size, or the standing picture of one that is remembered (null). It goes no further than `most` from its middle. */
+export function townBox(cam: Camera, w: number, h: number, pos: Hex, size: CityTier | null, walled = false, most = Infinity): Rect {
+  const reach = Math.min(most, size ? TOWN_REACH[size][walled ? 1 : 0] : PICTURE.half), high = size ? TOWN_HIGH[size] : PICTURE.high;
   const p = hexToPixel(pos, HEX_SIZE), foot = worldToScreen(cam, w, h, p.x, p.y), roof = worldToScreen(cam, w, h, p.x, p.y, high);
-  const half = TOWN_RADIUS * scale * cam.zoom, deep = half * Math.sin(cam.table!.lean * Math.PI / 180);
+  const half = reach * cam.zoom, deep = half * Math.sin(cam.table!.lean * Math.PI / 180);
   // The far wall is drawn smaller the lower the view, which the plate's own gap takes up.
   return { x: foot.x - half, y: roof.y - deep, w: 2 * half, h: foot.y + deep - roof.y + deep };
 }

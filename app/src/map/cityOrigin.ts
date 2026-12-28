@@ -32,6 +32,9 @@ export function cityRow(view: PlayerView, c: CityView, i: number): CityRow | und
   return [i, c.id, CITY_TIERS.indexOf(cityTier(c.population)), owner.era, met ? owner.faction : null, walls, approaches, burntBy(c.hp, c.max_hp)];
 }
 
+/** Whether a town has a ring round it, standing or being built. */
+export const ringed = (c: CityView) => !!(c.walls || c.walls_building || c.constantinople_walls_stage);
+
 /** How far a town with this health left has burnt, as `CityRow` counts it. */
 export function burntBy(hp: number, max: number): number {
   const hurt = (max - hp) / max;

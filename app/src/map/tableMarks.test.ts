@@ -5,7 +5,7 @@ import { hexToPixel, tileIndex } from '../hex';
 import type { BuildingKind, Faction, Hex, PlayerView, UnitView } from '../types';
 import { CITY_TIERS, cityTier } from './cityArt';
 import { HEX_SIZE } from './grid';
-import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shotStart, slidePlate, TOWN_SCALE, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
+import { badgeRadius, badgeRect, drawPieceBadge, leftMark, pieceHeight, pieceRise, pieceSpot, placePlates, plateStem, restingBadges, shotStart, slidePlate, TOWN_REACH, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces } from './tableMarks';
 import { drawUnitStandard, standardBox, symbolInk } from './unitStandard';
 import { FACTION_PALETTE } from '../theme';
 import { mapFactionColor, mapPlayerColor } from './style';
@@ -253,11 +253,13 @@ describe('the plates of towns', () => {
 
   it('know how large the renderer draws each size of town', () => {
     const rust = readFileSync('../crates/render/src/board/towns.rs', 'utf8'), list = (from: RegExp) => from.exec(rust)![1]!.split(',').map(Number);
-    const scales = list(/pub fn scale\(population: u32\) -> f32 \{\s*\[([^\]]+)\]/), from = list(/const SIZES: \[u32; 4\] = \[([^\]]+)\]/);
-    expect(CITY_TIERS.map((size) => TOWN_SCALE[size])).toEqual(scales);
+    const most = list(/pub const MOST: f32 = ([\d.]+);/)[0]!, from = list(/const SIZES: \[u32; 4\] = \[([^\]]+)\]/);
+    const reach = [.../pub fn reach\([^)]*\) -> f32 \{\s*let own = \[(.+)\];/.exec(rust)![1]!.matchAll(/\[([\d.]+), ([\d.]+|MOST)\]/g)].map(([, open, walled]) => [Number(open), walled === 'MOST' ? most : Number(walled)]);
+    expect(CITY_TIERS.map((size) => TOWN_REACH[size])).toEqual(reach);
     expect(from.map(cityTier)).toEqual(CITY_TIERS);
-    const wide = CITY_TIERS.map((size) => townBox(cam(90), W, H, { q: 5, r: 5 }, size).w), flat = townBox(cam(90), W, H, { q: 5, r: 5 }, null).w;
-    wide.forEach((w, i) => expect(w / flat).toBeCloseTo(scales[i]!));
+    for (const [i, size] of CITY_TIERS.entries()) for (const walled of [false, true]) {
+      expect(townBox(cam(90), W, H, { q: 5, r: 5 }, size, walled).w).toBeCloseTo(2 * reach[i]![walled ? 1 : 0]! * cam(90).zoom);
+    }
   });
 
   it('keep to their own town at every lean and turn', () => {
