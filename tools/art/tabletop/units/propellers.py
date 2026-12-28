@@ -514,7 +514,7 @@ def biplane(m):
     rows = [(-5.6, 3.5), (-5.45, 3.78), (-3.4, 3.88), (-1.7, 3.72), (-1.0, 3.35), (-0.95, 2.95), (-2.1, 2.8)]
     places = [0, 0.04, 0.42, 0.74, 0.9, 0.97, 1]
     if not near:
-        rows, places = [rows[i] for i in (1, 3, 4, 5, 6)], [places[i] for i in (1, 3, 4, 5, 6)]
+        rows, places = [(-5.6, 3.35)] + [rows[i] for i in (1, 3, 4, 5, 6)], [0] + [places[i] for i in (1, 3, 4, 5, 6)]
 
     def cowl(s, t):
         rgb = tone(OLIVE * 1.05, 6 * s, 11 * t, 41)
@@ -649,7 +649,8 @@ def fighter(m):
         rgb = seam(rgb, (s - 0.12) * 3.4)
         return over(rgb, OLIVE_PALE * 1.15, 0.5 * step(0.8, 1, s))
     m.sheet.ask("nose", (34, 50), nose)
-    rows = [(-0.7, 1.5), (0.1, 1.42), (1.0, 1.1), (1.9, 0.62), (2.45, 0.2), (2.6, 0)] if near else [(-0.7, 1.5), (0.9, 1.15), (2.55, 0)]
+    # The first ring stands a little proud of the body's end, so that the two shells meet.
+    rows = [(-0.7, 1.54), (0.1, 1.42), (1.0, 1.1), (1.9, 0.62), (2.45, 0.2), (2.6, 0)] if near else [(-0.7, 1.5), (0.9, 1.15), (2.55, 0)]
     m.turned("nose", hub, (0, 1, 0), rows, 14 if near else 8, strip_spot([0, 0.25, 0.5, 0.76, 0.95, 1] if near else [0, 0.5, 1]), 60, 100)
     m.sheet.ask("blade", (16, 72), blade_paint(np.array([62, 61, 60.0]), YELLOW, 123))
     m.blades("blade", hub, 6.6, 4, 0.62, np.radians(22), 0.9)
@@ -868,7 +869,7 @@ def bomber(m):
     rows = [(-4.85, 1.7), (-4.7, 2.16), (-3.6, 2.1), (-1.9, 2.08), (-1.05, 1.86), (-0.85, 1.55), (-1.6, 1.42)]
     look = [0, 0.03, 0.26, 0.64, 0.86, 0.93, 1]
     if not near:
-        rows, look = [rows[i] for i in (1, 3, 5, 6)], [look[i] for i in (1, 3, 5, 6)]
+        rows, look = [rows[i] for i in (0, 1, 3, 5, 6)], [look[i] for i in (0, 1, 3, 5, 6)]
     sides = 16 if near else 10
     m.turned("cowl", hub, (0, 1, 0), rows, sides, strip_spot(look), 50, 80, mirror=True)
     m.sheet.ask("engine", (52, 52), radial(9, np.array([164, 158, 148.0])))
