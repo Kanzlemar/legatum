@@ -13,6 +13,9 @@
   pairs and a long gun with a muzzle brake. The number of parts mattered less than their outline from above.
 - **A black surface in the first picture is wound the wrong way.** The game draws both sides of a face, so it is not missing, only lit from
   behind. Look at every closed end from low down too: the Tank's nose looked right from above with its side inside out.
-- A strike or a fall starts its clip from the first row, so the belt jumps to its first place there (by less than one bone's length). #3750's
-  `gait` can hold wheels in place; belts are asked for on #3745.
+- A strike or a fall starts its clip from the first row, so the belt jumps to its first place there (by less than one bone's length). A `gait`
+  (`28-3d-a-gait-any-pack-can-declare.md`) holds wheels in place, but a pack that has one plays `march` by the hex and no longer by the ground,
+  which would stop a belt of bones from running true. So these three have none.
+- A drawing test that borrows a real pack must take out the clips it doesn't mean to test: #3750's track test used the Panzer when it had no
+  `march`, and failed on the new one. CI has no graphics card for these tests and skips them, so run them on a machine that has one.
 - Older notes on these packs describe scripts that are gone: `tools/art/landship/build.py` and the drawing half of `tools/art/tabletop/tank/build.py`.

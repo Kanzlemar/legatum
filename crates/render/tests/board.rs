@@ -1181,6 +1181,8 @@ fn a_declared_track_runs_by_the_ground_under_it() {
     let (side, link, ahead) = (8., 2., [1. / 64., 1. / 32.]);
     let mut shot = |gait: bool, back: f32, rolled: f32, heading: f32| {
         let mut list = pack.manifest.clone();
+        // Its own march would move the hull by the hex with a gait, and by the ground without one.
+        list["clips"].as_object_mut().unwrap().remove("march");
         if gait {
             list["gait"] = serde_json::json!({"tracks": [{"bone": 1, "x": side, "link": link, "ahead": ahead}]});
         }
