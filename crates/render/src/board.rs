@@ -8,7 +8,6 @@ mod bridges;
 mod campfire;
 pub mod cast;
 mod deposits;
-mod drift;
 mod finish;
 mod fish;
 mod gpu;
@@ -92,7 +91,6 @@ pub struct Board {
     models: Models,
     finish: finish::Finish,
     fish: fish::Fish,
-    drift: drift::Drift,
     spray: spray::Spray,
     /// The waterfalls in view, for their spray.
     falls: Vec<spray::Falls>,
@@ -307,7 +305,6 @@ impl Board {
             fish: fish::Fish::new(d, &lit, &ground.layouts),
             ground,
             finish: finish::Finish::new(d, &lit, format),
-            drift: drift::Drift::new(d, &lit),
             spray: spray::Spray::new(d, &lit),
             falls: vec![],
             campfires: campfire::Campfires::new(d, &lit),
@@ -1505,8 +1502,6 @@ impl Board {
         if self.fish.swim(d, q, seconds, &sees, scale(&view, 1.)) && seconds > 0. {
             self.ambient = 8;
         }
-        let asks = (self.drift).blow(d, q, seconds, &self.land, &sees, scale(&view, density));
-        self.ambient = self.ambient.max(asks);
         self.spray.rise(d, q, &self.falls, seconds);
         self.campfires.light(d, q, &self.fires);
         self.hexes(d, q, &view, density, &sees, &sun.sees());
@@ -1564,7 +1559,6 @@ impl Board {
                 .draw(&mut pass, &self.shown[usize::from(sun)], sun);
             if !sun {
                 self.fish.draw(&mut pass, groups);
-                self.drift.draw(&mut pass);
                 self.spray.draw(&mut pass);
                 self.campfires.draw(&mut pass);
             }

@@ -110,11 +110,6 @@ A Quarry and a Mine have parts that move while they are in sight and not pillage
 pack lists their poses over one round of 24 seconds, and a corner names its part. `works::moved` picks the poses for a tile, and asks for
 8 Hz while a map unit is at least a device pixel.
 
-Now and then the wind takes a veil of snow off the crest of a snowy peak (`drift.rs`, `drift.wgsl`), about 11 seconds in every 75,
-each peak in its own time. It needs the peak and all six hexes round it in sight, so it never reaches the fog of war or remembered
-land. A veil is a few flat threads that stream level and sink over the lee slope. While one blows it asks for 8 Hz, and a snowy
-or bare peak in view that waits asks for one frame a second, so that the next gust is noticed on a board where nothing else moves.
-
 ## Walking on the 3D map
 
 A march row carries elapsed steps and total steps, plus the distance the wheels have rolled. A foot
