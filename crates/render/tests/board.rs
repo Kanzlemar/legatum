@@ -1513,6 +1513,64 @@ fn farms_join_over_a_shared_edge() {
     assert!(farms(&mut grown, &[(dark, false, false), (here, false, false)]).is_err());
 }
 
+/// A pillaged Pasture burns through its pen and no further than its hex, and the land it lies on shows through.
+#[test]
+fn a_raided_work_burns_where_it_stands_and_the_land_shows_through() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let count = (SIZE[0] * SIZE[1]) as usize;
+    let here = 4 * SIZE[0] + 5;
+    let (size, _) = shores(&vec![true; count], 4., [0; 4]);
+    let inland = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
+    let [x, y] = middle(here);
+    // Straight down, 8 pixels to a unit.
+    let look = |ground: &str, pillaged: bool| {
+        let tiles = vec![(ground, true, 0); count];
+        let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+        let mut board = small_board(&gpu, &land.to_string(), (size, inland.clone()));
+        let pen = serde_json::json!([0, [{"tile": here, "kind": "Pasture", "upgraded": false, "pillaged": pillaged}]]);
+        board.update_improvements(&pen.to_string()).unwrap();
+        gpu.packs(&mut board);
+        see(&gpu, &mut board, [x, y, 4., 90., 0.])
+    };
+    let burnt = |ground: &str| {
+        let [whole, raided] = [false, true].map(|pillaged| look(ground, pillaged));
+        let (mut within, mut black, mut spilt, mut color) = (0, 0, 0, [0; 3]);
+        for (px, py, a) in whole.enumerate_pixels() {
+            let b = raided.get_pixel(px, py).0;
+            let [u, v] = [(px as f32 - 720.) / 8., (py as f32 - 450.) / 8.].map(f32::abs);
+            let darker = (0..3).all(|i| a.0[i] > b[i].saturating_add(18));
+            // A hex with its corners to the north and south.
+            let out = u.max(0.5 * u + 0.866 * v);
+            if out < 30. {
+                within += 1;
+                if darker {
+                    black += 1;
+                    (0..3).for_each(|i| color[i] += u64::from(b[i]));
+                }
+            } else if out > 33. {
+                spilt += usize::from(darker);
+            }
+        }
+        let share = black as f32 / within as f32;
+        println!("{ground}: {share} burnt, {spilt} spilt, {color:?} / {black}");
+        assert!((0.35..0.9).contains(&share), "{ground}: {share} is burnt");
+        assert_eq!(spilt, 0, "{ground}: the burn runs over the hex's side");
+        color.map(|c| c as f32 / black as f32)
+    };
+    let [grass, sand] = ["Grassland", "Desert"].map(burnt);
+    // Warm on both, and redder where sand lies under the char than where grass does.
+    assert!(
+        grass[0] > grass[2] && sand[0] > sand[2],
+        "{grass:?} {sand:?}"
+    );
+    assert!(
+        sand[0] - sand[1] > grass[0] - grass[1],
+        "{grass:?} {sand:?}"
+    );
+}
+
 /// Its shore can bring a little land into a sea hex while the hex it belongs to is still unexplored.
 #[test]
 fn land_with_no_known_land_beside_it_is_not_black() {
