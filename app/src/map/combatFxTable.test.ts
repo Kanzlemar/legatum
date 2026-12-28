@@ -247,6 +247,16 @@ it('lets the bombs of a solid aircraft go where it is, and brings them down on t
   expect(Math.abs(last[0][0] - 260)).toBeLessThan(45);
 });
 
+it('lets no bomb be seen that fell from out of sight, and follows the others down', () => {
+  const p = plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), s = p.shots[0], at = { x: 260, y: 20 };
+  for (const solid of [true, false]) for (const far of [false, true]) for (const k of [0.1, 0.5, 0.9]) {
+    // The aircraft itself is out of sight by now.
+    const falling = (share: number) => calls(p, s.launch + s.flight * k, { far, plane: (_, _w, t) => ({ solid, share: t <= s.launch ? share : 0, at: solid ? at : null }) }).filter((c) => (c.name === 'drawImage') && c.alpha > 0).length;
+    expect(falling(1), `${solid} ${far} ${k}`).toBeGreaterThan(0);
+    expect(falling(0), `${solid} ${far} ${k}`).toBe(0);
+  }
+});
+
 it('drops one mark from a solid aircraft far out too', () => {
   const marks = (t: number, at?: Pt) => calls(plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), t, { far: true, ...(at && { plane: { solid: true, share: 1, at } }) }).filter((c) => c.name === 'drawImage');
   expect(marks(1350, { x: 260, y: 20 }).length).toBe(marks(1350).length);
@@ -274,6 +284,19 @@ it('follows the solid aircraft of an interception with its smoke and fire, and p
   for (const hidden of ['striker', 'fighter'] as const) {
     expect(crash(both, [hidden])).toBeGreaterThan(5);
     expect(crash(both, [hidden])).toBeLessThan(crash(both, []));
+  }
+  // Of a fight nobody here sees there is nothing at all, near and far: no smoke, no fire, no caption.
+  const lost = { ...x, fighterDown: true }, all = (far: boolean, plane?: TableView['plane']) => {
+    let n = 0;
+    for (let t = 0; t < 6000; t += 60) n += calls(plan({ intercepts: [lost] }), t, { far, plane }).filter((c) => ['drawImage', 'fillText', 'lineTo'].includes(c.name) && c.alpha > 0).length;
+    return n;
+  };
+  for (const solid of [true, false]) for (const far of [false, true]) {
+    expect(all(far, () => ({ solid, share: 0, at }))).toBe(0);
+    // Whoever saw them meet can read what came of it, also when both are gone from sight.
+    const words = (share: number) => calls(plan({ intercepts: [x] }), x.tOut + 500, { far, plane: (_, _w, t) => ({ solid, share: t <= x.tMeet ? share : 0, at }) }).filter((c) => c.name === 'fillText').length;
+    expect(words(1)).toBeGreaterThan(0);
+    expect(words(0)).toBe(0);
   }
   // What this seat may not see leaves no trace.
   expect(draw(1560, { solid: true, share: 0, at }).filter((c) => c.name === 'lineTo')).toEqual([]);
