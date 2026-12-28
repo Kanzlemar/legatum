@@ -450,6 +450,11 @@ export function useAccountFlow({ onClose, onHostSave }: { onClose: () => void; o
         }
       }
     }
+    // Which game here is in no account can change with a removal, and the page only looks again by itself while
+    // syncing works. Only a removal looks here: after a failed Sync the game keeps its button.
+    if (!ok) return;
+    const unsynced = await findImportableLocalSave();
+    if (getAccountSession() === startedSession && (unsynced || importable?.campaign === id)) setImportable(unsynced);
   };
 
   /** True once the account is gone. */

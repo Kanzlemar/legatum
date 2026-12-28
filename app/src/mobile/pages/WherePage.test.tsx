@@ -48,7 +48,7 @@ describe('WherePage siteLine (#2650)', () => {
     expect(siteLine(site({ state: 'building' }), 360))
       .toBe('12 turns · building it now');
     expect(siteLine(site({ waits: true, stored: 120, banked: 120 }), 360))
-      .toBe('Waits for the tomb · 120\u00a0of\u00a0360 kept');
+      .toBe('Waits for the Royal Tomb · 120\u00a0of\u00a0360 kept');
   });
 });
 
