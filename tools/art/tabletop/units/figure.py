@@ -74,16 +74,17 @@ HIP, THIGH, SHIN, ANKLE = 2.25, 9.3, 8.9, 1.75
 WAIST = np.array([[0, .15, 3.0], [0, .15, 2.1], [0, -.1, 2.4], [0, -.45, 5.0], [0, .3, 1.5]])  # Each spine bone from the one below.
 SHOULDER, UPPER, FORE, PALM = np.array([4.3, -.25, 4.35]), 6.9, 6.0, 1.95
 SLANT = np.radians([30, 40])  # How far a wrist bends sideways before the shaft slants in the hand, and how far it slants at most.
+LOWER = ['pelvis', 'spine_01', 'spine_02', 'thigh_l', 'thigh_r', 'calf_l', 'calf_r']
 BALL = 2.7  # From under the ankle to the ball of the foot.
 CHEST_AT, HEAD_AT = WAIST[:3].sum(0), WAIST.sum(0)  # From the hips, standing straight.
 
 # What a row is made of. Places are on the map; a turn is (ahead, left side, yaw).
 PLAIN = dict(hip=(0, 0, FLOOR + ANKLE + SHIN + THIGH - .12), hips=(0, 0, 0), chest=(0, 0, 0), head=(0, 0, 0),
              fl=(HIP, 0, 0), fr=(-HIP, 0, 0), tl=(0, 0), tr=(0, 0),  # Each foot: under its ankle, then its yaw and how far its heel is up.
-             grip=(-9, 6, 24), point=(0, 0, 1), flip=0, slide=0, er=(-1, -.4, -.5),  # The right hand on the weapon, and its elbow's side.
+             grip=(-9, 6, 24), point=(0, 0, 1), er=(-1, -.4, -.5),  # The right hand on the weapon, and its elbow's side.
              left=(8, 5, 23), face=(0, 1, 0), rise=(0, 0, 1), el=(1, -.4, -.5),  # The left hand, and which way the shield looks.
              free=0, lies=(0, 0, 0), lay=(0, 0, 1),  # A weapon that he has let go.
-             cloak=(0, 0), hem=(0, 0))
+             cloak=(0, 0), hem=(0, 0))  # How far each part of a cloak hangs away from his back, and to his left.
 
 
 class Man:
@@ -91,7 +92,7 @@ class Man:
     and 'both' if that hand is on the weapon too, `reach` along it from the right one, with a shield on the forearm."""
 
     def __init__(self, stance, holds, reach=0.):
-        self.holds, self.reach = holds, reach
+        self.holds, self.reach, self.cloth = holds, reach, None
         self.stance = PLAIN | stance
         self.roll = {}
         self.plain = self.solve(PLAIN)
@@ -170,15 +171,12 @@ class Man:
                 f[name + s] = put(np.stack([np.cross(y, z), y, z], 1), p)
             f['foot_' + s] = feet[s]
         root = {s: go(f['spine_03'], SHOULDER * [x, 1, 1]) for s, x in (('l', 1), ('r', -1))}
-        # The weapon, and the right hand on it. `flip` turns the hand end for end on the shaft, as for a blow from above.
+        # The weapon, and the right hand on it.
         way = unit(k['point'])
-        side = across(chest[:, 0], way)
-        a = np.radians(k['flip'])
-        hold = way * np.cos(a) - np.cross(way, side) * np.sin(a)
-        arms = self.arm('r', root['r'], k['er'], k['grip'], hold, chest)
+        arms = self.arm('r', root['r'], k['er'], k['grip'], way, chest)
         f['upperarm_r'], f['lowerarm_r'], f['hand_r'], grip = arms
         out = across(chest[:, 1] + .01 * chest[:, 2], way)
-        weapon = put(np.stack([np.cross(out, way), out, way], 1), grip - way * k['slide'])
+        weapon = put(np.stack([np.cross(out, way), out, way], 1), grip)
         look = unit(k['face'])
         if self.holds == 'both':
             t = float(k['free'])
@@ -212,13 +210,47 @@ class Man:
             weapon = put(between(weapon[:3, :3], loose[:3, :3], t), weapon[:3, 3] * (1 - t) + loose[:3, 3] * t)
         f['weapon'] = weapon
         hang = f['spine_03'] @ put(np.eye(3), [0, -2.6, 4.2])
-        f['cloak'] = hang @ put(facing(-k['cloak'][0], k['cloak'][1], 0), [0, 0, 0])
-        f['hem'] = f['cloak'] @ put(facing(-k['hem'][0], k['hem'][1], 0), [0, 0, -9.])
+        hang[:3, :3] = between(turn, chest, .5)  # It follows his shoulders and drags on his seat.
+        f['cloak'] = hang @ put(facing(k['cloak'][0], k['cloak'][1], 0), [0, 0, 0])
+        f['hem'] = f['cloak'] @ put(facing(k['hem'][0], k['hem'][1], 0), [0, 0, -9.])
         return np.stack([f[b] for b in [*BONES, 'weapon', 'shield', 'cloak', 'hem']])
+
+    def wear(self, meshes):
+        """Find his cloak among his kit, and what it hangs over: his back below the ribs, his skirt and his legs."""
+        p, w = np.concatenate([m.v['p'] for m in meshes]).astype(float), np.concatenate([m.w for m in meshes])
+        cloth, body = w[:, [CLOAK, HEM]].sum(1) > .6, w[:, [B[b] for b in LOWER]].sum(1) > .6
+        self.cloth = (p[cloth], w[cloth], w[cloth][:, HEM] > .5), (p[body][::2], w[body][::2])
 
     def row(self, k, bones):
         """A row of the pack: how each bone is carried from the stance."""
         return np.array([m @ np.linalg.inv(r) for m, r in zip(self.solve(k)[:bones], self.rest)])[:, :3]
+
+    def held_off(self, k, bones):
+        """How far his cloak and its hem must hang away from his back so that neither goes through him, nor into the stone when he lies on it."""
+        (cloth, w, low), (body, bw) = self.cloth
+        k, start, laid = dict(k), dict(self.roll), False
+        for _ in range(90):
+            self.roll = dict(start)
+            now = self.solve(k)
+            made = np.array([m @ np.linalg.inv(r) for m, r in zip(now[:bones], self.rest)])[:, :3]
+            on = now[CLOAK][:3, :3]
+            c, b = (np.einsum('nb,bij,nj->ni', q[:, :bones], made, np.c_[p, np.ones(len(p))]) for p, q in ((cloth, w), (body, bw)))
+            sunk = [c[low == part][:, 2].min() < FLOOR + .05 for part in (False, True)]
+            if laid or any(sunk):  # The stone comes first: what he lies on is flat under him.
+                laid = True
+                if not any(sunk):
+                    break
+                k |= {'cloak': k['cloak'] - [1.5 * sunk[0], 0], 'hem': k['hem'] - [1.5 * (sunk[1] and not sunk[0]), 0]}
+                continue
+            c, b = c @ on, b @ on
+            far = np.linalg.norm(c[:, None, [0, 2]] - b[None, :, [0, 2]], axis=2)
+            near = far.argmin(0)
+            deep = np.where(far.min(0) < 1.1, c[near, 1] - b[:, 1] + .4, -9)
+            over, under = (max(deep[low[near] == part].max(initial=-9), 0) for part in (False, True))
+            if over <= 0 and under <= 0:
+                break
+            k |= {'cloak': k['cloak'] + [min(.3 + over, 4) * (over > 0), 0], 'hem': k['hem'] + [min(.3 + under, 4) * (under > 0), 0]}
+        return np.array([k['cloak'], k['hem']])
 
     def clip(self, keys, count, bones, loop=False):
         """`keys` are (time from 0 to 1, what differs from the stance). A curve through them that never overshoots."""
@@ -226,14 +258,22 @@ class Man:
         names = sorted({n for _, k in keys for n in k})
         ts = np.array([t for t, _ in keys])
         track = {n: np.array([np.asarray(k.get(n, self.stance[n]), float) for _, k in keys]) for n in names}
-        out = []
+        rows = []
         for i in range(count):
             t = i / count if loop else i / (count - 1)
-            k = dict(self.stance)
-            for n in names:
-                k[n] = curve(ts, track[n], t, loop)
-            out.append(self.row(k, bones))
-        return np.array(out)
+            rows.append(self.stance | {n: curve(ts, track[n], t, loop) for n in names})
+        if self.cloth is not None:
+            hang = np.array([self.held_off(k, bones) for k in rows])
+            for _ in range(3):  # Cloth is slower than he is.
+                ends = np.concatenate([hang[-2:], hang, hang[:2]] if loop else [hang[:1], hang[:1], hang, hang[-1:], hang[-1:]])
+                hang = sum(w * ends[2 + d:len(ends) - 2 + d] for d, w in ((-2, .1), (-1, .2), (0, .4), (1, .2), (2, .1)))
+            for end, (_, k) in ((np.arange(count), keys[0]), (np.arange(count)[::-1], keys[-1])):
+                if not k:  # He begins or ends as he stands.
+                    hang = hang * smooth(end, 0, 4)[:, None, None]
+            for k, (cloak, hem) in zip(rows, hang):
+                k |= {'cloak': cloak, 'hem': hem}
+            self.roll = dict(self.start)
+        return np.array([self.row(k, bones) for k in rows])
 
 
 def curve(ts, ys, t, loop=False):

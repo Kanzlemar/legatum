@@ -2,6 +2,7 @@
 
     python3 tools/art/tabletop/units/spears.py [--out DIR] [unit ...]     write the packs
     python3 tools/art/tabletop/units/spears.py --check                    make them again and compare
+    python3 tools/art/tabletop/units/shafts.py                            no weapon goes through its man
 
 It needs NumPy, Pillow and the repository's history (the stone base comes from an old pack). figure.py makes the men; here is what they
 wear, carry and do, after their own paintings and these finds and texts. Same bytes with NumPy 1.26 and Pillow 10.2 on Linux x86-64.
@@ -285,7 +286,7 @@ def levy(man, level, sheet):
     F.set_up(man, plain)
     limb = []
     for s in 'lr':
-        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.28, lean=.93))
+        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.42, lean=.93))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .5)
         rows = [(-.4, .5, .5, 1.), (-.18, 1.3, .5, .95), (.08, 1.72, .7, .6), (.36, 1.98, 1.1, .1), (.62, 2.12, 1.6, 0.), (.6, 1.88, 1.5, 0.), (.4, 1.6, .6, 0.)]
         rows = rows if level == 0 else [rows[i] for i in ((0, 2, 4, 6) if level == 1 else (0, 2, 4))]
@@ -332,11 +333,11 @@ LEVY = dict(hip=(-.3, -.2, 22.7), hips=(0, 0, -8), chest=(-1, -1, -12), head=(-4
 def levy_clips(man):
     level = dict(point=(.16, 1, .02))
     strike = [(0, {}),
-              (.1, dict(hip=(-.9, -1.3, 22.2), hips=(-2, 0, -20), chest=(-5, -2, -34), head=(-2, 0, 4), grip=(-9.6, .4, 26.2), point=(.05, .62, .78), left=(8.2, 7.2, 25.2), face=(.25, .96, .06))),
-              (.22, dict(hip=(-1.3, -2.1, 21.7), hips=(-3, 0, -28), chest=(-7, -3, -46), head=(0, 0, 2), grip=(-8.6, -4.2, 25.6), left=(6.4, 9., 26.2), face=(.12, .98, .1), **level)),
-              (.35, dict(hip=(.6, 2.6, 21.2), hips=(9, 2, 14), chest=(20, 3, 30), head=(8, 0, 4), fl=(3.6, 4.6, 0), fr=(-3.4, -1.6, 0), tr=(-40, 24), tl=(12, 0), grip=(-3.4, 11.6, 27.4), left=(9.8, 1.6, 25.4), face=(.7, .7, .05), **level)),
-              (.44, dict(hip=(.7, 2.9, 21.1), hips=(10, 2, 15), chest=(22, 3, 32), head=(8, 0, 4), fl=(3.6, 4.6, 0), tr=(-40, 26), tl=(12, 0), fr=(-3.4, -1.6, 0), grip=(-3., 12., 27.2), left=(10., 1.2, 25.2), face=(.74, .66, .05), **level)),
-              (.6, dict(hip=(-.2, .3, 22.1), hips=(0, 0, -10), chest=(2, 0, -14), head=(2, 0, 4), fl=(3.7, 2.4, 0), tl=(18, 0), tr=(-36, 4), grip=(-7.2, 2.6, 26.4), left=(7.8, 7.2, 25.6), face=(.3, .95, .06), point=(.1, 1, .16))),
+              (.1, dict(hip=(-.9, -1.3, 22.2), hips=(-2, 0, -20), chest=(-5, -2, -34), head=(-2, 0, 4), grip=(-9.6, .4, 26.8), point=(.05, .62, .78), left=(8.2, 7.2, 25.2), face=(.25, .96, .06))),
+              (.22, dict(hip=(-1.3, -2.1, 21.7), hips=(-3, 0, -28), chest=(-7, -3, -46), head=(0, 0, 2), grip=(-9.2, -4.2, 25.6), er=(-1, -.5, .1), left=(6.4, 9., 26.2), face=(.12, .98, .1), **level)),
+              (.35, dict(hip=(.6, 2.6, 21.2), hips=(9, 2, 14), chest=(20, 3, 30), head=(8, 0, 4), fl=(3.6, 4.6, 0), fr=(-3.4, -1.6, 0), tr=(-40, 24), tl=(12, 0), grip=(-3.8, 11.8, 27.2), er=(-1, .2, .3), left=(9.8, 1.6, 25.4), face=(.7, .7, .05), **level)),
+              (.44, dict(hip=(.7, 2.9, 21.1), hips=(10, 2, 15), chest=(22, 3, 32), head=(8, 0, 4), fl=(3.6, 4.6, 0), tr=(-40, 26), tl=(12, 0), fr=(-3.4, -1.6, 0), grip=(-3.4, 12.2, 27.), er=(-1, .2, .3), left=(10., 1.2, 25.2), face=(.74, .66, .05), **level)),
+              (.6, dict(hip=(-.2, .3, 22.1), hips=(0, 0, -10), chest=(2, 0, -14), head=(2, 0, 4), fl=(3.7, 2.4, 0), tl=(18, 0), tr=(-36, 4), grip=(-8.4, 2.4, 26.4), er=(-1, -.3, .1), left=(7.8, 7.2, 25.6), face=(.3, .95, .06), point=(.1, 1, .16))),
               (.78, dict(hip=(-.5, -.6, 22.5), chest=(-3, -1, -20), grip=(-9.4, 3.2, 27.8), point=(-.02, .32, .95), left=(9., 5.4, 24.2), face=(.4, .92, .06))),
               (1, {})]
     return [('march', man.clip(*march(LEVY, dict(grip=(-9.3, 3.8, 29.3)))), LOOP), ('strike', man.clip(strike, 61, 21), BLOW), ('fall', man.clip(falls(man, LEVY), 40, 21), DROP)]
@@ -620,19 +621,16 @@ def corinthian(level, sheet):
 
 
 def aspis_paint(u, v):
-    """Bone white with the red lambda of Lakedaimon, in a bronze rim."""
+    """Bone white in a bronze rim, with a turning wheel of red blades round a bronze boss: ornament, no city's sign."""
     x, y = (u - .5) * 2, (.5 - v) * 2
     r, n = np.hypot(x, y), noise(33, u.shape, (12, 12)) * .6 + noise(34, u.shape, (40, 40)) * .4 - .5
     out = tone((228, 212, 178), 1.0 + .2 * n + .08 * bump(np.hypot(x + .25, y - .3), 0, .4) - .18 * smooth(r, .5, .85))
-    size = 4 * u.shape[1]
-    im = Image.new('L', (size, size), 0)
-    d = ImageDraw.Draw(im)
-    at = lambda q: tuple((np.array(q) * [1, -1] * .5 + .5) * size)  # noqa: E731
-    for s in (-1, 1):
-        d.polygon([at(q) for q in ((-.045 * s, .56), (.085 * s, .56), (.50 * s, -.44), (.30 * s, -.44))], fill=255)
-        d.polygon([at(q) for q in ((.22 * s, -.42), (.58 * s, -.42), (.58 * s, -.52), (.22 * s, -.52))], fill=255)
-    m = np.asarray(im.resize(u.shape[::-1], Image.LANCZOS)) / 255.
-    out = mix(out, tone(RED, .92 + .35 * n), m * (.93 + .5 * n))
+    turn = (np.arctan2(y, x) / (2 * np.pi) * 12 + 1.9 * r) % 1
+    blade = smooth(np.abs(turn - .5), .27, .24) * smooth(r, .17, .19) * smooth(r, .70, .68)
+    ring_ = smooth(np.abs(r - .765), .028, .018)
+    out = mix(out, tone(RED, .92 + .35 * n), np.maximum(blade, ring_) * (.93 + .5 * n))
+    out = mix(out, tone(BRONZE, 1.15 + .3 * n - 1.6 * r), smooth(r, .165, .15))
+    out = mix(out, tone(BRONZE, .45), .8 * bump(r, .165, .012))
     out = mix(out, tone(BRONZE, 1.1 + .3 * n + .3 * bump(r, .93, .03)), smooth(r, .855, .87))
     out = mix(out, tone(BRONZE, .45), .8 * bump(r, .86, .012))
     dots = np.hypot((np.arctan2(y, x) / (2 * np.pi) * 44) % 1 - .5, (r - .935) * 11)
@@ -773,21 +771,21 @@ HOPLITE = dict(hip=(-.2, -.3, 22.6), hips=(0, 0, -10), chest=(-3, -1, -14), head
 
 
 def hoplite_clips(man):
-    """A blow from above, over the shield's rim, as the vase painters show it. The fist turns end for end on the shaft as the spear goes up."""
+    """A long thrust from under the arm to the height of his shoulder, past the edge of the shield as it swings aside. His grip never changes."""
     guard = dict(left=(1.2, 9.4, 28.2), face=(.16, .98, .06), el=(1, -.2, -.5))
     strike = [(0, {}),
-              (.1, dict(hip=(-.7, -1.2, 22.4), hips=(-2, 0, -22), chest=(-8, -2, -34), head=(-4, 0, 2), grip=(-9.8, .2, 34.5), point=(-.02, .5, .8), flip=80, er=(-1, -.5, -.3), left=(4.6, 9., 27.), face=(.36, .93, .06), cloak=(4, 0))),
-              (.22, dict(hip=(-1.3, -2.2, 21.8), hips=(-6, 0, -32), chest=(-17, -4, -50), head=(-2, 0, 0), grip=(-8.4, -5., 39.5), point=(.1, 1, -.06), flip=180, er=(-1, -.3, .1), cloak=(12, 3), hem=(8, 0), **guard)),
-              (.35, dict(hip=(.4, 2.4, 21.2), hips=(8, 2, 12), chest=(17, 4, 30), head=(6, 0, 4), fl=(3.7, 5., 0), tl=(12, 0), fr=(-3.7, -1.9, 0), tr=(-42, 26),
-                         grip=(-2.4, 9.8, 36.), point=(.06, 1, -.3), flip=180, er=(-1, .1, .2), left=(5.4, 6., 27.), face=(.62, .78, .06), el=(1, -.4, -.5), cloak=(-4, -3), hem=(-8, 0))),
-              (.44, dict(hip=(.5, 2.7, 21.1), hips=(9, 2, 13), chest=(20, 4, 33), head=(7, 0, 4), fl=(3.7, 5., 0), tl=(12, 0), fr=(-3.7, -1.9, 0), tr=(-42, 28),
-                         grip=(-2., 10.2, 34.8), point=(.06, 1, -.36), flip=180, er=(-1, .1, .2), left=(5.6, 5.7, 27.), face=(.66, .75, .06), el=(1, -.4, -.5), cloak=(16, -3), hem=(4, 0))),
-              (.61, dict(hip=(-.5, .2, 22.1), hips=(-1, 0, -14), chest=(-6, -2, -26), head=(0, 0, 2), fl=(3.9, 2.8, 0), tl=(18, 0), tr=(-39, 4), grip=(-9., -1.8, 38.2), point=(.04, 1, .04), flip=180, er=(-1, -.3, .1),
+              (.1, dict(hip=(-.7, -1.2, 22.4), hips=(-2, 0, -22), chest=(-5, -2, -34), head=(-4, 0, 2), grip=(-10., .2, 30.2), point=(.05, .62, .78), left=(4.6, 9., 27.), face=(.36, .93, .06), cloak=(4, 0))),
+              (.22, dict(hip=(-1.3, -2.2, 21.8), hips=(-5, 0, -32), chest=(-12, -4, -50), head=(-2, 0, 0), grip=(-9.6, -4.2, 28.), point=(.16, 1, .06), er=(-1, -.5, .1), cloak=(12, 3), hem=(8, 0), **guard)),
+              (.35, dict(hip=(.4, 2.4, 21.2), hips=(8, 2, 12), chest=(15, 4, 30), head=(6, 0, 4), fl=(3.7, 5., 0), tl=(12, 0), fr=(-3.7, -1.9, 0), tr=(-42, 26),
+                         grip=(-4.4, 11.4, 30.8), point=(.14, 1, .02), er=(-1, .2, .3), left=(5.4, 6., 27.), face=(.62, .78, .06), el=(1, -.4, -.5), cloak=(-4, -3), hem=(-8, 0))),
+              (.44, dict(hip=(.5, 2.7, 21.1), hips=(9, 2, 13), chest=(18, 4, 33), head=(7, 0, 4), fl=(3.7, 5., 0), tl=(12, 0), fr=(-3.7, -1.9, 0), tr=(-42, 28),
+                         grip=(-4., 11.8, 30.7), point=(.14, 1, .01), er=(-1, .2, .3), left=(5.6, 5.7, 27.), face=(.66, .75, .06), el=(1, -.4, -.5), cloak=(16, -3), hem=(4, 0))),
+              (.61, dict(hip=(-.5, .2, 22.1), hips=(-1, 0, -14), chest=(-4, -2, -26), head=(0, 0, 2), fl=(3.9, 2.8, 0), tl=(18, 0), tr=(-39, 4), grip=(-9.2, 1.6, 28.2), point=(.12, 1, .16), er=(-1, -.3, .1),
                          left=(2.2, 9.2, 28.), face=(.2, .97, .06), cloak=(14, 2), hem=(16, 0))),
-              (.8, dict(hip=(-.4, -.6, 22.5), chest=(-5, -1, -20), grip=(-9.9, 2.2, 32.6), point=(-.03, .32, .92), flip=50, er=(-1, -.6, -.4), left=(5.2, 8.6, 26.4), face=(.45, .89, .06), cloak=(3, 0), hem=(6, 0))),
+              (.8, dict(hip=(-.4, -.6, 22.5), chest=(-4, -1, -20), grip=(-9.8, 2.8, 30.), point=(.02, .4, .9), left=(5.2, 8.6, 26.4), face=(.45, .89, .06), cloak=(3, 0), hem=(6, 0))),
               (1, {})]
-    slope = dict(grip=(-7.7, 4.4, 27.2), point=(-.1, -.62, .8), er=(-.8, -.5, -.9))
-    return [('march', man.clip(*march(HOPLITE, slope, 23)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, HOPLITE, cloak=True, el=(1, 0, .1)), 40, 23), DROP)]
+    slope = dict(grip=(-8.2, 5.4, 30.6), point=(-.12, -.45, .9), er=(-.5, -.6, -1))
+    return [('march', man.clip(*march(HOPLITE, slope, 23)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, HOPLITE, cloak=True, el=(1, -.3, .3)), 40, 23), DROP)]
 
 
 # --- Open helmets, and what goes with them ---------------------------------------------------
@@ -917,7 +915,7 @@ def phalangite(man, level, sheet):
     for s in 'lr':
         limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.2))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .46)
-        limb.append(red_sleeve(man, s, level, sheet))
+        limb.append(red_sleeve(man, s, level, sheet, -.17))  # Over the cuirass's shoulder.
     pike = [(-21., .03), (-20.6, .34), (-18.4, .5), (-17., .62), (-16.9, .5), (0, .46), (30., .4), (43.4, .34), (43.5, .46), (45., .4), (46., .8, .22), (49., .03, .02)]
     pike = pike if level == 0 else [pike[i] for i in (0, 2, 5, 8, 10, 11)]
     limb += in_frame(man, WEAPON, [shaft(sheet, 'pike', [(0, IRON), (.057, (126, 76, 44)), (.922, IRON), (.96, (190, 194, 200))], 81, pike, level)])
@@ -945,8 +943,8 @@ def pelta_paint(u, v):
     return mix(out, tone(BRASS, 1.35), .6 * bump(r, .94, .03))
 
 
-def red_sleeve(man, s, level, sheet):
-    rows = [(-.1, 1.4, .4, .8), (.12, 1.72, .6, .4), (.36, 1.95, .9, 0.), (.64, 2.1, 1.15, 0.), (.62, 1.85, 1.05, 0.), (.4, 1.6, .5, 0.)]
+def red_sleeve(man, s, level, sheet, less=0.):
+    rows = [(-.1, 1.4 - less, .4, .8), (.12, 1.72 - less, .6, .4), (.36, 1.95, .9, 0.), (.64, 2.1, 1.15, 0.), (.62, 1.85, 1.05, 0.), (.4, 1.6, .5, 0.)]
     rows = rows if level == 0 else [rows[i] for i in ((0, 1, 3, 5) if level == 1 else (0, 1, 3))]
     return sleeve(man, s, level, sheet.patch('sleeve', 160, 70, cloth(RED, 7, 47, .9, hem=(.955, .03), trim=CRIMSON)), rows, (12, 8, 6), 5, .06)
 
@@ -958,15 +956,15 @@ PHALANGITE = dict(hip=(-.2, -.6, 22.0), hips=(2, 0, -30), chest=(3, 0, -44), hea
 def phalangite_clips(man):
     """The pike comes down level, is drawn back to the hip, and goes in with both arms and the weight of his body."""
     strike = [(0, {}),
-              (.1, dict(hip=(-.4, -1.6, 21.8), hips=(0, 0, -36), chest=(1, -2, -52), grip=(-6.6, -4., 21.6), point=(.1, .9, .42))),
-              (.22, dict(hip=(-.7, -2.4, 21.4), hips=(-3, 0, -42), chest=(-4, -4, -58), head=(0, 0, -2), grip=(-6.2, -7., 21.8), point=(.1, 1, .03), face=(.45, .89, .05))),
-              (.35, dict(hip=(.5, 2.4, 20.6), hips=(9, 1, -16), chest=(17, 2, -24), head=(6, 0, 0), fl=(3.7, 6.2, 0), tl=(2, 0), tr=(-60, 20), grip=(-3.6, 3.4, 22.6), point=(.03, 1, .04), face=(.7, .7, .05))),
-              (.44, dict(hip=(.6, 2.7, 20.5), hips=(10, 1, -14), chest=(19, 2, -21), head=(7, 0, 0), fl=(3.7, 6.2, 0), tl=(2, 0), tr=(-60, 22), grip=(-3.3, 3.9, 22.5), point=(.03, 1, .03), face=(.72, .68, .05))),
-              (.62, dict(hip=(-.4, -.6, 21.5), hips=(0, 0, -34), chest=(2, -1, -48), head=(1, 0, -2), fl=(3.8, 4.2, 0), tl=(3, 0), grip=(-6.2, -4.6, 21.8), point=(.08, 1, .12), face=(.5, .86, .05))),
-              (.8, dict(hip=(-.3, -.9, 21.9), chest=(2, 0, -47), grip=(-6.4, -2.8, 21.6), point=(.12, .82, .56))),
+              (.1, dict(hip=(-.4, -1.6, 21.8), hips=(0, 0, -36), chest=(1, -2, -52), grip=(-7.6, -4., 21.8), point=(.16, .9, .42))),
+              (.22, dict(hip=(-.7, -2.4, 21.4), hips=(-3, 0, -42), chest=(-4, -4, -58), head=(0, 0, -2), grip=(-7.8, -6.6, 22.4), point=(.17, 1, .03), face=(.45, .89, .05))),
+              (.35, dict(hip=(.5, 2.4, 20.6), hips=(9, 1, -16), chest=(17, 2, -24), head=(6, 0, 0), fl=(3.7, 6.2, 0), tl=(2, 0), tr=(-60, 20), grip=(-6., 3.4, 23.4), point=(.12, 1, .04), face=(.7, .7, .05))),
+              (.44, dict(hip=(.6, 2.7, 20.5), hips=(10, 1, -14), chest=(19, 2, -21), head=(7, 0, 0), fl=(3.7, 6.2, 0), tl=(2, 0), tr=(-60, 22), grip=(-5.8, 3.9, 23.4), point=(.12, 1, .03), face=(.72, .68, .05))),
+              (.62, dict(hip=(-.4, -.6, 21.5), hips=(0, 0, -34), chest=(2, -1, -48), head=(1, 0, -2), fl=(3.8, 4.2, 0), tl=(3, 0), grip=(-7.6, -4.4, 22.2), point=(.16, 1, .12), face=(.5, .86, .05))),
+              (.8, dict(hip=(-.3, -.9, 21.9), chest=(2, 0, -47), grip=(-7.2, -2.8, 21.8), point=(.15, .82, .56))),
               (1, {})]
-    walk = dict(hips=(0, 0, -16), chest=(-1, 0, -34), grip=(-6.2, -.2, 22.4), point=(.1, .34, .94))
-    fall = falls(man, PHALANGITE, spear=(-9., -4., 3.4), el=(1, 0, .1))
+    walk = dict(hips=(0, 0, -16), chest=(-1, 0, -34), grip=(-7.8, .4, 22.8), point=(.14, .34, .94))
+    fall = falls(man, PHALANGITE, spear=(-13., -2., 3.4), el=(1, -.3, .3))
     return [('march', man.clip(*march(PHALANGITE, walk)), LOOP), ('strike', man.clip(strike, 61, 21), BLOW), ('fall', man.clip(fall, 40, 21), DROP)]
 
 
@@ -1151,7 +1149,7 @@ def legionary(man, level, sheet):
     for s in 'lr':
         limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.2))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .6 if s == 'r' else .42)
-        limb.append(red_sleeve(man, s, level, sheet))
+        limb.append(red_sleeve(man, s, level, sheet, .13))  # Close under the shoulder plates.
         limb += shoulder(man, s, level, sheet)
     pilum = [(-24.6, .04), (-23.4, .34), (-23.3, .5), (-20., .58), (0, .6), (6.4, .62), (6.5, .95), (9.2, .85), (10., .3), (10.1, .24), (21.4, .2), (21.6, .46), (24., .03)]
     pilum = pilum if level == 0 else [pilum[i] for i in (0, 2, 4, 6, 7, 9, 12)]
@@ -1187,20 +1185,20 @@ LEGIONARY = dict(hip=(-.2, -.2, 22.8), hips=(0, 0, -8), chest=(-3, -1, -10), hea
 
 
 def legionary_clips(man):
-    """The shield goes out and up before him, then the pilum comes over its rim with hip and shoulder behind it. He does not let go of it:
-    a pilum that flew would have to be back in his hand before the next blow."""
+    """The shield is punched out and up before him, then the pilum goes in past its edge with hip and shoulder behind it. He does not let go
+    of it: a pilum that flew would have to be back in his hand before the next blow."""
     strike = [(0, {}),
-              (.1, dict(hip=(-.7, -1.1, 22.6), hips=(-2, 0, -20), chest=(-7, -2, -30), head=(-3, 0, 2), grip=(-10., .2, 33.4), point=(-.02, .5, .8), flip=80, er=(-1, -.5, -.3), left=(6.4, 7.6, 22.), face=(.3, .95, .03))),
-              (.22, dict(hip=(-1.2, -2.1, 22.0), hips=(-6, 0, -30), chest=(-16, -4, -46), head=(-2, 0, 0), grip=(-8.8, -4.6, 39.), point=(.1, 1, .02), flip=180, er=(-1, -.3, .1), left=(4., 9., 23.4), face=(.12, .99, .06), el=(1, -.4, -.5))),
-              (.35, dict(hip=(.4, 2.3, 21.4), hips=(8, 2, 10), chest=(16, 4, 28), head=(5, 0, 4), fl=(3.5, 4.8, 0), tl=(12, 0), fr=(-3.5, -1.5, 0), tr=(-36, 26),
-                         grip=(-2.8, 9.4, 36.), point=(.05, 1, -.24), flip=180, er=(-1, .1, .2), left=(9.4, 4.4, 21.6), face=(.62, .78, .04))),
-              (.44, dict(hip=(.5, 2.6, 21.3), hips=(9, 2, 11), chest=(19, 4, 31), head=(6, 0, 4), fl=(3.5, 4.8, 0), tl=(12, 0), fr=(-3.5, -1.5, 0), tr=(-36, 28),
-                         grip=(-2.4, 9.8, 34.8), point=(.05, 1, -.3), flip=180, er=(-1, .1, .2), left=(9.6, 4., 21.4), face=(.66, .75, .04))),
-              (.61, dict(hip=(-.5, .1, 22.2), hips=(-1, 0, -12), chest=(-6, -2, -24), head=(0, 0, 2), fl=(3.6, 2.6, 0), tl=(18, 0), tr=(-33, 4), grip=(-9.2, -1.6, 38.), point=(.04, 1, .08), flip=180, er=(-1, -.3, .1),
+              (.1, dict(hip=(-.7, -1.1, 22.6), hips=(-2, 0, -20), chest=(-5, -2, -30), head=(-3, 0, 2), grip=(-10., .4, 28.4), point=(.04, .6, .8), left=(6.4, 7.6, 22.), face=(.3, .95, .03))),
+              (.22, dict(hip=(-1.2, -2.1, 22.0), hips=(-4, 0, -30), chest=(-9, -4, -46), head=(-2, 0, 0), grip=(-9.6, -4.6, 26.4), point=(.14, 1, .03), er=(-1, -.5, .1), left=(3.6, 10.4, 24.), face=(.1, .99, .1), el=(1, -.4, -.5))),
+              (.35, dict(hip=(.4, 2.3, 21.4), hips=(8, 2, 10), chest=(17, 4, 28), head=(5, 0, 4), fl=(3.5, 4.8, 0), tl=(12, 0), fr=(-3.5, -1.5, 0), tr=(-36, 26),
+                         grip=(-4.4, 11.8, 27.2), point=(.16, 1, .04), er=(-1, .2, .3), left=(9.4, 4.4, 21.6), face=(.62, .78, .04))),
+              (.44, dict(hip=(.5, 2.6, 21.3), hips=(9, 2, 11), chest=(20, 4, 31), head=(6, 0, 4), fl=(3.5, 4.8, 0), tl=(12, 0), fr=(-3.5, -1.5, 0), tr=(-36, 28),
+                         grip=(-4., 12.2, 27.2), point=(.16, 1, .05), er=(-1, .2, .3), left=(9.6, 4., 21.4), face=(.66, .75, .04))),
+              (.61, dict(hip=(-.5, .1, 22.2), hips=(-1, 0, -12), chest=(-3, -2, -24), head=(0, 0, 2), fl=(3.6, 2.6, 0), tl=(18, 0), tr=(-33, 4), grip=(-9.2, 1.4, 26.8), point=(.12, 1, .16), er=(-1, -.3, .1),
                          left=(5.4, 8.4, 22.8), face=(.2, .98, .05))),
-              (.8, dict(hip=(-.4, -.5, 22.7), chest=(-5, -1, -17), grip=(-10., 2., 31.4), point=(-.03, .32, .92), flip=50, er=(-1, -.6, -.4), left=(7.4, 6.6, 21.6), face=(.36, .93, .02))),
+              (.8, dict(hip=(-.4, -.5, 22.7), chest=(-4, -1, -17), grip=(-10., 2.6, 28.), point=(.02, .4, .9), left=(7.4, 6.6, 21.6), face=(.36, .93, .02))),
               (1, {})]
-    walk = dict(grip=(-8.2, 3.8, 27.4), point=(-.08, -.5, .86), er=(-.85, -.6, -.8), left=(8., 6., 22.))
+    walk = dict(grip=(-8.4, 5., 30.4), point=(-.12, -.35, .93), er=(-.5, -.6, -1), left=(8., 6., 22.))
     return [('march', man.clip(*march(LEGIONARY, walk)), LOOP), ('strike', man.clip(strike, 61, 21), BLOW), ('fall', man.clip(falls(man, LEGIONARY), 40, 21), DROP)]
 
 
@@ -1321,7 +1319,7 @@ def raider(man, level, sheet):
         return mix(out, mix(guard, tone((168, 126, 82), 1.), smooth(lace, .1, .05) * .8), on)
 
     for s in 'lr':
-        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, forearm), start=.25, lean=1.06))
+        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, forearm), start=.42, lean=1.06))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .5)
         rows = [(-.1, 1.6, .6, .7), (.12, 1.95, .8, .4), (.38, 2.08, 1.1, .05), (.62, 2.2, 1.35, 0.), (.6, 1.95, 1.2, 0.), (.4, 1.6, .5, 0.)]
         rows = rows if level == 0 else [rows[i] for i in ((0, 2, 3, 5) if level == 1 else (0, 1, 3))]
@@ -1413,16 +1411,16 @@ RAIDER = dict(hip=(.1, -.3, 21.7), hips=(3, 0, -14), chest=(7, 0, -24), head=(-3
 def raider_clips(man):
     """He knocks the other's guard aside with the shield, and drives the spear up from below with a long step."""
     strike = [(0, {}),
-              (.1, dict(hip=(-.5, -1.2, 21.4), hips=(1, 0, -22), chest=(3, -2, -40), grip=(-9.2, -2.6, 23.6), point=(.14, .97, -.14), left=(5.8, 9., 26.), face=(.16, .98, .08), cloak=(4, 0))),
-              (.22, dict(hip=(-.9, -2., 20.9), hips=(-1, 0, -30), chest=(0, -4, -54), head=(0, 0, 2), grip=(-7.8, -6.4, 23.2), point=(.12, .99, -.02), left=(4.2, 10.4, 27.), face=(-.02, .99, .1), cloak=(9, 3), hem=(8, 0))),
-              (.35, dict(hip=(.7, 2.8, 20.3), hips=(11, 2, 12), chest=(23, 3, 30), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 26), grip=(-3.2, 12.2, 27.6), point=(.08, .98, .16),
+              (.1, dict(hip=(-.5, -1.2, 21.4), hips=(1, 0, -22), chest=(3, -2, -40), grip=(-10.2, -2.6, 23.6), point=(.2, .97, -.14), left=(5.8, 9., 26.), face=(.16, .98, .08), cloak=(4, 0))),
+              (.22, dict(hip=(-.9, -2., 20.9), hips=(-1, 0, -30), chest=(0, -4, -54), head=(0, 0, 2), grip=(-10., -6., 23.2), point=(.24, .97, -.02), left=(4.2, 10.4, 27.), face=(-.02, .99, .1), cloak=(9, 3), hem=(8, 0))),
+              (.35, dict(hip=(.7, 2.8, 20.3), hips=(11, 2, 12), chest=(23, 3, 30), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 26), grip=(-4.6, 12., 27.6), point=(.12, .98, .16),
                          left=(12., 4., 25.6), face=(.8, .6, .06), el=(.5, -1, -.5), cloak=(4, -3), hem=(-4, 0))),
-              (.44, dict(hip=(.8, 3.1, 20.2), hips=(12, 2, 13), chest=(25, 3, 33), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 28), grip=(-2.8, 12.6, 28.2), point=(.08, .98, .2),
+              (.44, dict(hip=(.8, 3.1, 20.2), hips=(12, 2, 13), chest=(25, 3, 33), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 28), grip=(-4.2, 12.4, 28.2), point=(.12, .98, .2),
                          left=(12.2, 3.6, 25.4), face=(.82, .57, .06), el=(.5, -1, -.5), cloak=(18, -3), hem=(6, 0))),
-              (.62, dict(hip=(-.2, .2, 21.4), hips=(3, 0, -14), chest=(8, -1, -26), fl=(4.2, 4.2, 0), tl=(11, 0), tr=(-47, 5), grip=(-7.8, -.6, 24.2), point=(.12, .98, -.04), left=(7.2, 7.4, 25.6), face=(.34, .94, .06), cloak=(16, 2), hem=(16, 0))),
-              (.8, dict(hip=(0, -.5, 21.6), chest=(7, 0, -28), grip=(-8.8, -.2, 23.8), point=(.15, .96, -.22), cloak=(3, 0), hem=(6, 0))),
+              (.62, dict(hip=(-.2, .2, 21.4), hips=(3, 0, -14), chest=(8, -1, -26), fl=(4.2, 4.2, 0), tl=(11, 0), tr=(-47, 5), grip=(-9.8, -.6, 24.2), point=(.2, .98, -.04), left=(7.2, 7.4, 25.6), face=(.34, .94, .06), cloak=(16, 2), hem=(16, 0))),
+              (.8, dict(hip=(0, -.5, 21.6), chest=(7, 0, -28), grip=(-9.6, -.4, 23.4), point=(.18, .96, -.22), cloak=(3, 0), hem=(6, 0))),
               (1, {})]
-    walk = dict(chest=(9, 0, -14), hips=(4, 0, -8), grip=(-8.6, 2.4, 25.6), point=(-.06, .42, .9), er=(-.85, -.7, -.5), left=(8., 5.6, 24.4))
+    walk = dict(chest=(9, 0, -14), hips=(4, 0, -8), grip=(-9.8, 2.4, 25.6), point=(.08, .42, .9), er=(-.85, -.7, -.5), left=(8., 5.6, 24.4))
     return [('march', man.clip(*march(RAIDER, walk, 23, sway=1.25)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, RAIDER, cloak=True), 40, 23), DROP)]
 
 
@@ -1467,27 +1465,28 @@ def march(stance, more, bones=21, count=48, sway=1.):
     return keys, count, bones, True
 
 
-def falls(man, stance, spear=(-9., -7., 3.4), cloak=False, el=(1, -.3, -1)):
-    """Struck: his chest is thrown back and round, a knee gives way, he goes down on his seat and then his back. The weapon leaves his hand."""
+def falls(man, stance, spear=(-13., -5., 3.4), cloak=False, el=(1, -.3, -1)):
+    """Struck: his chest is thrown back and round, a knee gives way, he goes down on his seat and then his back. The weapon
+    comes down level at his right side, clear of his legs, and leaves his hand."""
     g, l = np.array(stance['grip'], float), np.array(stance['left'], float)
     fl, fr = np.array(stance['fl'], float), np.array(stance['fr'], float)
     yaw = stance['chest'][2]
     p = np.array(stance['point'], float)
-    drop = dict(lies=spear, lay=(-.55, .83, .02))
+    drop = dict(lies=spear, lay=(.1, 1, .02))
     keys = [(0, {}),
-            (.13, dict(hip=(-.4, -1.3, 22.2), hips=(8, -3, -6), chest=(-20, -7, yaw - 24), head=(14, 0, yaw - 8), grip=tuple(g + [-1.4, -1.2, .8]), left=tuple(l + [1.2, -1.6, 2.6]), point=tuple(p + [-.12, -.12, 0]))),
+            (.13, dict(hip=(-.4, -1.3, 22.2), hips=(8, -3, -6), chest=(-20, -7, yaw - 24), head=(14, 0, yaw - 8), grip=(-10.6, g[1] - 1.2, g[2] + .8), left=tuple(l + [1.2, -1.6, 2.6]), point=tuple(p * .55 + np.array([.09, 1, .1]) * .45))),
             (.34, dict(hip=(-.6, -3.4, 16.4), hips=(-12, -4, -10), chest=(-26, -9, yaw - 20), head=(-14, -4, yaw - 4), fl=tuple(fl + [.4, 1., 0]), tr=(stance['tr'][0], 30), fr=tuple(fr + [0, .6, 0]),
-                       grip=tuple(g + [-1.6, -1.6, -2.4]), left=tuple(l + [2.4, -2.4, 1.6]), point=tuple(p + [-.4, .1, 0]), er=(-1, -.2, -.6), free=.12, **drop)),
+                       grip=(-11.4, g[1] - 2.4, g[2] - 2.4), left=tuple(l + [2.4, -2.4, 1.6]), point=(.09, 1, .12), er=(-1, -.2, -.6), free=.1, **drop)),
             (.58, dict(hip=(-.8, -4.6, 7.2), hips=(-44, -4, -12), chest=(-58, -8, -14), head=(-34, -6, -4), fl=(4., 5.2, .3), fr=(-3.8, 4.4, .2), tl=(24, -26), tr=(-26, -12),
-                       grip=(-9.6, -7.4, 13.), left=(9.4, -7., 15.5), face=(.3, .75, .6), rise=(.2, -.5, .8), er=(-1, -.2, -.4), el=(1, -.4, -.2), free=.7, **drop)),
+                       grip=(-10.6, -7.4, 13.), point=(.1, 1, .02), left=(9.4, -7., 15.5), face=(.3, .75, .6), rise=(.2, -.5, .8), er=(-1, -.2, -.4), el=(1, -.4, -.2), free=.7, **drop)),
             (.74, dict(hip=(-.8, -3.2, 5.3), hips=(-82, -3, -12), chest=(-97, -6, -14), head=(-76, -8, -4), fl=(4.4, 7.4, .5), fr=(-3.6, 5.2, 0), tl=(30, -46), tr=(-24, -4),
-                       grip=(-10.4, -13.6, 2.6), left=(8.8, -11.2, 5.6), face=(.1, .16, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
+                       grip=(-10.4, -13.6, 2.6), point=(.1, 1, .02), left=(8.8, -11.2, 5.6), face=(.1, .16, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
             (.83, dict(hip=(-.8, -3.2, 5.6), hips=(-80, -3, -12), chest=(-92, -5, -14), head=(-88, -10, -4), fl=(4.4, 7.4, .4), fr=(-3.6, 5.4, 0), tl=(30, -48), tr=(-24, -4),
-                       grip=(-10.6, -13.8, 3.2), left=(9., -11.2, 6.2), face=(.12, .22, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
+                       grip=(-10.6, -13.8, 3.2), point=(.1, 1, .02), left=(9., -11.2, 6.2), face=(.12, .22, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
             (1, dict(hip=(-.8, -3.2, 5.2), hips=(-84, -3, -12), chest=(-99, -6, -14), head=(-96, -16, -4), fl=(4.6, 7.6, .5), fr=(-3.6, 5.4, 0), tl=(34, -52), tr=(-26, -4),
-                     grip=(-10.8, -13.8, 2.), left=(9., -11., 5.2), face=(.1, .14, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop))]
+                     grip=(-10.8, -13.8, 2.), point=(.1, 1, .02), left=(9., -11., 5.2), face=(.1, .14, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop))]
     if cloak:  # It lies under him, not in the stone.
-        for (_, k), a, b in zip(keys[1:], (10, 6, -14, -24, -24, -24), (8, 4, -6, -8, -8, -8)):
+        for (_, k), a, b in zip(keys[1:], (4, 8, 14, 24, 24, 24), (2, 4, 6, 8, 8, 8)):
             k |= dict(cloak=(a, 0), hem=(b, 0))
     return keys
 
@@ -1509,6 +1508,8 @@ def build(name, folder):
     blocks = [m for m in levels[0] if still(m)] + [stones[0]]
     for made in levels:
         F.sky(made, blocks)
+    if bones > F.CLOAK:
+        man.wear(levels[0])
     levels = [[s, *m] for s, m in zip(stones, levels)]
     return F.write(name, folder, man, sheet, levels, base, clips(man), turn, bones)
 

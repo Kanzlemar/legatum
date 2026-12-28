@@ -14,3 +14,11 @@
 - **A closed cap needs its middle point.** The top ring of hair and hood was drawn outwards along with the rest and left a black hole at the crown.
 - **Fur and hair patterns repeat in step** unless their phase comes from noise at two sizes.
 - **Drawn from numbers, a pack shrinks**: 485 to 560 KB against 690 to 1,020, on a sheet no larger.
+- **Never turn a closed hand end for end on a shaft.** The first Hoplite and Legionary went over to an overarm grip that way: at half turn the fist
+  held nothing, and the shaft ran down inside the forearm. With no finger bones there is no regrip to show, so both now thrust in one grip.
+- **To thrust along the line of the arm, point the elbow out, not down.** With the elbow down the shaft lay 40 to 60 degrees aslant in the fist;
+  with it out, almost straight.
+- **Follow the whole weapon, butt included.** `shafts.py` tests it against every triangle in every row and half row. Pictures had missed the butt
+  going through a thigh, the stone or a head in all five falls.
+- **Look at a cloak from behind, while he moves.** Its swing had the wrong sign and it hung through the skirt in most of the march. The builder now
+  holds it off his back and legs row by row (`held_off`), and off the stone when he falls.
