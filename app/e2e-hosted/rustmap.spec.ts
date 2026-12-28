@@ -4,7 +4,7 @@
 //   LEGATUM_SHOTS=<folder> also saves the cards on both maps at 1000x600 and 1440x900 for the UI review.)
 //   cd app && npm run e2e:hosted -- rustmap
 // Without the package (scripts/build-rustmap.sh) only the first test applies. That the flag costs nobody else a download
-// is checked in e2e/turn-flow.spec.ts. WebGPU needs a real graphics card (LEGATUM_WEBGPU=1 also runs the map on it, on a Mac).
+// is checked in e2e/turn-flow.spec.ts. WebGPU needs a real graphics card (LEGATUM_WEBGPU=1 also runs the map on it, on a Mac or a Linux host with /dev/dri/renderD128).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { clearOverlays } from './clearOverlays';
@@ -23,10 +23,13 @@ const save = readFileSync(new URL('../../crates/wasm/tests/fixtures/saves/p892-s
 const assets = new URL('../dist/assets/', import.meta.url);
 const built = existsSync(assets) && readdirSync(assets).some((f) => /^legatum_rustmap_bg-.*\.wasm$/.test(f));
 
-const webgpu = process.env.LEGATUM_WEBGPU === '1';
-const webgpuArgs = process.platform === 'darwin'
-  ? ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu']
-  : (hasLinuxHardwareGpu() || webgpu ? [...LINUX_HARDWARE_GPU_ARGS] : []);
+const software = process.env.LEGATUM_SOFTWARE === '1';
+const webgpu = !software && process.env.LEGATUM_WEBGPU === '1';
+const webgpuArgs = software
+  ? []
+  : process.platform === 'darwin'
+    ? ['--enable-gpu', '--use-angle=metal', '--enable-unsafe-webgpu']
+    : (hasLinuxHardwareGpu() || webgpu ? [...LINUX_HARDWARE_GPU_ARGS] : []);
 test.use({ viewport: { width: 1000, height: 600 }, ...(webgpu && webgpuArgs.length ? { launchOptions: { args: webgpuArgs } } : {}) });
 
 async function open(page: Page, query: string) {

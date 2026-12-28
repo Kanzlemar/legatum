@@ -62,11 +62,12 @@ const test = testWithFailingRequests.extend<{}, { site: string }>({
 test.describe.configure({ mode: 'parallel' });
 // Headless Chromium offers no WebGPU adapter by itself, and its software one loses the device on the second frame shown.
 // The 3D tests need a real GPU: a Mac's, a Linux host with /dev/dri/renderD128, or another machine with LEGATUM_WEBGPU=1.
+const software = process.env.LEGATUM_SOFTWARE === '1';
 const linuxGpu = hasLinuxHardwareGpu();
-const gpu = process.platform === 'darwin' || linuxGpu || process.env.LEGATUM_WEBGPU === '1';
+const gpu = !software && (process.platform === 'darwin' || linuxGpu || process.env.LEGATUM_WEBGPU === '1');
 test.use({
   launchOptions: async ({ browserName, launchOptions }, use) => {
-    if (browserName === 'chromium' && built) {
+    if (browserName === 'chromium' && built && !software) {
       if (process.platform === 'darwin') {
         await use({ ...launchOptions, args: mergeChromiumArgs(launchOptions.args, ['--use-angle=metal', '--ignore-gpu-blocklist']) });
         return;

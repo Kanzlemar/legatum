@@ -29,9 +29,7 @@ let b;
   fs.mkdirSync(out, { recursive: true });
   const spec = process.argv[4] || 'auto';
   const reps = Number(process.argv[5] || 1);
-  const linuxGpu = process.platform === 'linux' && process.env.LEGATUM_SOFTWARE !== '1' && (() => { try { fs.accessSync('/dev/dri/renderD128', fs.constants.R_OK | fs.constants.W_OK); return true; } catch { return false; } })();
-  const args = linuxGpu ? ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--disable-software-rasterizer'] : ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'];
-  b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args });
+  b = await chromium.launch({ executablePath: process.env.CHROME || undefined, args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
   const page = await b.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 });
   await page.route('**/*', (route) => {
     const url = route.request().url();
