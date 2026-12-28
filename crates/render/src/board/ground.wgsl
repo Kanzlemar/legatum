@@ -425,8 +425,8 @@ fn burnt(ground: vec3f, p: vec2f, at: vec2f, ways: u32, scale: f32) -> vec3f {
     let turn = (f32(yard&7u)-1.)*1.0471976;
     let q = vec2(cos(turn)*at.x+sin(turn)*at.y,cos(turn)*at.y-sin(turn)*at.x);
     // A farm's fields burn with it: `WORN` in works.rs lists the two farms first.
-    let reach = select(2.,13.,(yard>>3u) < 2u);
-    let off = textureSampleLevel(yards,clamped,q/72.+.5,yard>>3u,0.).x*18.214-2.-reach;
+    let field = select(1e3,length(at)-20.,(yard>>3u) < 2u);
+    let off = min(textureSampleLevel(yards,clamped,q/72.+.5,yard>>3u,0.).x*18.214-4.,field);
     // It goes out before the hex ends, so no burn is cut off straight at a side.
     let inside = 31.177-max(abs(at.x),.5*abs(at.x)+.8660254*abs(at.y));
     let far = max(off,14.-2.2*inside);
