@@ -1,35 +1,16 @@
-"""Clean kit for a soldier of the 3D map, and movement for him by key poses. `pikes.py` uses it.
+"""New limbs, hands, boots and weapons for a foot figure that `kit.Pack` has read, and new clips for it.
 
-A figure takes three things from a pack in the repository's history: the places of its joints, its stone and its face. All else is laid
-here as smooth skins (limbs with rings close together at the elbow and knee, a trunk, fists that close round what they hold), each with a
-patch of paint of its own that all three levels share. Where one part shades another is worked out from the shape and goes into the paint.
-Units are map units: x to his left, y ahead, z up. A turn about +x leans him back, about +y to his left, about +z to his right.
-"""
-
-import hashlib
-import io
-import json
-from pathlib import Path
-import subprocess
-import sys
-
+A `Figure` takes a pack apart into its joined pieces, drops some, and hangs new skins on the same bones. A skin is a grid of places
+with a patch of the sheet of its own. All three levels share the patch, so nothing changes colour from one to the next. `Poser` makes
+rows of poses from a few numbers: where hips, chest, head, hands and feet go. The arms and legs follow.
+Axes as in kit.py: x to his left, y ahead, z up."""
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
+from idle import about, at, onto, reach, turned
+from kit import B, CORNER, mix, step
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from idle import BONES, PARENT, TRUNK, about, at, joints, onto, turned  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[4]
-CORNER = np.dtype([("p", "<f4", 3), ("n", "i1", 3), ("open", "i1"), ("uv", "<u2", 2), ("extra", "u1", 4)])
-B = {b: i for i, b in enumerate(BONES)}
-WEAPON, STONE = 19, 2.77
-SHEET = 1536, 1024
+TAU = 2 * np.pi
 X, Y, Z = np.eye(3)
-
-
-def step(x, a, b):
-    t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
-    return t * t * (3 - 2 * t)
 
 
 def unit(v):
@@ -37,797 +18,729 @@ def unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
 
 
-def perp(v, axis):
-    return unit(v - axis * (np.asarray(v, float) @ axis))
+def across(v, way):
+    """What of v lies across a direction, one long."""
+    return unit(v - way * (v @ way))
 
 
-def after(a, b):
-    """First b, then a."""
-    return np.c_[a[:, :3] @ b[:, :3], a[:, :3] @ b[:, 3] + a[:, 3]]
+def curve(points, n):
+    """n places evenly along a smooth line through some points."""
+    p = np.asarray(points, float)
+    q = np.concatenate([[2 * p[0] - p[1]], p, [2 * p[-1] - p[-2]]])
+    t = np.linspace(0, 1, 13)[:, None]
+    out = [.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t ** 2 + (3 * b - a - 3 * c + d) * t ** 3)[:12]
+           for a, b, c, d in zip(q, q[1:], q[2:], q[3:])]
+    line = np.concatenate([*out, p[-1:]])
+    far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+    at_ = np.linspace(0, far[-1], n) if np.ndim(n) == 0 else np.asarray(n) * far[-1]
+    return np.stack([np.interp(at_, far, line[:, k]) for k in range(3)], 1)
 
 
-def undo(a):
-    return np.c_[a[:, :3].T, -a[:, :3].T @ a[:, 3]]
+def frames(line, side):
+    """Two directions across a line at each of its places, carried along it without a twist."""
+    way = unit(np.gradient(line, axis=0))
+    a = [across(np.asarray(side, float), way[0])]
+    for p, q in zip(way, way[1:]):
+        a.append(across(onto(p, q) @ a[-1], q))
+    a = np.array(a)
+    return a, np.cross(way, a), way
 
 
-def angle(r):
-    """A rotation as an axis times its angle."""
-    v = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
-    s, c = np.linalg.norm(v) / 2, (np.trace(r) - 1) / 2
-    a = np.arctan2(s, c)
-    if s > 1e-5:
-        return v / (2 * s) * a
-    if c > 0:
-        return np.zeros(3)
-    axis = np.sqrt(np.maximum((np.diag(r) + 1) / 2, 0))
-    k = axis.argmax()
-    return axis * np.where(np.arange(3) == k, 1, np.sign(r[k] + 1e-12)) * a
+class Skin:
+    """Corners, sides and the bones that hold them."""
 
-
-def between(a, b, t, pivot):
-    """Part of the way from one placing of a bone to another, with `pivot` on a straight line."""
-    turn = turned(angle(b[:, :3] @ a[:, :3].T) * t) @ a[:, :3]
-    return about(turn, pivot, at(a, pivot) * (1 - t) + at(b, pivot) * t)
-
-
-# --- Paint: colours are sRGB from 0 to 1, u runs round a part and v along it ----------------
-
-
-def rgb(code):
-    return np.array([int(code[i : i + 2], 16) for i in (0, 2, 4)]) / 255
-
-
-def mix(a, b, t):
-    return np.asarray(a) + (np.asarray(b) - np.asarray(a)) * np.asarray(t, float)[..., None]
-
-
-def line(x, middle, half, soft):
-    return 1 - step(np.abs(x - middle), half, half + soft)
-
-
-def noise(seed, u, v, across, along):
-    """Soft unevenness from -1 to 1 that closes round u."""
-    g = np.random.default_rng(seed).random((along + 2, across)) * 2 - 1
-    x, y = u * across, np.clip(v, 0, 1) * along
-    i, j = np.floor(x).astype(int), np.floor(y).astype(int)
-    s, t = x - i, y - j
-    s, t = s * s * (3 - 2 * s), t * t * (3 - 2 * t)
-    i0, i1 = i % across, (i + 1) % across
-    return (g[j, i0] * (1 - s) + g[j, i1] * s) * (1 - t) + (g[j + 1, i0] * (1 - s) + g[j + 1, i1] * s) * t
-
-
-def lit(colour, light):
-    """A colour lighter or darker: shade keeps its hue, light goes a little to white."""
-    light = np.asarray(light, float)[..., None]
-    c = np.asarray(colour, float)
-    return np.where(light < 1, c * np.maximum(light, 0) ** np.array([0.95, 1.05, 1.08]), c + (1 - c) * (1 - np.exp(-(light - 1) * 0.8)))
-
-
-def cloth(colour, seed=1, folds=5, deep=0.16):
-    """Wool or linen: soft folds along it and a fine weave."""
-    def paint(u, v):
-        n = noise(seed, u, v, 7, 3) * 0.5 + noise(seed + 1, u, v, 19, 9) * 0.3
-        fold = np.sin(2 * np.pi * folds * u + 2.2 * noise(seed + 2, u, v, 4, 3))
-        return lit(rgb(colour) if isinstance(colour, str) else colour, 1 + deep * (0.6 * fold + n) + 0.03 * noise(seed + 3, u, v, 90, 90))
-    return paint
-
-
-def steel(tone="9aa0a8", seed=1, edges=(), rows=0, rivets=0, ridge=None, wear=0.10):
-    """Worn plate. `edges` are places along it with a rolled rim, `rows` plates one under the other, `ridge` a keel along it."""
-    def paint(u, v):
-        n = noise(seed, u, v, 6, 5) * 0.6 + noise(seed + 1, u, v, 23, 17) * 0.4
-        light = 1 + wear * n + 0.05 * noise(seed + 2, u, v, 60, 12)
-        if rows:
-            t = v * rows % 1
-            light = light + 0.28 * line(t, 0.86, 0.03, 0.09) - 0.5 * (line(t, 1, 0.03, 0.05) + line(t, 0, 0.02, 0.07))
-        out = lit(rgb(tone), light)
-        for e in edges:
-            out = mix(out, lit(rgb(tone), 1.45), 0.8 * line(v, e, 0.008, 0.02))
-            out = mix(out, lit(rgb(tone), 0.45), 0.7 * line(v, e + (0.045 if e < 0.5 else -0.045), 0.003, 0.018))
-        if ridge is not None:
-            out = mix(out, lit(rgb(tone), 1.5), 0.55 * line(u, ridge, 0.003, 0.012))
-            out = mix(out, lit(rgb(tone), 0.6), 0.4 * line(u, ridge + 0.02, 0.002, 0.014))
-        if rivets:
-            for e in edges:
-                q = np.hypot((u * rivets % 1 - 0.5) / rivets * 6, v - e - (0.075 if e < 0.5 else -0.075))
-                out = mix(out, rgb("c79a52"), 1 - step(q, 0.02, 0.035))
-        return out
-    return paint
-
-
-def leather(colour="6b4228", seed=1, stitch=False, buckle=None):
-    def paint(u, v):
-        out = lit(rgb(colour), 1 + 0.13 * noise(seed, u, v, 9, 4) + 0.08 * noise(seed + 1, u, v, 40, 11))
-        edge = np.minimum(v, 1 - v)
-        out = mix(out, lit(rgb(colour), 1.3), 0.5 * line(edge, 0.06, 0.02, 0.05))
-        if stitch:
-            out = mix(out, rgb("c2a070"), 0.6 * line(edge, 0.17, 0.02, 0.03) * (u * 40 % 1 > 0.4))
-        if buckle is not None:
-            q = np.maximum(np.abs(u - buckle) / 0.022, np.abs(v - 0.5) / 0.46)
-            out = mix(out, rgb("d0a24e"), step(q, 0.5, 0.62) * (1 - step(q, 0.95, 1.05)))
-        return out
-    return paint
-
-
-def wood(colour="8a5c34", seed=1, bands=()):
-    """A shaft with its grain. `bands` are (from, to, colour) along it."""
-    def paint(u, v):
-        out = lit(rgb(colour), 1 + 0.14 * noise(seed, u, v, 5, 30) + 0.12 * noise(seed + 1, u, v, 14, 6))
-        for a, b, c in bands:
-            k = (v >= a) & (v <= b)
-            out = np.where(k[..., None], lit(rgb(c), 1 + 0.12 * noise(seed + 4, u, v, 6, 40)), out)
-        return out
-    return paint
-
-
-def skin(u, v):
-    """A finger: a lighter knuckle, dark creases at its joints, a nail at its end."""
-    out = lit(rgb("c98d68"), 1.02 + 0.06 * noise(3, u, v, 5, 8))
-    for q in (0.0, 0.36, 0.68):
-        out = mix(out, rgb("8a4f38"), 0.45 * line(v, q, 0.01, 0.045))
-        out = mix(out, rgb("e0aa86"), 0.5 * line(v, q + 0.11, 0.02, 0.06))
-    return out
-
-
-# --- Shapes ---------------------------------------------------------------------------------
-
-
-class Part:
-    """A piece of a level: places, bones, triangles, and the patch its paint lies in."""
-
-    def __init__(self, patch, p, n, uv, hang, tris, gloss, shape=None, owner=0):
-        self.patch, self.p, self.n, self.uv, self.hang, self.tris, self.gloss, self.shape = patch, p, n, uv, hang, tris, gloss, shape
-        self.open, self.owner = np.full(len(p), 0.9), owner
-
-
-def round_(many):
-    a = np.linspace(-np.pi, np.pi, many + 1)
-    a[-1] = -np.pi
-    return a
-
-
-class Limb:
-    """An arm or a leg: from its root over its middle joint (1) to its end (2), round a rounded bend. Angle 0 is the outside of the bend."""
-
-    def __init__(self, fig, names, hint=None):
-        self.names, self.fig = names, fig
-        self.a, self.b, self.c = (fig.K[n] for n in names[1:])
-        way = self.b - (self.a + self.c) / 2
-        self.out = unit(way) if hint is None or np.linalg.norm(way) > 0.8 else unit(hint)
-        self.h = unit(np.cross(self.c - self.a, self.out))
-
-    def place(self, t):
-        t = np.asarray(t, float)
-        def straight(t):
-            return np.where((t < 1)[..., None], self.a + (self.b - self.a) * t[..., None], self.b + (self.c - self.b) * (t - 1)[..., None])
-        w = 0.24
-        k = np.clip((t - 1 + w) / (2 * w), 0, 1)[..., None]
-        bend = (1 - k) ** 2 * straight(np.full_like(t, 1 - w)) + 2 * k * (1 - k) * self.b + k**2 * straight(np.full_like(t, 1 + w))
-        return np.where((np.abs(t - 1) < w)[..., None], bend, straight(t))
-
-    def ring(self, t, r, many, turn=None):
-        """Rings at `t`; `r` gives the reach for (t, angle), both as grids."""
-        t = np.asarray(t, float)
-        a = round_(many) if turn is None else turn
-        mid, way = self.place(t), unit(self.place(t + 0.02) - self.place(t - 0.02))
-        side = unit(np.cross(self.h, way))
-        side *= np.sign(side @ self.out)[:, None]
-        far = r(t[:, None], a[None]) * np.ones((len(t), len(a)))
-        return mid[:, None] + far[..., None] * (np.cos(a)[None, :, None] * side[:, None] + np.sin(a)[None, :, None] * self.h), mid
-
-    def shares(self, t, root=(-0.12, 0.3), elbow=0.17):
-        """How much each bone carries at t."""
-        t = np.asarray(t, float)
-        low, first = step(t, 1 - elbow, 1 + elbow), step(t, *root)
-        out = np.zeros((*t.shape, self.fig.bones))
-        out[..., B[self.names[0]]] = 1 - first
-        out[..., B[self.names[1]]] = first * (1 - low)
-        out[..., B[self.names[2]]] = first * low
-        return out
-
-
-def table(rows):
-    """A smooth profile through (t, reach) rows."""
-    t, r = np.array(rows, float).T
-    return lambda x: pchip(t, r[:, None], np.ravel(x))[:, 0].reshape(np.shape(x))
-
-
-def pchip(t, v, x):
-    """A curve through keyed values that never overshoots them, still at both ends."""
-    t, v, x = np.asarray(t, float), np.asarray(v, float), np.asarray(x, float)
-    h, d = np.diff(t)[:, None], np.diff(v, axis=0) / np.diff(t)[:, None]
-    m = np.zeros_like(v)
-    if len(t) > 2:
-        w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
-        same = d[:-1] * d[1:] > 0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            m[1:-1] = np.where(same, (w1 + w2) / (w1 / d[:-1] + w2 / d[1:]), 0)
-    i = np.clip(np.searchsorted(t, x, "right") - 1, 0, len(t) - 2)
-    s = np.clip((x - t[i]) / (t[i + 1] - t[i]), 0, 1)[:, None]
-    a, b = v[i], v[i + 1]
-    return a + (b - a) * s * s * (3 - 2 * s) + h[i] * (m[i] * s * (1 - s) ** 2 - m[i + 1] * s * s * (1 - s))
+    def __init__(self, v, f, h):
+        self.v, self.f, self.h = v, f, h
 
 
 class Figure:
-    """One soldier: his joints as he stands, the parts of the level in hand, and the sheet."""
-
-    def __init__(self, name, source, bones, rest, hold):
-        def read(file):
-            return subprocess.check_output(["git", "show", f"{source}:assets/tabletop/unit-{name}/{file}"], cwd=ROOT)
-
-        self.name, self.bones, self.listed = name, bones, json.loads(read("manifest.json"))
-        v = np.frombuffer(read("mesh.v"), CORNER)
-        f, skins = np.frombuffer(read("mesh.i"), "<u2").astype(int), np.frombuffer(read("skin.v"), "u1").reshape(-1, 8)
-        self.old = np.asarray(Image.open(io.BytesIO(read("paint.webp"))).convert("RGB")) / 255
+    def __init__(self, pack):
+        self.pack = pack
         self.levels = []
-        for row in self.listed["models"][name]["levels"]:
-            (a, n), (b, k) = row["corners"], row["indices"]
-            self.levels.append((v[a : a + n], skins[a : a + n], f[b : b + k].reshape(-1, 3)))
-        rows = np.frombuffer(read("poses.f32"), "<f4").reshape(-1, self.listed["bones"], 3, 4).astype(float)
-        clips = self.listed["clips"]
-        self.J = joints(rows[: clips["fall"]["first"]])
-        self.was = rows[clips["march"]["first"] :][: clips["march"]["count"]]
-        self.toes()
-        self.parts, self.done, self.patches, self.kept, self.short = [], [], {}, [], []
-        self.rolled = None
-        self.stand(rest, hold)
+        for k in range(3):
+            c = pack.corners(k)
+            a, m = pack.levels[k]['indices']
+            self.levels.append([Skin(pack.v[c].copy(), pack.i[a:a + m].reshape(-1, 3).astype(int), pack.skin[c].copy())])
+        self.part = [pack.near(k) for k in range(3)]
+        self.boxes = {}
 
-    def toes(self):
-        """Which way each foot points, and how long it is, from the old shoes."""
-        v, h, _ = self.levels[0]
-        self.toe = {}
-        for s in "lr":
-            q = v["p"][(h[:, 0] == B[f"foot_{s}"]) & (h[:, 4] > 200)].astype(float)
-            d = q[:, :2] - self.J[f"foot_{s}"][:2]
-            far = d[np.linalg.norm(d, axis=1) > np.linalg.norm(d, axis=1).max() * 0.8].mean(0)
-            self.toe[s] = np.r_[unit(far), 0]
+    def drop(self, parts=(), where=None, far=()):
+        """Leave out whole pieces, by their number in the near copy, and sides of which `where(middles, bones of the three corners, parts)` says so.
+        The far copy also goes without the pieces in `far`."""
+        for k, (skin, *_) in enumerate(self.levels):
+            gone = np.isin(self.part[k], list(parts if k < 2 else [*parts, *far]))
+            if where:
+                bone = skin.h[np.arange(len(skin.h)), skin.h[:, 4:].argmax(1)]
+                gone |= where(skin.v['p'][skin.f].mean(1), bone[skin.f], self.part[k])
+            skin.f, self.part[k] = skin.f[~gone], self.part[k][~gone]
 
-    # Standing and moving.
+    def thin(self, level, wanted):
+        """Leave a copy's old pieces with fewer sides. `wanted` says how many for some pieces. It draws the corner whose loss shows least
+        into a neighbour, again and again. Seams of the paint only shorten, and open edges stay."""
+        skin = self.levels[level][0]
+        place = np.unique(skin.v['p'].round(4), axis=0, return_inverse=True)[1].ravel()
+        p = np.zeros((place.max() + 1, 3))
+        p[place] = skin.v['p']
 
-    def stand(self, rest, hold):
-        """Take the stance: move the old joints by the pose `rest`, and set the hands where they hold. `hold` maps a side to
-        (place, axis towards the thumb, where the arm comes from as seen from the shoulder, half the thickness of what it holds)."""
-        self.K, self.hold = dict(self.J), {}
-        old = dict(self.J)
-        m = self.trunk(rest)
-        for b in TRUNK:
-            self.K[b] = at(m[b], old[b])
-        for s in "lr":
-            self.K[f"thigh_{s}"] = at(m["pelvis"], old[f"thigh_{s}"])
-            self.K[f"calf_{s}"] = self.knee(old, m["pelvis"], f"thigh_{s}", f"calf_{s}", f"foot_{s}", old[f"foot_{s}"], rest.get(f"knee_{s}", (0, 0, 0)))
-            self.K[f"upperarm_{s}"] = at(m["spine_03"], old[f"upperarm_{s}"])
-        self.lean = m
-        for s, (q, d, aim, thick) in hold.items():
-            q, d = np.asarray(q, float), unit(d)
-            w = perp(self.K[f"upperarm_{s}"] + np.asarray(aim, float) - q, d)
-            self.hold[s] = q, d, w, np.asarray(aim, float), thick
-            self.K[f"hand_{s}"] = q + w * (thick + 1.55)
-            self.K[f"lowerarm_{s}"] = self.knee(old, m["spine_03"], f"upperarm_{s}", f"lowerarm_{s}", f"hand_{s}", self.K[f"hand_{s}"], rest.get(f"elbow_{s}", (0, 0, 0)))
-        self.lengths = {b: np.linalg.norm(self.K[b] - self.K[PARENT[b]]) for b in self.K if b in PARENT}
+        def cross(t):
+            return np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]])
 
-    def knee(self, old, root, a, b, c, goal, hint):
-        """Where the middle joint of a limb lies that keeps its lengths."""
-        start = at(root, old[a])
-        upper, lower = np.linalg.norm(old[b] - old[a]), np.linalg.norm(old[c] - old[b])
-        return bent(start, goal, upper, lower, at(root, old[b]) + np.asarray(hint, float), c)
+        def loss(c, f, g):
+            """The least that shows when place c is drawn into a neighbour, and which."""
+            at_ = (g == c).any(1)
+            ring, corners = g[at_], f[at_]
+            near, times = np.unique(ring[ring != c], return_counts=True)
+            if not len(ring) or (times != 2).any():
+                return np.inf, 0
+            old, best = cross(ring), (np.inf, 0)
+            own = {int(q) for q in corners[ring == c]}
+            for d in near.tolist():
+                on = (ring == d).any(1)
+                # Along a seam each side of it needs a corner of its own to go to.
+                if own != {int(q) for q in corners[on][ring[on] == c]}:
+                    continue
+                new = cross(np.where(ring == c, d, ring)[~on])
+                size = np.linalg.norm(old[~on], axis=1) * np.linalg.norm(new, axis=1)
+                if len(new) and ((new * old[~on]).sum(1) > .35 * size).all():
+                    lost = np.abs(unit(old) @ (p[d] - p[c])).max() * np.sqrt(np.linalg.norm(old, axis=1).sum()) + .02 * np.linalg.norm(p[d] - p[c])
+                    best = min(best, (round(float(lost), 6), d))
+            return best
+        for piece, most in wanted.items():
+            mine = np.flatnonzero(self.part[level] == piece)
+            f = skin.f[mine].copy()
+            alive = np.ones(len(f), bool)
+            costs = {c: loss(c, f, place[f]) for c in np.unique(place[f]).tolist()}
+            while alive.sum() > most:
+                (cost, d), c = min((v, k) for k, v in costs.items())
+                if cost == np.inf:
+                    break
+                g = place[f]
+                hit = alive & (g == c).any(1)
+                touched = np.unique(g[hit]).tolist()
+                to = {int(f[t][g[t] == c][0]): int(f[t][g[t] == d][0]) for t in np.flatnonzero(hit & (g == d).any(1))}
+                for q, r in to.items():
+                    f[f == q] = r
+                g = place[f]
+                alive &= (g[:, 0] != g[:, 1]) & (g[:, 1] != g[:, 2]) & (g[:, 2] != g[:, 0])
+                del costs[c]
+                for q in touched:
+                    if q != c:
+                        costs[q] = loss(q, f[alive], g[alive])
+            skin.f[mine] = f
+            keep = np.ones(len(skin.f), bool)
+            keep[mine[~alive]] = False
+            skin.f, self.part[level] = skin.f[keep], self.part[level][keep]
 
-    def trunk(self, key, J=None):
-        J = J or self.J
-        m, whole = {}, np.eye(3)
-        waist, head = np.radians(key.get("waist", (0, 0, 0))), np.radians(key.get("head", (0, 0, 0)))
-        turns = {"pelvis": np.radians(key.get("hips", (0, 0, 0)))} | {f"spine_0{i}": waist / 3 for i in (1, 2, 3)}
-        turns |= {"neck_01": head * 0.4, "Head": head * 0.6}
-        for b in TRUNK:
-            whole = turned(np.asarray(turns[b], float)) @ whole
-            m[b] = about(whole, J[b], J[b] + np.asarray(key.get("shift", (0, 0, 0)), float) if b == "pelvis" else at(m[PARENT[b]], J[b]))
-        return m
+    def settle(self, move=True):
+        """Clear the corners that nothing uses, and push the old scraps of paint together, so that the rest of the sheet is free. Scraps that
+        already lie close, some inside others, can stay where they are."""
+        sheet = self.pack.sheet
+        h, w = sheet.shape[:2]
+        scraps = []
+        for skin, *_ in self.levels:
+            keep, f = np.unique(skin.f, return_inverse=True)
+            skin.v, skin.h, skin.f = skin.v[keep], skin.h[keep], f.reshape(-1, 3)
+            uv = skin.v['uv'] / 65535. * [w, h] - .5
+            if not move:
+                scraps += uv[skin.f].tolist()
+                continue
+            name = np.unique(skin.v['uv'], axis=0, return_inverse=True)[1].ravel()
+            g, low = name[skin.f], np.arange(name.max() + 1)
+            while True:
+                new = low.copy()
+                np.minimum.at(new, g, low[g].min(1, keepdims=True).repeat(3, 1))
+                new = new[new]
+                if (new == low).all():
+                    break
+                low = new
+            of = low[name]
+            for k in np.unique(of):
+                mine = np.flatnonzero(of == k)
+                lo = np.maximum(np.floor(uv[mine].min(0)).astype(int) - 2, 0)
+                hi = np.minimum(np.ceil(uv[mine].max(0)).astype(int) + 3, [w, h])
+                scraps.append((skin, mine, lo, hi - lo))
+        if not move:
+            mask = Image.new('L', (w, h))
+            for a, b, c in scraps:
+                ImageDraw.Draw(mask).polygon([*map(tuple, (a, b, c))], 1, 1)
+            self.used = np.asarray(mask) > 0
+            for axis in (0, 1) * 3:  # The paint runs a few texels past each scrap.
+                self.used = self.used | np.roll(self.used, 1, axis) | np.roll(self.used, -1, axis)
+            return
+        scraps.sort(key=lambda s: (-s[3][1], -s[3][0], s[2][1], s[2][0]))
+        old = sheet.copy()
+        # A skyline: each scrap goes as high up as it fits, tallest first.
+        top, self.used = np.zeros(w, int), np.zeros((h, w), bool)
+        for skin, mine, lo, (wide, high) in scraps:
+            under = np.lib.stride_tricks.sliding_window_view(top, wide)
+            rest = under.max(1)
+            x = int((rest * wide * 2 - under.sum(1)).argmin())
+            y = int(rest[x])
+            if y + high > h:
+                raise SystemExit(f'{self.pack.unit}: the old paint does not fit')
+            sheet[y:y + high, x:x + wide] = old[lo[1]:lo[1] + high, lo[0]:lo[0] + wide]
+            skin.v['uv'][mine] = np.clip(np.rint(skin.v['uv'][mine] + (np.array([x, y]) - lo) / [w, h] * 65535), 0, 65535)
+            top[x:x + wide] = y + high
+            self.used[y:y + high, x:x + wide] = True
 
-    def grip(self, s, q, d, chest):
-        """Where a hand goes that holds a shaft at q along d: its wrist turns towards its own arm."""
-        q0, d0, w0, aim, _ = self.hold[s]
-        d = unit(d)
-        w = perp(at(chest, self.K[f"upperarm_{s}"]) + chest[:, :3] @ aim - q, d)
-        turn = np.stack([d, w, np.cross(d, w)], 1) @ np.stack([d0, w0, np.cross(d0, w0)], 1).T
-        return about(turn, q0, q)
+    def patch(self, name, w, h, paint):
+        """`paint(u, v)` gives the colours of a new patch, u and v from 0 to 1 across and down it."""
+        if name in self.boxes:
+            return self.boxes[name]
+        S = np.pad(np.cumsum(np.cumsum(self.used, 0), 1), ((1, 0), (1, 0)))
+        free = np.argwhere(S[h:, w:] - S[:-h, w:] - S[h:, :-w] + S[:-h, :-w] == 0)
+        if not len(free):
+            raise SystemExit(f'{self.pack.unit}: no room for {name} ({w} x {h}), {1 - self.used.mean():.0%} is free')
+        y, x = free[0]
+        self.used[y:y + h, x:x + w] = True
+        v, u = np.mgrid[0:h, 0:w].astype(float)
+        u, v = np.clip((u - 2.5) / (w - 6), 0, 1), np.clip((v - 2.5) / (h - 6), 0, 1)
+        self.pack.sheet[y:y + h, x:x + w] = np.clip(paint(u, v), 0, 1)
+        self.boxes[name] = x, y, w, h
+        return self.boxes[name]
 
-    def pose(self, key, hands, things, name=""):
-        """One row. `hands` gives for each side a function of the trunk's bones and of `things`, the other bones' matrices."""
-        m = self.trunk(key, self.K)
-        for s in "lr":
-            foot, toe = self.K[f"foot_{s}"], self.toe[s]
-            ball = np.r_[foot[:2] + toe[:2] * 2.6, STONE]
-            lift = about(turned(np.radians(-float(np.ravel(key.get(f"heel_{s}", 0))[0])) * np.cross(toe, Z)), ball, ball)
-            turn = turned(np.radians(np.asarray(key.get(f"tilt_{s}", (0, 0, 0)), float)))
-            m[f"foot_{s}"] = after(about(turn, foot, foot + np.asarray(key.get(f"foot_{s}", (0, 0, 0)), float)), lift)
-        return self.row(m, key, hands, things, name)
-
-    def row(self, m, key, hands, things, name=""):
-        """The limbs for a trunk and feet, and all of it as a row of matrices. With `ahead` in the key, his knees bend the way his toes
-        point as seen from his hips, however far he leans or lifts a foot. Without it a knee can bend backwards there."""
-        for s in "lr":
-            knee = np.asarray(key.get(f"knee_{s}", (0, 0, 0)), float) + m["pelvis"][:, :3] @ self.toe[s] * float(np.ravel(key.get("ahead", 0))[0])
-            self.limb(m, "pelvis", f"thigh_{s}", f"calf_{s}", f"foot_{s}", knee, name)
-        things = {b: (f(m) if callable(f) else f) for b, f in things.items()}
-        for s in "lr":
-            m[f"hand_{s}"] = hands[s](m, things)
-            self.limb(m, "spine_03", f"upperarm_{s}", f"lowerarm_{s}", f"hand_{s}", key.get(f"elbow_{s}", (0, 0, 0)), name)
-        row = np.tile(np.eye(3, 4), (self.bones, 1, 1))
-        for b, new in [*((B[b], new) for b, new in m.items()), *things.items()]:
-            row[b] = new
-        return row
-
-    def march(self, make):
-        """The old pack's walk on these joints: trunk and feet as they went, arms and what they hold by `make(trunk and feet)`."""
-        rows = []
-        for old in self.was:
-            m = {}
-            for b in TRUNK:
-                place = at(old[B[b]], self.J[b]) + self.K[b] - self.J[b] if b == "pelvis" else at(m[PARENT[b]], self.K[b])
-                m[b] = about(old[B[b], :, :3], self.K[b], place)
-            m |= {f"foot_{s}": old[B[f"foot_{s}"]] for s in "lr"}
-            rows.append(make(m))
-        return np.array(rows)
-
-    def free(self, s, m, to, turn=(0, 0, 0)):
-        """A hand held in the air, or on his own body: its hold at a place of the standing figure, carried by the chest."""
-        q = self.hold[s][0]
-        return after(m["spine_03"], about(turned(np.radians(np.asarray(turn, float))), q, np.asarray(to, float)))
-
-    def limb(self, m, root, a, b, c, hint, name):
-        K, r = self.K, m[root][:, :3]
-        start, goal = at(m[root], K[a]), at(m[c], K[c])
-        reach = self.lengths[b] + self.lengths[c]
-        over = np.linalg.norm(goal - start) - 0.999 * reach
-        if over > 0:
-            self.short.append((c, name, round(over, 2)))
-            goal = goal + unit(start - goal) * over
-        mid = bent(start, goal, self.lengths[b], self.lengths[c], at(m[root], K[b]) + np.asarray(hint, float), c)
-        one = onto(unit(r @ (K[b] - K[a])), unit(mid - start)) @ r
-        two = onto(unit(one @ (K[c] - K[b])), unit(goal - mid)) @ one
-        # The forearm takes half of what the hand is rolled about it.
-        way = unit(goal - mid)
-        roll = angle(m[c][:, :3] @ two.T) @ way
-        if a.startswith("upperarm"):
-            if self.rolled is not None:  # Past half a turn it goes on, and doesn't start again from the other side.
-                roll += 2 * np.pi * np.round((self.rolled.get(a, roll) - roll) / (2 * np.pi))
-                self.rolled[a] = roll
-            two = turned(way * np.clip(roll, -1.6, 1.6) * 0.5) @ two
-        m[a], m[b] = about(one, K[a], start), about(two, K[b], mid)
-
-    def clip(self, count, keys, make, steady=False):
-        """Rows between keyed poses. `keys` maps a channel to {share: value}; `make` turns the values at one share into a row.
-        `steady`: a forearm goes on from its roll in the row before. A strike does without, as roll.py mends the arms there."""
-        self.rolled = {} if steady else None
-        t = np.linspace(0, 1, count)
-        tracks = {n: pchip(list(k), np.array([np.atleast_1d(np.asarray(v, float)) for v in k.values()]), t) for n, k in keys.items()}
-        return np.array([make(float(x), {n: v[i] for n, v in tracks.items()}) for i, x in enumerate(t)])
-
-    # Laying parts.
-
-    def shares_at(self, limb, t):
-        """The shares of one place on a limb, for a plate that goes stiffly with it."""
-        return limb.shares(np.array([t]))[0]
-
-    def grid(self, patch, P, hang, paint=None, size=None, inside=None, gloss=0, us=None, vs=None, double=False, owner=0):
-        """A skin over rows and columns of places. `hang` is a bone, or shares of the bones for each place."""
+    def grid(self, level, P, box, hold, us=None, vs=None, inside=None, flip=False, open_=118, gloss=0, part=(0, 0, 1, 1)):
+        """A skin over rows by columns of places. It faces away from `inside`: a place, or one for each row. `hold` is a bone, or a
+        list of (bone, its share at each corner). `part` is the piece of the patch that it takes: left, top, wide, high."""
         P = np.asarray(P, float)
         r, c = P.shape[:2]
-        us, vs = np.linspace(0, 1, c) if us is None else np.asarray(us, float), np.linspace(0, 1, r) if vs is None else np.asarray(vs, float)
-        if patch not in self.patches:
-            if size is None:
-                size = np.linalg.norm(np.diff(P, axis=1), axis=2).sum(1).max(), np.linalg.norm(np.diff(P, axis=0), axis=2).sum(0).max()
-            self.patches[patch] = dict(size=size, paint=paint, shade=None)
-        p, uv = P.reshape(-1, 3), np.stack(np.meshgrid(us, vs), -1).reshape(-1, 2)
-        if np.isscalar(hang):
-            shares = np.zeros((len(p), self.bones))
-            shares[:, hang] = 1
-        else:
-            shares = np.broadcast_to(hang, (r, c, self.bones)).reshape(-1, self.bones)
+        us, vs = np.linspace(0, 1, c) if us is None else np.asarray(us), np.linspace(0, 1, r) if vs is None else np.asarray(vs)
+        v = np.zeros(r * c, CORNER)
+        v['p'] = P.reshape(-1, 3)
+        x, y, w, h = box
+        u, q = np.meshgrid(part[0] + us * part[2], part[1] + vs * part[3])
+        v['uv'] = np.rint(np.stack([x + 3 + u.ravel() * (w - 6), y + 3 + q.ravel() * (h - 6)], 1) / self.pack.sheet.shape[1::-1] * 65535)
         j = np.arange(r * c).reshape(r, c)
-        a, b, d, e = j[:-1, :-1].ravel(), j[:-1, 1:].ravel(), j[1:, :-1].ravel(), j[1:, 1:].ravel()
+        a, b, d, e = (k.ravel() for k in (j[:-1, :-1], j[:-1, 1:], j[1:, :-1], j[1:, 1:]))
         f = np.concatenate([np.stack([a, b, d], 1), np.stack([b, e, d], 1)])
+        p = v['p'].astype(float).round(4)
         n = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
-        keep = np.linalg.norm(n, axis=1) > 1e-7
+        keep = np.linalg.norm(n, axis=1) > 1e-6
         f, n = f[keep], n[keep]
-        g = np.unique(p.round(4), axis=0, return_inverse=True)[1].ravel()
+        g = np.unique(p, axis=0, return_inverse=True)[1].ravel()
         total = np.zeros((g.max() + 1, 3))
         for k in range(3):
             np.add.at(total, g[f[:, k]], n)
         n = unit(total[g])
-        away = p - (p.mean(0) if inside is None else np.broadcast_to(np.asarray(inside, float), P.shape).reshape(-1, 3))
-        if (n * away).sum() < 0:
+        mid = p.mean(0) if inside is None else np.repeat(np.asarray(inside, float), c, 0) if np.ndim(inside) == 2 else np.asarray(inside, float)
+        if ((n * (p - mid)).sum() < 0) != flip:
             n = -n
         else:
-            f = f[:, ::-1]  # In these axes a triangle's cross product points inward.
-        part = Part(patch, p, n, uv, shares, f, gloss, (r, c, us, vs), owner)
-        self.parts.append(part)
-        if double:
-            self.parts.append(Part(patch, p - n * 0.05, -n, uv, shares, f[:, ::-1], gloss, None, owner))
-        return part
+            f = f[:, ::-1]  # In these axes a side's cross product points inward.
+        v['n'] = np.rint(127 * n)
+        v['open'] = np.broadcast_to(np.asarray(open_, float).reshape(-1, 1) if np.ndim(open_) == 1 else open_, (r, c)).ravel()
+        v['extra'][:, 1] = gloss
+        s = Skin(v, f, held(r * c, hold))
+        used, f = np.unique(s.f, return_inverse=True)
+        s = Skin(s.v[used], f.reshape(-1, 3), s.h[used])
+        self.levels[level].append(s)
+        return s
 
-    def tube(self, patch, limb, ts, r, many, paint=None, hang=None, gloss=0, size=None, vs=None, double=False):
-        """A sleeve, a hose or a plate round a limb."""
-        ts = np.asarray(ts, float)
-        P, mid = limb.ring(ts, r, many)
-        shares = limb.shares(ts)[:, None].repeat(P.shape[1], 1) if hang is None else hang
-        return self.grid(patch, P, shares, paint, size, mid[:, None], gloss, vs=(ts - ts[0]) / (ts[-1] - ts[0]) if vs is None else vs, double=double)
+    def tube(self, level, line, wide, deep, side, sides, box, hold, turn=0., power=2., caps=1, **more):
+        """A skin round a line: half its width along `side` and half its depth across that, at each place. `caps` closes it: at its end (1), its start (-1),
+        both (True) or neither (None)."""
+        line = np.asarray(line, float)
+        a, b, way = frames(line, side)
+        t = np.linspace(0, TAU, sides + 1) + turn
+        t[-1] = t[0]
+        c, s = np.cos(t), np.sin(t)
+        bulge = (np.abs(c) ** power + np.abs(s) ** power) ** (-1 / power) if power != 2 else np.ones(len(t))
+        wide, deep = (np.broadcast_to(np.asarray(q, float), len(line)) for q in (wide, deep))
+        P = line[:, None] + (wide[:, None] * c * bulge)[..., None] * a[:, None] + (deep[:, None] * s * bulge)[..., None] * b[:, None]
+        far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+        vs = np.asarray(more.pop('vs', far / far[-1]), float)
+        mid = line
+        if caps:
+            for k, d in ((0, -1), (-1, 1)):
+                if caps is True or caps == d:
+                    end, join = np.repeat(line[[k]] + d * way[k] * min(wide[k], deep[k]) * .45, sides + 1, 0)[None], (lambda x, y: np.concatenate([x, y][::d]))
+                    P, vs, mid = join(P, end), join(vs, vs[[k]]), join(mid, line[[k]])
+                    if not np.isscalar(hold):
+                        hold = [(o, join(np.asarray(q), np.asarray(q)[[k]])) for o, q in hold]
+        if not np.isscalar(hold):
+            hold = [(o, np.repeat(np.asarray(q, float), sides + 1)) for o, q in hold]
+        return self.grid(level, P, box, hold, vs=vs, inside=mid, **more)
 
-    def rod(self, patch, points, radii, many, hang, paint=None, gloss=0, up=None, size=None, vs=None):
-        """A bar along a line of places. Each radius is one number, or two for a flat bar: across, and along `up`."""
-        p = np.asarray(points, float)
-        r = np.asarray(radii, float)
-        r = r if r.ndim == 2 else np.stack([r, r], 1)
-        way = unit(np.gradient(p, axis=0))
-        up = perp(np.asarray(up, float), way[0]) if up is not None else perp(Z if abs(way[0][2]) < 0.9 else Y, way[0])
-        a, rows = round_(many) + (np.pi / 4 if many == 4 else 0), []
-        for i, w in enumerate(way):
-            up = perp(up, w)
-            side = np.cross(w, up)
-            rows.append(p[i] + r[i, :1] * np.cos(a)[:, None] * side + r[i, 1:] * np.sin(a)[:, None] * up)
-        far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
-        return self.grid(patch, np.array(rows), hang, paint, size, p[:, None], gloss, vs=far / far[-1] if vs is None else vs)
-
-    def shell(self, patch, rows, many, paint, hang=None, gloss=0, power=2.25, shape=None, vs=None, size=None, half=None, lift=None, drop=4.2):
-        """A trunk round the spine from rows of (height, half width, ahead, behind). Column 0 is his back, the middle his front.
-        It goes wholly with his thighs from `drop` below his hips."""
-        rows = np.asarray(rows, float)
-        a = round_(many) if half is None else np.linspace(-half, half, many + 1)
-        c, s = np.cos(a), np.sin(a)
-        bulge = (np.abs(c) ** power + np.abs(s) ** power) ** (-1 / power)
-        mid, side, ahead = self.spine(rows[:, 0])
-        P = np.empty((len(rows), many + 1, 3))
-        for i, (z, wide, front, back) in enumerate(rows):
-            far = np.where(c > 0, front, back)
-            q = mid[i] + (wide * s * bulge)[:, None] * side[i] + (far * c * bulge)[:, None] * ahead[i]
-            q[:, 2] = z
-            P[i] = q
-        if shape is not None:
-            P = shape(P, a, rows[:, 0], mid)
-        if lift is not None:
-            P = lift(P)
-        shares = self.upright(P, drop=drop) if hang is None else hang
-        return self.grid(patch, P, shares, paint, size, mid[:, None], gloss, vs=vs)
-
-    def spine(self, z):
-        """The middle of the trunk at a height, and which way is left and ahead there."""
-        K, z = self.K, np.asarray(z, float)
-        names = TRUNK[:6]
-        up = [K[b][2] for b in names]
-        mid = np.stack([np.interp(z, up, [K[b][k] for b in names]) for k in (0, 1)] + [z], -1)
-        hips, chest = unit((K["thigh_l"] - K["thigh_r"]) * [1, 1, 0]), unit((K["upperarm_l"] - K["upperarm_r"]) * [1, 1, 0])
-        t = step(z, up[0], K["spine_03"][2] + 1)[:, None]
-        side = unit(hips * (1 - t) + chest * t)
-        return mid, side, np.stack([-side[:, 1], side[:, 0], 0 * z], -1)
-
-    def upright(self, P, legs=0.95, drop=4.2):
-        """Shares of the trunk by height; below the hips each side goes with its own leg."""
-        K, z = self.K, P[..., 2]
-        out = np.zeros((*z.shape, self.bones))
-        above = np.ones_like(z)
-        for b, a in (("spine_03", "spine_02"), ("spine_02", "spine_01"), ("spine_01", "pelvis")):
-            k = step(z, K[b][2] - 1.0, K[b][2] + 1.0)
-            out[..., B[b]] = above * k
-            above = above * (1 - k)
-        hip = K["pelvis"][2]
-        d = legs * step(hip - z, -0.5, drop)
-        left = step((P - (K["thigh_l"] + K["thigh_r"]) / 2) @ unit(K["thigh_l"] - K["thigh_r"]), -2.2, 2.2)
-        out[..., B["pelvis"]] = above * (1 - d)
-        out[..., B["thigh_l"]], out[..., B["thigh_r"]] = above * d * left, above * d * (1 - left)
+    def over(self, part, places, off=.12, ahead=1):
+        """Places brought to `off` before an old piece of the near copy as seen from straight in front, or from behind with `ahead` -1."""
+        body = self.levels[0][0]
+        a, b, c = (body.v['p'][body.f[self.part[0] == part]].astype(float)[:, k] for k in range(3))
+        out = np.array(places, float)
+        whole = (b[:, 0] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (b[:, 2] - a[:, 2]) * (c[:, 0] - a[:, 0])
+        whole = np.where(np.abs(whole) < 1e-9, np.inf, whole)
+        for p in out:
+            q = ((p[0] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (p[2] - a[:, 2]) * (c[:, 0] - a[:, 0])) / whole
+            r = ((b[:, 0] - a[:, 0]) * (p[2] - a[:, 2]) - (b[:, 2] - a[:, 2]) * (p[0] - a[:, 0])) / whole
+            on = (q >= 0) & (r >= 0) & (q + r <= 1)
+            if on.any():
+                p[1] = ahead * ((ahead * (a[:, 1] + q * (b[:, 1] - a[:, 1]) + r * (c[:, 1] - a[:, 1])))[on].max() + off)
         return out
 
-    def clear(self, P, mid, legs, room=0.35):
-        """Push a skirt out over the thighs under it, no farther at the bottom than it needs."""
-        q = np.concatenate([l.ring(np.linspace(0.05, 1.15, 23), r, 16)[0].reshape(-1, 3) for l, r in legs])
-        out = P.copy()
-        for i in range(len(P)):
-            near = q[np.abs(q[:, 2] - P[i, 0, 2]) < 1.0]
-            d, e = P[i, :, :2] - mid[i, :2], near[:, :2] - mid[i, :2]
-            a, far = np.arctan2(d[:, 1], d[:, 0]), np.linalg.norm(d, axis=1)
-            b, reach = np.arctan2(e[:, 1], e[:, 0]), np.linalg.norm(e, axis=1)
-            want = far.copy()
-            for k in range(len(a)):
-                off = np.abs(np.angle(np.exp(1j * (b - a[k]))))
-                want[k] = max(far[k], ((reach + room) * np.cos(np.minimum(off, 1.2)))[off < 0.7].max(initial=0))
-            out[i, :, :2] = mid[i, :2] + d * (want / far)[:, None]
+    def like(self, skin, part, level=0):
+        """A new skin moves as the nearest corner of an old piece does."""
+        body = self.levels[level][0]
+        k = np.unique(body.f[self.part[level] == part])
+        skin.h = body.h[k][((skin.v['p'][:, None] - body.v['p'][k][None]) ** 2).sum(2).argmin(1)].copy()
+        return skin
+
+    def light(self, names, much=.2, dark=None):
+        """Bake a light from above into some new patches, by the way that the near copy faces there. `dark(places)` darkens by up to 1."""
+        p, level = self.pack, p_level(self)
+        for name in names:
+            x, y, w, h = self.boxes[name]
+            on = (level['x'] >= x) & (level['x'] < x + w) & (level['y'] >= y) & (level['y'] < y + h)
+            k = 1 + much * level['n'][on, 2] - (0 if dark is None else dark(level['p'][on]))
+            spot = level['y'][on], level['x'][on]
+            p.sheet[spot] = np.clip(p.sheet[spot] * k[:, None], 0, 1)
+
+    def counts(self):
+        return [sum(len(s.f) for s in level) for level in self.levels]
+
+    def finish(self):
+        """Back into the pack."""
+        v, f, h, base, first, listed = [], [], [], 0, 0, []
+        for level in self.levels:
+            n = 0
+            corners, sides = base, first
+            for s in level:
+                v.append(s.v), h.append(s.h), f.append(s.f + n)
+                n += len(s.v)
+                first += 3 * len(s.f)
+            base += n
+            listed.append({'corners': [corners, n], 'indices': [sides, first - sides]})
+        p = self.pack
+        p.v, p.skin, p.i = np.concatenate(v), np.concatenate(h), np.concatenate(f).ravel()
+        p.levels[:] = listed
+        p.bone = p.skin[np.arange(len(p.skin)), p.skin[:, 4:].argmax(1)]
+
+
+def p_level(fig):
+    return fig.pack.texels(0)
+
+
+def held(n, hold):
+    """The bones' shares in bytes, four at most."""
+    out = np.zeros((n, 8), 'u1')
+    if np.isscalar(hold):
+        out[:, 0], out[:, 4] = hold, 255
         return out
+    bone = np.array([b for b, _ in hold])
+    s = np.stack([np.broadcast_to(np.asarray(q, float).ravel(), n) for _, q in hold], 1)
+    if s.shape[1] < 4:
+        bone, s = np.r_[bone, [0] * (4 - len(bone))], np.c_[s, np.zeros((n, 4 - s.shape[1]))]
+    best = np.argsort(-s, 1, kind='stable')[:, :4]
+    s = np.take_along_axis(s, best, 1)
+    s = np.floor(255 * s / s.sum(1, keepdims=True) + 1e-6)
+    s[:, 0] += 255 - s.sum(1)
+    out[:, :4], out[:, 4:] = np.where(s > 0, bone[best], 0), s
+    return out
 
-    def fist(self, s, level, paint, back, gloss=0, bone=None):
-        """A hand closed round what it holds: the back of the hand, four fingers and the thumb over them."""
-        q, d, w, _, thick = self.hold[s]
-        n = np.cross(d, w) * (1 if s == "l" else -1)
-        bone = B[f"hand_{s}"] if bone is None else bone
-        r = thick + 0.27
 
-        def spot(turn, far, along):  # Round the shaft from the wrist over the back of the hand.
-            t = np.radians(turn)
-            return q + np.multiply.outer(np.cos(t) * far, w) + np.multiply.outer(np.sin(t) * far, n) + np.multiply.outer(along, d)
+# --- Limbs and hands ---------------------------------------------------------------------------------------------------------------
 
-        many = (4, 1, 1)[level]
-        turns = np.array([(118, 150, 185, 222, 262, 300, 330), (118, 160, 215, 270, 325), (118, 215, 320)][level], float)
-        for i in range(many):
-            along = (i - (many - 1) / 2) * -0.6 + 0.05
-            far = r + 0.1 * np.cos(np.radians(turns - 160)) * (turns < 230)
-            across = 0.31 - 0.03 * (i == 3) if many == 4 else 1.22
-            P, mids = [], spot(turns, far, np.full(len(turns), along))
-            ring = round_((6, 6, 4)[level]) + (np.pi / 4 if level == 2 else 0)
-            for k, t in enumerate(turns):
-                out = unit(np.cos(np.radians(t)) * w + np.sin(np.radians(t)) * n)
-                end = 0.72 if k == len(turns) - 1 else 1
-                P.append(mids[k] + (np.cos(ring)[:, None] * out * 0.3 + np.sin(ring)[:, None] * d * across) * end)
-            P.append(np.repeat(mids[-1:], len(ring), 0))
-            self.grid(f"finger_{s}", np.array(P), bone, paint, (1.9, 4.6), mids[[*range(len(turns)), -1]][:, None], gloss)
-        # The back of the hand, from the wrist to the knuckles.
-        turns = np.array([(8, 40, 85, 122), (8, 60, 122), (8, 122)][level], float)
-        far = np.array([(thick + 1.9, thick + 1.05, thick + 0.55, thick + 0.36), (thick + 1.9, thick + 0.8, thick + 0.36), (thick + 1.9, thick + 0.4)][level])
-        wide = np.array([(0.78, 1.0, 1.2, 1.24), (0.78, 1.1, 1.24), (0.78, 1.24)][level])
-        deep = np.array([(0.62, 0.55, 0.42, 0.34), (0.62, 0.5, 0.34), (0.62, 0.34)][level])
-        mids = spot(turns, far, np.full(len(turns), 0.03))
-        ring, P = round_((8, 6, 4)[level]), []
-        way = unit(np.gradient(mids, axis=0))
-        for k in range(len(turns)):
-            out = np.cross(d, way[k])
-            P.append(mids[k] + np.cos(ring)[:, None] * out * deep[k] + np.sin(ring)[:, None] * d * wide[k])
-        P.append(np.repeat(mids[-1:], len(ring), 0))
-        self.grid(f"back_{s}", np.array(P), bone, back, (3.4, 3.4), mids[[*range(len(turns)), -1]][:, None], gloss)
+def limb(fig, level, joints, bones, stations, rows, sides, box, side, above=None, below=None, soft=1.5, folds=None, **more):
+    """A sleeve, an arm or a leg from its first joint to its last with a rounded middle one. `stations` lists (share of the way, 1 at
+    the middle joint and 2 at the last; half its width along `side`; half its depth). `above` and `below` are bones that take part at its ends.
+    `folds(share, angle)` pushes the skin out."""
+    a, b, c = (np.asarray(j, float) for j in joints)
+    q = np.array(stations, float)
+    t = np.interp(np.linspace(0, 1, rows), *spread(q, a, b, c))
+    one, two = np.linalg.norm(b - a), np.linalg.norm(c - b)
+
+    def place(t):
+        p = np.where(t[:, None] < 1, a + (b - a) * t[:, None], b + (c - b) * (t[:, None] - 1))
+        # Round the corner off over about its own thickness.
+        r = min(.3 * min(one, two), 1.5)
+        near = np.where(t < 1, (1 - t) * one, (t - 1) * two)
+        k = np.clip(1 - near / r, 0, 1) ** 2 * r * .25
+        return p + k[:, None] * (unit(a - b) + unit(c - b))
+    line = place(t)
+    wide, deep = np.interp(t, q[:, 0], q[:, 1]), np.interp(t, q[:, 0], q[:, 2])
+    away = np.where(t < 1, (t - 1) * one, (t - 1) * two)
+    low = step(away, -soft, soft)
+    hold = [(bones[0], 1 - low), (bones[1], low)]
+    if above is not None:
+        top = .5 * (1 - step(t * one, 0, 2.2))
+        hold = [(o, s * (1 - top)) for o, s in hold] + [(above, top)]
+    if below is not None:
+        end = .5 * step(t, 2 - 1.1 / two, 2)
+        hold = [(o, s * (1 - end)) for o, s in hold] + [(below, end)]
+    s = fig.tube(level, line, wide, deep, side, sides, box, hold, vs=(t - t[0]) / (t[-1] - t[0]), **more)
+    if folds and level < 2:
+        # Folds push each corner along its own direction.
+        far = np.linalg.norm(s.v['p'][:, None] - line[None], axis=2).argmin(1)
+        out = s.v['p'] - line[far]
+        x, y, _ = frames(line, side)
+        angle = np.arctan2((out * y[far]).sum(1), (out * x[far]).sum(1))
+        s.v['p'] += unit(out) * folds(t[far], angle)[:, None]
+    return s
+
+
+def spread(q, a, b, c):
+    """Rows lie closer round the middle joint: how far along the rows each share comes."""
+    t = np.linspace(q[0, 0], q[-1, 0], 200)
+    long = np.where(t < 1, np.linalg.norm(b - a), np.linalg.norm(c - b))
+    dense = 1 + 1.6 * np.exp(-((t - 1) * long / 1.3) ** 2)
+    far = np.r_[0, np.cumsum((dense * long)[1:])]
+    return far / far[-1], t
+
+
+class Hand:
+    """A hand in its own measures: `ahead` runs from the wrist to the knuckles, `up` to the thumb's side, `back` out of the back of the hand.
+    A closed one has the middle of what it holds at `grip`. One unit is 4.6 cm."""
+
+    def __init__(self, left, grip, ahead, up, radius=.35, size=1., curl=None, spread_=0.):
+        self.left, self.s, self.r, self.curl, self.fan = left, size, radius / size, curl, spread_
+        self.up = unit(up)
+        self.ahead = across(np.asarray(ahead, float), self.up)
+        self.back = np.cross(self.up, self.ahead) * (-1 if left else 1)
+        self.grip = np.asarray(grip, float)
+
+    def at(self, x, y, z):
+        x, y, z = np.broadcast_arrays(*(np.asarray(q, float) for q in (x, y, z)))
+        return self.grip + self.s * (x[..., None] * self.ahead + y[..., None] * self.up + z[..., None] * self.back)
+
+    @property
+    def wrist(self):
+        return self.at(-2.0, -.05, .45 * self.r + .25)
+
+    def finger(self, k, n):
+        """The line of finger k, the first being the index."""
+        y, thick, long = [(.74, .30, .95), (.25, .31, 1.), (-.24, .30, .96), (-.69, .26, .82)][k]
+        R = self.r + .27
+        if self.curl is None:
+            turn = np.radians(np.linspace(74, 74 - 218 * min(1, .62 + .16 / self.r * .8) * long, n))
+            x, z = R * 1.06 * np.cos(turn) + .10, R * np.sin(turn)
+            x += .10 * np.cos(turn)
+            ys = np.full(n, y)
+        else:
+            bones = np.array([.92, .62, .46]) * long
+            way = np.radians(np.cumsum(self.curl))
+            x = np.r_[.25, .25 + np.cumsum(bones * np.cos(way))]
+            z = np.r_[R, R - np.cumsum(bones * np.sin(way))]
+            q = curve(np.c_[x, x * 0, z], n)
+            x, z = q[:, 0], q[:, 2]
+            ys = y + self.fan * (y + .1) * np.linspace(0, 1, n)
+        return self.at(x, ys, z), thick * self.s
+
+    def make(self, fig, level, box, bone):
+        """`box` is the patch from `hand_paint`: the back and palm on its left half, a finger on the right."""
+        s, zp = self.s, self.r + .30
+        many = [4, 0, 0][level]
+        rows = [6, 3, 2][level]
+        # Wrist, heel of the hand, knuckles: ahead, half width, half depth, how far to the thumb's side, height over the grip.
+        q = np.array([(-2.35, .56, .43, -.05, .45 * self.r + .22), (-1.9, .60, .45, -.05, .45 * self.r + .28), (-1.35, .84, .44, .0, zp * .82),
+                      (-.6, .99, .38, .02, zp * .97), (.1, 1.0, .33, .02, zp), (.42, .90, .20, .02, zp - .10)])
+        x = np.linspace(-2.35, .42, rows)
+        w, d, y, z = (np.interp(x, q[:, 0], q[:, k]) for k in range(1, 5))
+        fig.tube(level, self.at(x, y, z), w * s, d * s, self.up, [10, 6, 4][level], box, bone, turn=np.pi / 2, power=2.4, part=(0, 0, .5, 1))
+        if many:
+            for k in range(4):
+                line, thick = self.finger(k, 6)
+                taper = np.array([.96, 1.04, .99, 1.0, .94, .76]) * thick
+                fig.tube(level, line, taper * .96, taper, self.up, 5, box, bone, turn=np.pi / 2, part=(.5, 0, .25, 1))
+        else:
+            n = [0, 4, 3][level]
+            line = np.mean([self.finger(k, n)[0] for k in range(4)], 0)
+            fig.tube(level, line, .97 * s, .29 * s, self.up, [0, 4, 3][level], box, bone, turn=np.pi / 2, power=3, part=(.75, 0, .25, 1))
         if level < 2:
-            turns = np.array([(10, -35, -80, -120, -150), (10, -70, -145)][level], float)
-            far = np.array([(thick + 1.15, thick + 0.75, thick + 0.45, thick + 0.55, thick + 0.6), (thick + 1.15, thick + 0.5, thick + 0.6)][level])
-            mids = spot(turns, far, np.linspace(0.75, 1.15, len(turns)))
-            self.rod(f"thumb_{s}", np.r_[mids, mids[-1:] + unit(mids[-1:] - mids[-2:-1]) * 0.18], np.r_[np.linspace(0.42, 0.31, len(turns)), 0.08], (6, 5)[level], bone, paint, gloss, size=(1.9, 3.2))
-
-    def shoe(self, s, level, paint, wide=1.35, toe=(1.0, 0.62), long=None, top=2.9, gloss=0):
-        """A shoe from heel to toe. `toe` is how wide its tip is as a share of `wide`, and how high it is."""
-        t, foot = self.toe[s], self.K[f"foot_{s}"]
-        side = np.array([t[1], -t[0], 0])
-        f = np.array([(-1.75, -1.65, -1.1, 0.2, 1.4, 2.6, 3.7, 4.55, 4.75), (-1.7, -1.0, 0.5, 2.2, 4.0, 4.7), (-1.7, 0.4, 4.6)][level])
-        high = table([(-1.75, 1.7), (-1.1, top), (0.3, top), (1.5, 2.15), (2.7, 1.45), (4.0, toe[1] + 0.3), (4.75, toe[1])])(f)
-        half = table([(-1.75, 0.62), (-1.1, 0.98), (0.3, 1.0), (1.5, 1.12), (2.9, wide), (4.1, wide * toe[0]), (4.75, wide * toe[0] * 0.8)])(f)
-        n = (9, 7, 4)[level]
-        a = np.linspace(-0.08 * np.pi, 1.08 * np.pi, n)
-        P = []
-        for x, h, w in zip(f, high, half):
-            arch = np.stack([w * np.cos(a) * (1 + 0.1 * np.sin(a) ** 2), np.maximum(np.sin(a), 0) ** 0.85 * h], 1)
-            P.append(foot * [1, 1, 0] + Z * (STONE + 0.03) + t * x * (long or 1) + arch[:, :1] * side + arch[:, 1:] * Z)
-        P = [np.repeat(P[0].mean(0)[None], n, 0) * [1, 1, 0] + Z * (STONE + 0.6), *P, np.repeat(P[-1].mean(0)[None], n, 0) * [1, 1, 0] + Z * (STONE + 0.2)]
-        mid = np.array(P).mean(1) * [1, 1, 0] + Z * (STONE + 0.4)
-        self.grid(f"shoe_{s}", np.array(P), B[f"foot_{s}"], paint, (6.5, 8.5), mid[:, None], gloss)
-
-    def lathe(self, patch, frame, profile, many, hang, paint, gloss=0, shape=None, size=None, vs=None):
-        """A turned shape on a frame (place, side, ahead, up) from rows of (reach, height)."""
-        o, side, ahead, up = frame
-        a, rows = round_(many), []
-        for i, (r, z) in enumerate(profile):
-            x, y, h = r * np.sin(a), r * np.cos(a), np.full(many + 1, float(z))
-            if shape is not None:
-                x, y, h = shape(i / (len(profile) - 1), a, x, y, h)
-            rows.append(o + np.multiply.outer(x, side) + np.multiply.outer(y, ahead) + np.multiply.outer(h, up))
-        return self.grid(patch, np.array(rows), hang, paint, size, None if vs is None else None, gloss, vs=vs)
-
-    def keep(self, level, wanted, change=None, move=None, hang=None):
-        """Keep some of the old pack's joined pieces with their own paint: those for whose box and bone `wanted` says yes."""
-        v, h, f = self.levels[level]
-        p = v["p"].astype(float)
-        g = np.unique(p.round(4), axis=0, return_inverse=True)[1].ravel()
-        piece = joined(g[f], g.max() + 1)[g]
-        used = np.zeros(len(p), bool)
-        for k in np.unique(piece[f[:, 0]]):
-            q = piece == k
-            held = np.bincount(h[q, :4].ravel(), h[q, 4:].ravel(), 32).argmax()
-            used[q] = wanted(p[q].min(0), p[q].max(0), held)
-        t = f[used[f[:, 0]]]
-        if not len(t):
-            return
-        who, t = np.unique(t, return_inverse=True)
-        t = t.reshape(-1, 3)
-        shares = np.zeros((len(who), self.bones))
-        for k in range(4):
-            np.add.at(shares, (np.arange(len(who)), h[who, k]), h[who, 4 + k] / 255)
-        if hang is not None:
-            shares[:] = 0
-            shares[:, hang] = 1
-        q, n = p[who], unit(v["n"][who] / 127)
-        if move is not None:
-            q, n = q @ move[:, :3].T + move[:, 3], n @ move[:, :3].T
-        part = Part(None, q, n, v["uv"][who] / 65535, shares, t, v["extra"][who, 1], owner=v["extra"][who, 0])
-        part.open = v["open"][who] / 127
-        part.stone = hang is None and shares[:, 0].min() > 0.99
-        self.parts.append(part)
-        self.kept.append((part, change))
-
-    def end_level(self):
-        self.done.append(self.parts)
-        self.parts = []
-
-    # Finishing.
-
-    def shade(self, parts, held):
-        """How open each corner lies: from 40 sides, whether another part stands before it. What he holds casts no lasting shade."""
-        solid = [q for q in parts if not getattr(q, "stone", False) and q.hang[:, held].sum() < 1e-6]
-        cloud = []
-        for q in solid:
-            a, b, c = (q.p[q.tris[:, k]] for k in range(3))
-            many = np.clip(np.ceil(np.maximum(np.linalg.norm(b - a, axis=1), np.linalg.norm(c - a, axis=1)) / 0.16), 1, 24).astype(int)
-            for m in np.unique(many):
-                i, j = np.mgrid[0 : m + 1, 0 : m + 1]
-                u, w = i[i + j <= m] / m, j[i + j <= m] / m
-                k = many == m
-                cloud.append((a[k][:, None] + (b - a)[k][:, None] * u[None, :, None] + (c - a)[k][:, None] * w[None, :, None]).reshape(-1, 3))
-        cloud = np.concatenate(cloud)
-        g, many = np.pi * (3 - np.sqrt(5)), 40
-        z = np.linspace(0.97, -0.25, many)
-        ways = np.stack([np.sqrt(1 - z**2) * np.cos(g * np.arange(many)), np.sqrt(1 - z**2) * np.sin(g * np.arange(many)), z], 1)
-        p, n = np.concatenate([q.p for q in parts]), np.concatenate([q.n for q in parts])
-        got, full = np.zeros(len(p)), np.zeros(len(p))
-        cell = 0.2
-        for w in ways:
-            side = unit(np.cross(w, Y if abs(w[1]) < 0.9 else X))
-            up = np.cross(w, side)
-            low = np.array([(cloud @ side).min(), (cloud @ up).min()]) - 1
-            wide, high = (np.ceil((np.array([(cloud @ side).max(), (cloud @ up).max()]) + 1 - low) / cell)).astype(int) + 1
-            depth = np.full(wide * high, -1e9)
-            at_ = ((cloud @ side - low[0]) / cell).astype(int) + wide * ((cloud @ up - low[1]) / cell).astype(int)
-            np.maximum.at(depth, at_, cloud @ w)
-            q = p + n * 0.3
-            x, y = (q @ side - low[0]) / cell, (q @ up - low[1]) / cell
-            ok = (x >= 0) & (y >= 0) & (x < wide) & (y < high)
-            free = np.ones(len(p))
-            free[ok] = depth[x[ok].astype(int) + wide * y[ok].astype(int)] < q[ok] @ w + 0.35
-            k = np.maximum(n @ w, 0) + 0.02
-            got, full = got + k * free, full + k
-        open_, first = got / full, 0
-        for q in parts:
-            if not getattr(q, "stone", False):
-                # An arm is elsewhere in most rows, so little of the shade it stands in stays on it.
-                arms = q.hang[:, [B[f"{b}_{s}"] for b in ("upperarm", "lowerarm", "hand") for s in "lr"]].sum(1)
-                own = open_[first : first + len(q.p)]
-                if q.shape:  # Evened out, for a corner just inside another part would leave a blot.
-                    r, c = q.shape[:2]
-                    g = np.pad(own.reshape(r, c), 1, "edge")
-                    g[1:-1, 0], g[1:-1, -1] = g[1:-1, -3], g[1:-1, 2]
-                    own = (2 * g[1:-1, 1:-1] + g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:]).ravel() / 6
-                q.open = own ** (1 - 0.8 * arms)
-                if q.hang[:, held].sum() > 1e-6:
-                    q.open = np.maximum(q.open, 0.85)
-            first += len(q.p)
-
-    def sheet(self, scale):
-        """Lay out all patches and scraps on the sheet, and paint them. Gives where each patch lies."""
-        wide, high = SHEET
-        boxes, old = [], np.array(self.old.shape[1::-1])
-        for name, q in self.patches.items():
-            boxes.append((name, max(int(q["size"][0] * scale), 12) + 8, max(int(q["size"][1] * scale), 12) + 8))
-        scraps = []
-        for part, change in self.kept:
-            g = joined(part.tris, len(part.p))
-            for k in np.unique(g):
-                q = part.uv[g == k] * old
-                lo, hi = np.floor(q.min(0)).astype(int) - 3, np.ceil(q.max(0)).astype(int) + 3
-                scraps.append((part, g == k, lo, hi, change))
-        # Scraps that lie over one another on the old sheet stay together.
-        lots = []
-        for i, (_, _, lo, hi, change) in sorted(enumerate(scraps), key=lambda s: -np.prod(s[1][3] - s[1][2])):
-            for lot in lots:
-                if (np.maximum(lo, lot[0]) < np.minimum(hi, lot[1])).all() and (np.minimum(lo, lot[0]) >= lot[0] - 6).all() and (np.maximum(hi, lot[1]) <= lot[1] + 6).all():
-                    lot[0], lot[1] = np.minimum(lo, lot[0]), np.maximum(hi, lot[1])
-                    lot[2].append(i)
-                    break
+            r = self.r
+            if self.curl is None:
+                points = [(-1.55, .62, .30 * r + .1), (-.95, 1.02, -.15 * r), (-.35, 1.10, -(r + .22)), (.35, .86, -(r + .60))]
             else:
-                lots.append([lo, hi, [i], change])
-        boxes += [(k, *(lot[1] - lot[0])) for k, lot in enumerate(lots)]
-        place, sky = {}, np.zeros(wide, int)
-        for name, w, h in sorted(boxes, key=lambda b: (-b[2], -b[1], str(b[0]))):
-            tops = np.array([sky[x : x + w].max() for x in range(0, wide - w + 1, 2)])
-            x = int(tops.argmin()) * 2
-            y = int(tops.min())
-            if y + h > high:
-                raise ValueError(f"{self.name}: no room for {name} ({w} x {h}); lower the scale from {scale}")
-            sky[x : x + w] = y + h
-            place[name] = x, y, w, h
-        self.full = sky.mean() / high
-        out = np.full((high, wide, 3), 0.36)
-        for k, (lo, hi, who, change) in enumerate(lots):
-            x, y, w, h = place[k]
-            ys, xs = np.clip(np.arange(lo[1], hi[1]), 0, old[1] - 1), np.clip(np.arange(lo[0], hi[0]), 0, old[0] - 1)
-            piece = self.old[np.ix_(ys, xs)]
-            out[y : y + h, x : x + w] = piece if change is None else change(piece)
-            for i in who:
-                part, mine = scraps[i][:2]
-                part.new = getattr(part, "new", np.zeros_like(part.uv))
-                part.new[mine] = (part.uv[mine] * old - lo + [x, y]) / SHEET
-        for name, q in self.patches.items():
-            x, y, w, h = place[name]
-            u, v = np.meshgrid(np.clip((np.arange(w) - 3.5) / (w - 8), 0, 1), np.clip((np.arange(h) - 3.5) / (h - 8), 0, 1))
-            colour = q["paint"](u, v)
-            if q["shade"] is not None:
-                us, vs, both = q["shade"]
-                i = np.clip(np.searchsorted(vs, v[:, 0], "right") - 1, 0, len(vs) - 2)
-                t = np.clip((v[:, 0] - vs[i]) / np.maximum(vs[i + 1] - vs[i], 1e-6), 0, 1)[:, None]
-                shade, shine = (g[i] * (1 - t) + g[i + 1] * t for g in (np.array([np.interp(u[0], us, r) for r in rows]) for rows in both))
-                colour = lit(colour, shine) * (0.42 + 0.58 * step(shade, 0.05, 0.8))[..., None] ** np.array([0.92, 1.0, 1.03])
-            out[y : y + h, x : x + w] = colour
-        return np.clip(out, 0, 1), place
-
-    def save(self, rows, clips, held, scale, quality=92):
-        if self.short:
-            for c in sorted({q[0] for q in self.short}):
-                print(f"{self.name}: {c} is out of reach at", *(f"{name} by {over}," for q, name, over in self.short if q == c))
-            if "--draft" not in sys.argv:
-                raise SystemExit(1)
-        for level, parts in enumerate(self.done):
-            self.shade(parts, held)
-            if level == 0:
-                for q in parts:
-                    if q.patch and q.shape and self.patches[q.patch]["shade"] is None:
-                        r, c, us, vs = q.shape
-                        shine = mirror(q.n) if q.gloss >= 100 else np.ones(len(q.p))
-                        self.patches[q.patch]["shade"] = us, np.maximum.accumulate(vs), np.stack([q.open, shine]).reshape(2, r, c)
-        sheet, place = self.sheet(scale)
-        v, skins, index, levels = [], [], [], []
-        for parts in self.done:
-            nv, ns, nt, first = [], [], [], 0
-            for q in parts:
-                c = np.zeros(len(q.p), CORNER)
-                c["p"], c["n"], c["open"] = q.p, np.rint(unit(q.n) * 127), np.rint(np.clip(q.open, 0, 1) * 127)
-                if q.patch:
-                    x, y, w, h = place[q.patch]
-                    uv = (np.array([x + 4, y + 4]) + q.uv * [w - 8, h - 8]) / SHEET
-                else:
-                    uv = q.new
-                c["uv"], c["extra"][:, 1], c["extra"][:, 0] = np.rint(uv * 65535), q.gloss, q.owner
-                best = np.argsort(-q.hang.round(6), 1, kind="stable")[:, :4]
-                s = np.take_along_axis(q.hang, best, 1)
-                s = np.floor(255 * s / s.sum(1, keepdims=True) + 1e-6)
-                s[:, 0] += 255 - s.sum(1)
-                used, t = np.unique(q.tris, return_inverse=True)
-                nv.append(c[used])
-                ns.append(np.c_[np.where(s > 0, best, 0), s].astype("u1")[used])
-                nt.append(t.reshape(-1, 3) + first)
-                first += len(used)
-            nt = np.concatenate(nt)
-            levels.append({"corners": [sum(map(len, v)), first], "indices": [3 * sum(map(len, index)), nt.size]})
-            v += [np.concatenate(nv)]
-            skins += [np.concatenate(ns)]
-            index += [nt]
-        body = v[0]["p"]
-        listed = {k: self.listed[k] for k in ("base", "format")}
-        listed |= {"bones": self.bones, "clips": clips, "poses": len(rows), "paint": {"quality": quality, "size": list(SHEET)}}
-        listed["models"] = {self.name: {"high": round(float(body[:, 2].max()), 3), "radius": round(float(np.hypot(*body[:, :2].T).max()), 3), "levels": levels}}
-        paint = io.BytesIO()
-        Image.fromarray(np.rint(sheet * 255).astype("u1")).save(paint, "WEBP", quality=quality, method=6)
-        files = {"mesh.v": np.concatenate(v).tobytes(), "mesh.i": np.concatenate(index).ravel().astype("<u2").tobytes(),
-                 "skin.v": np.concatenate(skins).tobytes(), "poses.f32": rows.astype("<f4").tobytes(), "paint.webp": paint.getvalue()}  # fmt: skip
-        listed["sha256"] = {k: hashlib.sha256(files[k]).hexdigest() for k in sorted(files)}
-        folder = ROOT / f"assets/tabletop/unit-{self.name}"
-        for file, data in files.items():
-            (folder / file).write_bytes(data)
-        (folder / "manifest.json").write_text(json.dumps(listed, sort_keys=True) + "\n")
-        print(self.name, "triangles", [l["indices"][1] // 3 for l in levels], "corners", [l["corners"][1] for l in levels],
-              "bytes", sum(map(len, files.values())), f"sheet {self.full:.0%} full")  # fmt: skip
+                points = [(-1.5, .62, .30), (-.75, 1.12, .15), (-.1, 1.32, .12), (.55, 1.28, .10)]
+            line = curve([self.at(*p) for p in points], [5, 4][level])
+            thick = np.interp(np.linspace(0, 1, len(line)), [0, .35, .7, .9, 1], [.36, .36, .31, .30, .22]) * s
+            fig.tube(level, line, thick, thick * .92, self.back, [6, 4][level], box, bone, part=(.5, 0, .25, 1))
 
 
-def mirror(n):
-    """What polished plate shows of the sky and the ground, by the way it faces: light above, a dark band at the horizon, a glint."""
-    up, glint = n[:, 2], n @ unit(np.array([-0.35, 0.6, 0.72]))
-    return 0.80 + 0.34 * step(up, 0.05, 0.85) - 0.34 * line(up, -0.08, 0.05, 0.34) + 0.5 * step(glint, 0.8, 0.99) + 0.06 * step(-up, 0.4, 1)
+def foot(fig, level, ankle, way, box, sole, bone, stone=2.77, size=1., high=1., slab=.34, wide=1.):
+    """A foot or a boot that stands on the stone, `ankle` over it and its toes towards `way`. The upper's patch runs from heel to toe with the
+    instep in its middle."""
+    way = across([*np.asarray(way, float)[:2], 0], Z)
+    left = np.cross(Z, way)
+    q = np.array([(0, .42, .9, 0), (.05, .74, 1.7, 0), (.14, .90, 2.35, 0), (.27, .92, 2.5, 0), (.40, .96, 2.05, 0), (.55, 1.08, 1.5, .02),
+                  (.70, 1.20, 1.14, .05), (.83, 1.17, .92, .08), (.93, .92, .72, .10), (1., .40, .42, .10)])
+    x = np.array([np.linspace(0, 1, 10), [0, .12, .3, .75, 1], [0, .3, 1]][level] if level else q[:, 0])
+    w, h, y = (np.interp(x, q[:, 0], q[:, k]) for k in (1, 2, 3))
+    w, h = w * wide * size, h * high * size
+    long = 5.5 * size
+    heel = np.array([ankle[0], ankle[1], stone + slab]) - way * .25 * long
+    middle = heel + np.outer(x * long, way)
+    n = [12, 6, 4][level]
+    t = np.linspace(0, TAU, n + 1) - np.pi / 2
+    a, b = np.cos(t), np.sin(t)
+    a, b = np.sign(a) * np.abs(a) ** .75, np.maximum(b, 0) ** .85
+    P = middle[:, None] + (w[:, None] * a)[..., None] * left + (h[:, None] * b)[..., None] * Z
+    ends = [np.repeat(middle[[k]] + Z * h[k] * .35 + way * out * .12, n + 1, 0)[None] for k, out in ((0, -1), (-1, 1))]
+    P, middle, h, u = np.concatenate([ends[0], P, ends[1]]), middle[np.r_[0, :len(x), -1]], h[np.r_[0, :len(x), -1]], x[np.r_[0, :len(x), -1]]
+    fig.grid(level, P, box, bone, vs=u, inside=middle + np.outer(h * .4, Z))
+    if slab and level < 1:
+        x = np.array([0, .04, .14, .3, .5, .7, .85, .95, 1.])
+        w = (np.interp(x, q[:, 0], q[:, 1]) + .09) * wide * size
+        w[[0, -1]] *= .8
+        edge = np.concatenate([np.c_[x, w], np.c_[x, -w][::-1], np.c_[x, w][:1]])
+        ring = heel + np.outer((edge[:, 0] * 1.05 - .025) * long, way) + np.outer(edge[:, 1], left)
+        P = np.array([ring * [1, 1, 1] + Z * .02 + .16 * unit(heel + way * long * .5 - ring), ring + Z * .02, ring - Z * (slab - .02)])
+        fig.grid(level, P, sole, bone, vs=[0, .3, 1], inside=heel + way * long * .5 - Z * .1)
 
 
-def bent(start, goal, upper, lower, hint, name):
-    """The middle joint of a limb of two bones, on the side of `hint`."""
-    far = np.linalg.norm(goal - start)
-    if far > upper + lower:
-        raise ValueError(f"{name} is {far - upper - lower:.2f} out of reach")
-    along = (goal - start) / far
-    x = (upper**2 - lower**2 + far**2) / (2 * far)
-    return start + along * x + perp(hint - start, along) * np.sqrt(max(upper**2 - x**2, 0))
+def hand_paint(tone, seed=3):
+    """Skin in shade, middle and light. Left half: back of the hand (its middle column) and palm. Then one finger, then four side by side."""
+    deep, base, light = (np.asarray(c, float) for c in tone)
+
+    def shade(v):
+        v = np.asarray(v, float)
+        return np.where((v < 0)[..., None], mix(base, deep, np.clip(-v, 0, 1)), mix(base, light, np.clip(v, 0, 1)))
+
+    def paint(u, v):
+        out = np.zeros((*u.shape, 3))
+        a = np.clip(u / .5, 0, 1)
+        top = np.cos(TAU * (a - .0))
+        # Tendons on the back, a crease at the heel of the palm.
+        cord = np.cos(TAU * a * 9) * np.exp(-((v - .72) / .22) ** 2) * np.clip(top, 0, 1)
+        knuckle = np.exp(-((v - .93) / .07) ** 2)
+        palm = .25 + .15 * top + .16 * cord + .35 * knuckle * (np.cos(TAU * a * 9) * .5 + .3) - .5 * np.exp(-((v - .02) / .08) ** 2)
+        b = np.clip((u - .5) / .25, 0, 1)
+        joints_ = sum(np.exp(-((v - c) / .035) ** 2) for c in (.36, .68))
+        round_ = np.cos(TAU * b)
+        finger = .22 + .2 * round_ - .55 * joints_ * np.clip(.4 + round_, 0, 1) - .3 * np.exp(-(v / .10) ** 2)
+        nail = step(round_, .55, .75) * step(v, .84, .88) * (1 - step(v, .95, .98))
+        c = np.clip((u - .75) / .25, 0, 1)
+        k = c * 8 % 1  # Four fingers on each broad side.
+        four = .3 - 1.1 * np.exp(-(np.minimum(k, 1 - k) / .13) ** 2) - .35 * joints_ - .3 * np.exp(-(v / .10) ** 2)
+        s = np.where(u < .5, palm, np.where(u < .75, finger, four))
+        out = shade(s)
+        return mix(out, light * [1., .93, .88], np.where((u > .5) & (u < .75), nail * .7, 0))
+    return paint
 
 
-def joined(tris, many):
-    """A number for each corner: the lowest corner that its triangles join it to."""
-    label = np.arange(many)
-    while True:
-        low = label.copy()
-        np.minimum.at(low, tris, label[tris].min(1, keepdims=True).repeat(3, 1))
-        low = low[low]
-        if (low == label).all():
-            return label
-        label = low
+class Along:
+    """Measures along a gun: from the middle of its butt towards the muzzle, up to its sights, and to its left."""
+
+    def __init__(self, fig, base, way, up, bone):
+        self.fig, self.base, self.way, self.bone = fig, np.asarray(base, float), unit(way), bone
+        self.up = across(np.asarray(up, float), self.way)
+        self.left = np.cross(self.up, self.way)
+
+    def at(self, s, up=0., left=0.):
+        s, up, left = np.broadcast_arrays(*(np.asarray(q, float) for q in (s, up, left)))
+        return self.base + s[..., None] * self.way + up[..., None] * self.up + left[..., None] * self.left
+
+    def bar(self, level, rows, sides, box, power=2., **more):
+        """A bar from rows of (how far along, how high, half its height, half its width)."""
+        q = np.array(rows, float)
+        return self.fig.tube(level, self.at(q[:, 0], q[:, 1]), q[:, 3], q[:, 2], self.left, sides, box, self.bone, power=power, caps=more.pop('caps', True), **more)
+
+
+def elbow(J, s, hand, out):
+    """Where the elbow goes when the wrist goes to `hand`, on the side that `out` points to."""
+    a, b, c = (J[f'{n}_{s}'] for n in ('upperarm', 'lowerarm', 'hand'))
+    one, two = np.linalg.norm(b - a), np.linalg.norm(c - b)
+    way = np.asarray(hand, float) - a
+    far = np.linalg.norm(way)
+    if far > .995 * (one + two):
+        raise SystemExit(f'the {s} hand is {far - one - two:.1f} out of reach')
+    x = (one ** 2 - two ** 2 + far ** 2) / (2 * far)
+    return a + way / far * x + across(np.asarray(out, float), way / far) * np.sqrt(max(one ** 2 - x ** 2, 0))
+
+
+# --- Clips -------------------------------------------------------------------------------------------------------------------------
+
+def keys(table, t, loop=False):
+    """Smooth values between rows of (when, value, ...): flat at every high and low, so nothing overshoots."""
+    k = np.array([[r[0], *np.ravel(r[1:])] for r in table], float)
+    x, y = k[:, 0], k[:, 1:]
+    if loop:
+        x, y = np.r_[x[-1] - 1, x, x[0] + 1], np.concatenate([y[-1:], y, y[:1]])
+    d = np.diff(y, axis=0) / np.diff(x)[:, None]
+    m = np.zeros_like(y)
+    a, b = d[:-1], d[1:]
+    m[1:-1] = np.where(a * b > 0, 2 * a * b / np.where(a + b == 0, 1, a + b), 0)
+    if loop:
+        m[0], m[-1] = m[-2], m[1]
+    i = np.clip(np.searchsorted(x, t, 'right') - 1, 0, len(x) - 2)
+    h = x[i + 1] - x[i]
+    s = np.clip((t - x[i]) / h, 0, 1)
+    return (y[i] * (2 * s ** 3 - 3 * s ** 2 + 1) + m[i] * h * (s ** 3 - 2 * s ** 2 + s) + y[i + 1] * (3 * s ** 2 - 2 * s ** 3) + m[i + 1] * h * (s ** 3 - s ** 2))
+
+
+def basis(ahead, up):
+    """A turned frame from two directions, the second only roughly right."""
+    a = unit(ahead)
+    u = across(np.asarray(up, float), a)
+    return np.stack([a, u, np.cross(a, u)], 1)
+
+
+def join(a, b):
+    """One move after another: b first."""
+    return np.c_[a[:, :3] @ b[:, :3], a[:, :3] @ b[:, 3] + a[:, 3]]
+
+
+def back(a):
+    return np.c_[a[:, :3].T, -a[:, :3].T @ a[:, 3]]
+
+
+def between(a, b, t):
+    """From one turn to another by the short way."""
+    v = b @ a.T
+    angle = np.arccos(np.clip((np.trace(v) - 1) / 2, -1, 1))
+    if angle < 1e-6:
+        return a
+    axis = np.array([v[2, 1] - v[1, 2], v[0, 2] - v[2, 0], v[1, 0] - v[0, 1]])
+    return turned(axis / np.linalg.norm(axis) * angle * t) @ a
+
+
+def turns(table, t):
+    """A turn between rows of (when, turn)."""
+    k = max(i for i, r in enumerate(table) if r[0] <= t or not i)
+    if k == len(table) - 1:
+        return table[-1][1]
+    (a, one), (b, two) = table[k], table[k + 1]
+    return between(one, two, float(step(t, a, b)))
+
+
+class Poser:
+    """Rows of poses. Everything is how far it goes from the standing row, which is all zeros. Turns are vectors in degrees: about x
+    they tip him back, about y to his left, about z they turn his front to his right. He falls or strikes along y."""
+
+    def __init__(self, pack, hands):
+        self.J, self.n, self.hands = pack.J, pack.list['bones'], hands
+        self.rows, self.clips = [np.tile(np.eye(3, 4), (self.n, 1, 1))], {}
+
+    def clip(self, name, count, seconds, pose, loop=False, **more):
+        """`pose(row, t)` fills a row in. A loop leaves out its last, which is the first."""
+        self.clips[name] = {'first': len(self.rows), 'count': count, 'seconds': seconds} | ({'loop': True} if loop else {}) | more
+        for i in range(count):
+            row = self.rows[0].copy()
+            pose(row, i / (count if loop else count - 1))
+            self.rows.append(row)
+
+    def write(self, pack):
+        pack.poses = np.array(self.rows)
+        pack.list['clips'] = self.clips
+
+    def body(self, row, hips=(0, 0, 0), tilt=(0, 0, 0), chest=(0, 0, 0), head=(0, 0, 0)):
+        """The trunk. `chest` is shared out over the three bones of the back, `head` over neck and head."""
+        J, rad = self.J, lambda v: turned(np.radians(np.asarray(v, float)))  # noqa: E731
+        row[B['pelvis']] = about(rad(tilt), J['pelvis'], J['pelvis'] + np.asarray(hips, float))
+        up = 'pelvis'
+        for b, v in (('spine_01', np.multiply(chest, .3)), ('spine_02', np.multiply(chest, .35)), ('spine_03', np.multiply(chest, .35)),
+                     ('neck_01', np.multiply(head, .4)), ('Head', np.multiply(head, .6))):
+            m = row[B[up]]
+            row[B[b]] = about(m[:, :3] @ rad(v), J[b], at(m, J[b]))
+            up = b
+
+    def limb(self, row, names, s, root, end, bend=0.):
+        """Two bones from where `root` has the first joint to where `end` has the last. `bend` swings the middle joint round, in degrees. An end
+        out of reach is drawn in. It gives back the end as it then is."""
+        J = self.J
+        a, b, c = (f'{n}_{s}' for n in names)
+        far = at(end, J[c]) - at(root, J[a])
+        one, two = np.linalg.norm(J[b] - J[a]), np.linalg.norm(J[c] - J[b])
+        long = np.linalg.norm(far)
+        want = np.clip(long, abs(one - two) + .3 * min(one, two), .9985 * (one + two))
+        end = end + np.c_[np.zeros((3, 3)), unit(far) * (want - long)]
+        if bend:
+            r = turned(unit(far) * np.radians(bend))
+            root = about(r @ root[:, :3], J[a], at(root, J[a]))
+        for q, m in reach(J, names, s, root, end).items():
+            row[B[q]] = m
+        row[B[c]] = end
+        return end
+
+    def leg(self, row, s, move=(0, 0, 0), turn=(0, 0, 0), bend=0.):
+        """The foot goes from its place by `move` and turns about its ankle."""
+        J = self.J[f'foot_{s}']
+        return self.limb(row, ('thigh', 'calf', 'foot'), s, row[B['pelvis']], about(turned(np.radians(np.asarray(turn, float))), J, J + np.asarray(move, float)), bend)
+
+    def arm(self, row, s, end, bend=0.):
+        return self.limb(row, ('upperarm', 'lowerarm', 'hand'), s, row[B['spine_03']], end, bend)
+
+    def free(self, row, s, wrist, turn, bend=0., on='spine_03'):
+        """An empty hand: its wrist at a place, and turned, on the standing figure, carried along by a bone."""
+        m, J = row[B[on]], self.J[f'hand_{s}']
+        return self.arm(row, s, np.c_[m[:, :3] @ turn, at(m, np.asarray(wrist, float)) - m[:, :3] @ turn @ J], bend)
+
+    def hold(self, row, bones, grip, turn, place, hands):
+        """A thing turned about its `grip`, which goes to a place. The hands on it go with it: ((side, bend), ...). The first hand draws it in
+        if it can't reach. A third entry says how a hand has moved on the thing since the standing row."""
+        m = about(turn, grip, np.asarray(place, float))
+        for k, (s, bend, *slid) in enumerate(hands):
+            if slid:
+                got = self.arm(row, s, join(m, slid[0]), bend)
+                got = join(got, back(slid[0]))
+            else:
+                got = self.arm(row, s, m, bend)
+            if not k:
+                m = got
+        for b in bones:
+            row[b] = m
+        return m
+
+
+def swing(t, lift):
+    """How far a foot is through its step, 0 to 1, and how high in it. The renderer lifts it for the half of the round after `lift`."""
+    k = min(((t - lift) % 1) / .5, 1.)
+    return k, np.sin(np.pi * k)
+
+
+def march(poser, up=2.6, ahead=(1.6, 5.), lean=-4., sway=.7, bob=.45, twist=6., nod=0.):
+    """The trunk and legs of a walk. The left foot steps in the first half. `ahead` is how far each swings out before it comes back to
+    its place on the stone, which has moved on under it."""
+    def pose(row, t):
+        (a, high), (b, far) = swing(t, .0625), swing(t, .5625)
+        side = high ** 2 - far ** 2
+        beat = max(high, far) ** 2
+        poser.body(row, (-sway * side, .5 * beat, bob * (beat - .7)), (lean * .3, 1.6 * side, -.4 * twist * side), (lean * .7, -2.2 * side, twist * side),
+                   (-lean * .8 + nod, .6 * side, -.6 * twist * side))
+        for s, k, h, far_ in (('l', a, high, ahead[0]), ('r', b, far, ahead[1])):
+            poser.leg(row, s, (0, far_ * np.sin(np.pi * k) if k < 1 else 0, up * h), (-26 * np.sin(np.pi * min(2 * k, 1)) + 14 * np.sin(np.pi * max(2 * k - 1, 0)), 0, 0))
+        return side
+    return pose
+
+
+def fall(poser, height, side=1., far=3.2, lie=81., feet=4.4):
+    """He is hit, his knees give, and he goes down backwards and lies still. `height` is where his hips lie, `lie` how far back his trunk goes
+    and `feet` how high his ankles end. It gives back how far he is down."""
+    J = poser.J
+    drop = height - J['pelvis'][2]
+
+    def pose(row, t):
+        hips = keys([(0, 0, 0, 0), (.14, .3 * side, -1.4, -.7), (.36, .8 * side, -3.2, .34 * drop), (.62, 1.2 * side, -far - 1.6, drop + .2),
+                     (.72, 1.2 * side, -far - 2., drop + .9), (.84, 1.2 * side, -far - 2.2, drop), (1, 1.2 * side, -far - 2.2, drop)], t)
+        tilt = keys([(0, 0, 0, 0), (.14, -7, 3 * side, 0), (.36, 22, 6 * side, 5 * side), (.62, lie - 1, 8 * side, 14 * side), (.72, lie - 5, 8 * side, 15 * side),
+                     (.84, lie, 8 * side, 15 * side), (1, lie, 8 * side, 15 * side)], t)
+        chest = keys([(0, 0, 0, 0), (.12, -16, 5 * side, 8 * side), (.36, -14, 4 * side, 5 * side), (.62, 14, 0, 0), (.74, 2, 0, 0), (1, 6, 0, 0)], t)
+        head = keys([(0, 0, 0, 0), (.12, 14, 0, -8 * side), (.36, -26, 0, 0), (.6, -14, 0, 0), (.7, 16, 0, 0), (.85, 4, 6 * side, 24 * side), (1, 4, 6 * side, 24 * side)], t)
+        poser.body(row, hips, tilt, chest, head)
+        for s, out, late in (('l', 1, 0.), ('r', -1, .06)):
+            foot_ = J[f'foot_{s}']
+            goal = np.array([J['pelvis'][0] + out * 4.2 + 1.2 * side, 10.5 - 2.5 * (out == side), feet]) - foot_
+            k = keys([(0, 0), (.2 + late, 0), (.62 + late, 1), (1, 1)], t)[0]
+            up = keys([(0, 0), (.3 + late, 0), (.55 + late, 3.2 if out == side else 1.2), (.76 + late / 2, 0), (1, 0)], t)[0]
+            poser.leg(row, s, goal * k + Z * up, np.array([62, 0, -14 * out]) * k)
+        return float(step(t, .15, .65))
+    return pose
+
+
+def drop_forward(poser, height, lie=86., side=1.):
+    """He is hit, sinks to his knees and goes down on his face, so that what he wears on his back stays on top. It gives back how far he is down."""
+    J = poser.J
+    drop = height - J['pelvis'][2]
+
+    def pose(row, t):
+        hips = keys([(0, 0, 0, 0), (.12, 0, -1.2, -.6), (.36, .4 * side, -.6, .55 * drop), (.5, .6 * side, 3.5, .7 * drop), (.62, .8 * side, 4.6, drop + .1),
+                     (.72, .8 * side, 5.2, drop + .7), (.84, .8 * side, 5.4, drop), (1, .8 * side, 5.4, drop)], t)
+        tilt = keys([(0, 0, 0, 0), (.12, 5, 0, 2 * side), (.36, -20, 2 * side, 3 * side), (.62, -lie, 3 * side, 6 * side), (.72, 4 - lie, 3 * side, 6 * side),
+                     (.84, -lie, 3 * side, 6 * side), (1, -lie, 3 * side, 6 * side)], t)
+        chest = keys([(0, 0, 0, 0), (.12, 9, 0, 6 * side), (.36, -20, 0, 4 * side), (.62, 4, 0, 0), (.74, 0, 0, 0), (1, 1, 0, 0)], t)
+        head = keys([(0, 0, 0, 0), (.12, 12, 0, 0), (.36, -16, 0, 8 * side), (.6, 14, 0, 30 * side), (.72, 6, 0, 52 * side), (1, 6, 0, 56 * side)], t)
+        poser.body(row, hips, tilt, chest, head)
+        for s, out, late in (('l', 1, 0.), ('r', -1, .04)):
+            k = keys([(0, 0), (.2 + late, 0), (.55 + late, 1), (1, 1)], t)[0]
+            goal = np.array([J['pelvis'][0] + out * 3.4 + .8 * side, -12.8 - 1.2 * (out == side), 5.2]) - J[f'foot_{s}']
+            up = keys([(0, 0), (.2 + late, 0), (.42 + late, 3.4), (.55 + late, 0), (1, 0)], t)[0]
+            poser.leg(row, s, goal * k + Z * up, np.array([-118, 0, -10 * out]) * k)
+        return float(step(t, .15, .62))
+    return pose

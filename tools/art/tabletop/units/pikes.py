@@ -4,7 +4,7 @@
     python3 tools/art/tabletop/roll.py UNIT ... && python3 tools/art/tabletop/idle.py UNIT ...
 
 Run it from anywhere with NumPy and Pillow. Face, stone, joints and walk come from the packs at SOURCE in the repository's history, so a
-second run gives the same bytes. The rest is made here with `figure.py`. What each man wears and how he fights is from:
+second run gives the same bytes. The rest is made here with `pike_figure.py`. What each man wears and how he fights is from:
 
 - Pikeman, about 1500: kettle hat with a brim drawn to a point before and behind (Fitzwilliam Museum, object 18190).
 - Reisläufer, about 1515: slashed doublet, parted hose with a codpiece, plumed beret (Urs Graf, Standard Bearer of Unterwalden, 1521,
@@ -21,8 +21,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from figure import (B, STONE, WEAPON, X, Y, Z, Figure, Limb, about, after, at, between, cloth, leather, line, lit, mix, noise, onto, pchip,  # noqa: E402
-                    perp, rgb, skin, steel, step, table, turned, unit, wood)  # fmt: skip
+from pike_figure import (B, STONE, WEAPON, X, Y, Z, Figure, Limb, about, after, at, between, cloth, leather, line, lit, mix, noise, onto, pchip,  # noqa: E402
+                         perp, rgb, skin, steel, step, table, turned, unit, wood)  # fmt: skip
 
 SOURCE = "de195836e"
 STRIKE, FALL = 61, 40
