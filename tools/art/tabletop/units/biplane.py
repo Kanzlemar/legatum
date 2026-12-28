@@ -268,7 +268,7 @@ def biplane(m):
             lines += [(IN.at(top_, 29, UPPER - 2), IN.at(low_, 115, foot + 0.5)), (IN.at(root_ + 14, 12.5, -13.5), IN.at(top_, 115, UPPER - 2.4))]
         lines += [(IN.at(30, 28, UPPER - 3), IN.at(60, 12.6, 14)), (IN.at(57, 28, UPPER - 3), IN.at(28, 12.6, 14)),
                   (IN.at(200, 30, 7.6), IN.at(202, 0.8, 26)), (IN.at(200, 30, 7), IN.at(202, 0.8, -3)),
-                  (IN.at(29, 13, -16), axle + [-20 * u, 0, 0.2]), (IN.at(90, 12.4, -4), IN.at(202, 5, 7.6))]
+                  (IN.at(29, 13, -16), axle + [-20 * u, 0, 0.2])]
         wires(m, "wire", lines)
         for x in (-1, 1):  # The horns that work the rudder.
             m.bar("leg", IN.at(203, 0, 3), IN.at(203, 5 * x, 3), (0.09, 0.05), sides=3)
