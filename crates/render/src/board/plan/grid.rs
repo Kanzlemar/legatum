@@ -29,7 +29,7 @@ struct Nature {
     /// Of the quarters among the houses, how many are gardens, and of the blocks, how many are parks.
     gardens: f32,
     parks: f32,
-    /// The bays in its edge: two waves, by how far round they start.
+    /// The bays in its edge.
     edge: [f32; 2],
     /// The side its factories are on.
     smoke: f32,
@@ -53,13 +53,6 @@ impl Nature {
             edge: [dice(11) * TAU, dice(12) * TAU],
             smoke: dice(2) * TAU,
         }
-    }
-
-    /// How far the city goes in the direction of a place, against its whole reach.
-    fn edge(&self, [x, y]: [f32; 2]) -> f32 {
-        let a = y.atan2(x);
-        let [one, two] = self.edge;
-        1. - 0.09 * (1. + (2. * a + one).sin()) - 0.05 * (1. + (3. * a + two).sin())
     }
 
     /// How high it builds at a place, against its landmark.
@@ -237,7 +230,7 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
             let at = [centre[0] + x, centre[1] + y];
             let n = (((i + 40) * 100 + j + 40) * 10_000) as usize;
             let from = x.hypot(y);
-            let near = from == 0. || at[0].hypot(at[1]) < reach * nature.edge(at);
+            let near = from == 0. || at[0].hypot(at[1]) < reach * bays(at, nature.edge);
             near.then(|| Block {
                 at,
                 from,

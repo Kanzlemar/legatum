@@ -466,8 +466,9 @@ impl Models {
             // Where the indices of each house begin, and at last those of the Walls.
             let mut starts = vec![];
             for (model, place) in houses {
-                // It stands level, as high as the land in its middle where that rises.
-                let foot = ground(place.at).max(0.);
+                // It stands level, as high as the land under it goes, or a garden would lie half under a slope.
+                let under = place.corners(0.).into_iter().chain([place.at]);
+                let foot = under.map(ground).fold(0., f32::max);
                 starts.push(put(model, scale, &|own| place.stand(own, scale), &|_| foot));
             }
             starts.push(put("", scale, &|_| vec![], &|_| 0.));

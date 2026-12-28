@@ -107,7 +107,13 @@ pub fn scale(lots: &[Lot]) -> f32 {
 /// one.
 fn filled(lots: &[Lot], chosen: &[usize], site: &Site) -> Vec<usize> {
     let area = |l: usize| 4. * lots[l].half[0] * lots[l].half[1] * site.scale * site.scale;
-    let room = site.room.reach.powi(2) * PI;
+    // The bays of an open city take a fifth of its circle.
+    let bays = if site.room.wide() && !site.walled {
+        0.8
+    } else {
+        1.
+    };
+    let room = site.room.reach.powi(2) * PI * bays;
     let (mut houses, trees): (Vec<usize>, Vec<usize>) =
         chosen.iter().partition(|&&l| lots[l].house);
     houses.sort_by(|&a, &b| area(b).total_cmp(&area(a)).then(a.cmp(&b)));
@@ -116,8 +122,13 @@ fn filled(lots: &[Lot], chosen: &[usize], site: &Site) -> Vec<usize> {
     let ordinary = houses.get(houses.len() / 2).map_or(0., |&l| area(l));
     let mut corners = CORNERS;
     let mut out = Vec::new();
-    // The great buildings first, but none that would leave a small town no houses.
+    // The great buildings first, but none that would leave a small town no houses. The greatest always stands. The other two
+    // are the town's own pick of the next four, and the rest of those stay away, so that not every city has the same three.
     let great = houses.len().min(3);
+    if site.room.wide() && houses.len() > 40 {
+        houses[1..5].rotate_left(site.tile % 4);
+        houses.drain(3..5);
+    }
     for &l in &houses[..great] {
         if area(l) < 0.6 * large {
             (left, large) = (left - area(l), large - area(l));
@@ -126,7 +137,9 @@ fn filled(lots: &[Lot], chosen: &[usize], site: &Site) -> Vec<usize> {
         }
     }
     let trees_in = |times: usize| trees.iter().map(|&l| lots[l].corners).sum::<usize>() * times;
-    let times = ((room / 2500.).round() as usize).max(1);
+    // Some towns are greener than others.
+    let green = 0.5 + rnd(site.tile as i64, 1, 940) as f32;
+    let times = ((green * room / 2500.).round() as usize).max(1);
     let times = (1..=times).rev().find(|&t| trees_in(t) < CORNERS / 5);
     corners -= times.map_or(0, trees_in);
     // Ordinary houses in a mixed order, each once before any comes again. Then the plainer ones, which cost less to draw.
@@ -271,7 +284,7 @@ impl Place {
         }
     }
 
-    fn corners(&self, more: f32) -> [[f32; 2]; 4] {
+    pub fn corners(&self, more: f32) -> [[f32; 2]; 4] {
         let [w, d] = self.half.map(|h| h + more);
         let [cos, sin] = self.way;
         [[-w, -d], [w, -d], [w, d], [-w, d]].map(|[x, y]| {
@@ -408,8 +421,17 @@ struct Mason<'a> {
     ways: [[Place; 3]; 6],
     /// The most its Walls may take in, if it has them.
     walls: Option<Walls>,
+    /// The bays in the edge of a large town without Walls (`bays`), shallower than a late city's: its houses need the room.
+    edge: Option<[f32; 2]>,
     /// What is spoken for.
     places: Vec<Place>,
+}
+
+/// How far a large city goes in the direction of a place, against its whole reach: two waves round it, each from its own start,
+/// so that no two have one outline and none is round.
+fn bays([x, y]: [f32; 2], [one, two]: [f32; 2]) -> f32 {
+    let a = y.atan2(x);
+    1. - 0.1 * (1. + (2. * a + one).sin()) - 0.06 * (1. + (3. * a + two).sin())
 }
 
 impl<'a> Mason<'a> {
@@ -422,6 +444,7 @@ impl<'a> Mason<'a> {
             square: middle,
             ways: std::array::from_fn(|e| stretches(middle, e)),
             walls: site.walled.then(walls),
+            edge: None,
             places: Vec::new(),
         }
     }
@@ -439,10 +462,12 @@ impl<'a> Mason<'a> {
         }
         let within = match &self.walls {
             Some(walls) => self.reach(p).into_iter().all(|c| walls.holds(c)),
-            None => p
-                .corners(0.)
-                .into_iter()
-                .all(|c| site.room.inside(c) > EDGE),
+            None => p.corners(0.).into_iter().all(|c| {
+                let far = self
+                    .edge
+                    .map_or(f32::MAX, |e| site.room.reach * (0.3 + 0.7 * bays(c, e)));
+                site.room.inside(c) > EDGE && c[0].hypot(c[1]) < far
+            }),
         };
         within
             && (!site.room.wide() || p.distance([0.; 2]) > PARADE)
@@ -532,6 +557,8 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let chosen = &filled(lots, chosen, site)[..];
     let reach = site.room.reach;
     let mut town = Mason::new(lots, site);
+    let edge = [0, 1].map(|n| town.dice(23, n) * TAU);
+    town.edge = site.room.wide().then_some(edge);
     let half = |lot: usize| lots[lot].half.map(|h| h * site.scale);
     let area = |lot: usize| 4. * half(lot)[0] * half(lot)[1];
     let built: f32 = chosen
@@ -1264,7 +1291,8 @@ mod tests {
                         assert!(towers == usize::from(ringed), "{named}");
                         assert!(ringed || !spots.is_empty(), "{named}");
                         for [x, y, z] in spots {
-                            assert!(z > 1.6 * site.scale && z < 14., "{named}");
+                            let most = if streets(&lots) { 70. } else { 14. };
+                            assert!(z > 1.6 * site.scale && z < most, "{named}");
                             assert!(site.room.inside([x, y]) > 0., "{named}");
                         }
                     }
