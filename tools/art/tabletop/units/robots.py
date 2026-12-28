@@ -620,9 +620,10 @@ def drone(sheet, near, warhead):
     ball = [(0.020, -0.036, "dark"), (0.036, -0.018, "shell"), (0.040, 0.0, "shell"), (0.038, 0.022, "edge"), (0.030, 0.032, "black"), (0.022, 0.030, "violet"), (0.010, 0.036, "glass"), (0, 0.037, "glass")]
     if not near:
         ball = [ball[2], ball[3], (0.026, 0.034, "violet"), (0, 0.038, "glass")]
-    s.take(spun(ball, 10 if near else 6), look, at(0, 0.112, -0.128))
+    # Far off it has no yoke, and sits up against the deck.
+    s.take(spun(ball, 10 if near else 6), look, at(0, 0.112, -0.128 if near else -0.102))
     if near:
-        s.take(box(sheet, None, at(0.050, 0.050, 0.030), look="dark"), at=at(0, 0.100, -0.078))
+        s.take(box(sheet, None, at(0.092, 0.050, 0.030), look="dark"), at=at(0, 0.100, -0.078))
     for x in (-1, 1) if near else ():
         s.take(box(sheet, None, at(0.011, 0.034, 0.070), look="deep"), at=at(x * 0.044, 0.108, -0.112))
     for sx in (-1, 1):
