@@ -22,3 +22,7 @@ and his strike and fall from key poses. `pikes.py` uses it for four units. Faces
 - **A bolt that waits in a belt case is not held.** In `idle.py` it goes with the parts that follow the body, not with the hand's.
 - **Polished plate needs a painted reflection.** Shaded grey reads as clay under the map's light. A light sky, a dark band at the horizon
   and a glint, chosen by the way the metal faces, make it steel.
+- **A knee needs to be told where forwards is.** `figure.py` bent a leg towards where its knee stood at rest. With a foot far behind the
+  hips or a body leaning back, that side turns over: legs bent backwards in all four walks and falls, and two reviews and many film sheets
+  missed it. The key `ahead` bends knees the way the toes point. `app/src/map/tableStrike.test.ts` (no bone turns over 70 degrees in one row)
+  found it, so run that test for every changed pack, not only `tableMarks.test.ts`.
