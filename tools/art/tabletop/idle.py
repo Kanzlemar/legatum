@@ -46,8 +46,8 @@ UNITS = {
     'composite-archer': ([BOW], []),
     'barbarian-archer': ([BOW], []),
     'crossbowman': ([('r', [19, 20, 21], .4, 'end'), ('l', [22], .2, 'end')], []),
-    'arquebusier': ([('r', [19, 20], .8, ''), EMPTY], []),
-    'musketman': ([('lr', [19, 20], .6, '')], []),
+    'arquebusier': ([('r', [19, 20], .45, 'end'), ('l', [], 1, 'spine_01')], []),  # His left hand is on his hip.
+    'musketman': ([('lr', [19, 20, 21], .5, 'end')], []),  # The foot of the rest under his musket stays where it stands.
     'infantry': ([('l', [19], .4, 'end'), ('r', [20], .8, '')], []),
     'trench-infantry': ([('r', [19, 20], .4, 'end'), EMPTY], []),
     'scout': ([('r', [20], .45, 'end'), ('l', [], 1, 'Head')], [19], [21]),
