@@ -6,7 +6,7 @@ use crate::noise::hash3;
 use std::f32::consts::TAU;
 
 /// The upper body tips about the waist. Keep the pelvis, legs and stone exactly as authored.
-/// Guns (including the crew), vehicles, aircraft and the rigid chariot have no such rig, and every rider has a clip of his own.
+/// Guns (including the crew), vehicles and aircraft have no such rig, and every rider and the chariot have clips of their own.
 pub fn prepare(name: &str, bend: &mut Bend) -> Option<[u16; 2]> {
     if !name.starts_with("unit-") || name == "unit-gun" {
         return None;
