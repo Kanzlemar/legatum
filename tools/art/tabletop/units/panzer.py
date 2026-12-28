@@ -19,7 +19,7 @@ from bake import AHEAD, NEAR, OUT, WHOLE, Flat, mix, noise3, turned
 from tracked import GUN, HATCH, HULL, TURRET, Part, both, prism, rod
 
 NAME = "panzer"
-SIZE, QUALITY = (1024, 1024), 88
+SIZE, QUALITY = (1024, 1024), 86
 M = Part.metre = 5.95  # map units to a metre
 
 WHEELS = [1.80 - 0.5 * k for k in range(8)]
