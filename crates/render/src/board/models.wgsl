@@ -118,8 +118,8 @@ fn driven_off(c: Corner, s: Stand) -> bool { return (s.rows.x&7u) == PILLAGED &&
 // A place on a land work or a built wonder, or with `w` 0 a direction, gone with the part it belongs to. Everything else
 // stays: of what is drawn here only a work at work and a wonder with boats have a second row.
 fn worked(v: vec4f, c: Corner, s: Stand) -> vec3f {
-    let part = u32(c.extra.w*255.+.5);
-    if s.blend.x != 0u || s.blend.w == 0u || part == 0u || part == 255u { return v.xyz; }
+    let part = u32(c.extra.w*255.+.5)&127u;
+    if s.blend.x != 0u || s.blend.w == 0u || part == 0u { return v.xyz; }
     return v*between(part,s.blend.zw,f32(s.blend.y)/255.);
 }
 @vertex fn still(c: Corner, s: Stand) -> Solid {
