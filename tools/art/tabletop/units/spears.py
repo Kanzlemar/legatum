@@ -4,7 +4,16 @@
     python3 tools/art/tabletop/units/spears.py --check                    make them again and compare
 
 It needs NumPy, Pillow and the repository's history (the stone base comes from an old pack). figure.py makes the men; here is what they
-wear, carry and do, after their own paintings and the finds named beside each. Same bytes with NumPy 1.26 and Pillow 10.2."""
+wear, carry and do, after their own paintings and these finds and texts. Same bytes with NumPy 1.26 and Pillow 10.2 on Linux x86-64.
+
+Spearman: linen tunics woven to shape, with coloured bands at neck and shoulders (Met 447842; V&A fragments), though those are later.
+Hoplite: a Corinthian helmet from Olympia (Met 20.52.2); shield held by armband (porpax) and cord (antilabe); a linen cuirass whose
+shoulder pieces are fixed behind and laced on the chest.
+Phalangite: Asclepiodotus, Tactics 5: a bronze Macedonian shield eight palms across, not too hollow. Its circles are those of the
+Ptolemaic mould in the Allard Pierson Museum. Ours is 50 cm, not the 64 to 66 of the finds, or it would touch the pike.
+Legionary: banded armour after the Corbridge hoard; helmet with brow and neck guard after British Museum 1950,0706.1; the shield's
+height and its deep curve after the one from Dura-Europos (Yale 1933.715: 105.5 cm high, 30 deep), a little flatter and wider.
+Barbarian Spearman: Tacitus, Germania 17 for the pelts and the cloak held by a clasp, and 6 for shield and short spear."""
 import argparse, sys, tempfile
 from pathlib import Path
 import numpy as np
@@ -919,7 +928,7 @@ def phalangite(man, level, sheet):
 
 
 def pelta_paint(u, v):
-    """Beaten bronze with a star in the middle and half moons round it, as on the shields of Macedonian soldiers."""
+    """Beaten bronze with a star in the middle and rings within rings round it, as on the shields of Macedonian soldiers."""
     x, y = (u - .5) * 2, (.5 - v) * 2
     r, a = np.hypot(x, y), np.arctan2(y, x)
     n = noise(33, u.shape, (12, 12)) * .6 + noise(34, u.shape, (40, 40)) * .4 - .5
