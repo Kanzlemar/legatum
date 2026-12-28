@@ -186,11 +186,6 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let town = Mason::new(lots, site);
     let reach = site.room.reach;
     let wide = site.room.wide();
-    // The towers stand behind the open middle, seen from the south, so that they hide nobody there.
-    let side = [-1.5, -1.5, -0.5, -2.5][(4. * town.dice(30, 1)) as usize % 4] * FRAC_PI_3;
-    let out = if wide { CENTRE } else { HALL };
-    let centre = [out * side.cos(), out * side.sin()];
-    let nature = Nature::of(&town, centre);
     let peaks = chosen
         .iter()
         .copied()
@@ -198,6 +193,21 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let peaks: Vec<_> = peaks.collect();
     let peak = (peaks.get((town.dice(30, 13) * peaks.len() as f32) as usize)).copied();
     let high = peak.map_or(0., |l| lots[l].high);
+    // The towers stand behind the open middle, seen from the south, so that they hide nobody there. Where the landmark has no
+    // room on one side, for the water or the Walls, it stands on the next.
+    let first = (4. * town.dice(30, 1)) as usize;
+    let sides = (0..4).map(|k| {
+        let side = [-1.5, -1.5, -0.5, -2.5][(first + k) % 4] * FRAC_PI_3;
+        let out = if wide { CENTRE } else { HALL };
+        let centre = [out * side.cos(), out * side.sin()];
+        (centre, Nature::of(&town, centre))
+    });
+    let fits = |(at, nature): &([f32; 2], Nature)| {
+        peak.is_none_or(|l| town.room(&Place::new(l, *at, nature.turn, lots[l].half)))
+    };
+    let mut sides: Vec<_> = sides.collect();
+    let best = sides.iter().position(fits).unwrap_or(0);
+    let (centre, nature) = sides.swap_remove(best);
     let many = (2. * reach / STEP[1]) as i32 + 1;
     let mut blocks: Vec<Block> = (-many..=many)
         .flat_map(|i| (-many..=many).map(move |j| [i, j]))

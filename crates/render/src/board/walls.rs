@@ -18,11 +18,11 @@ const LEAST: f32 = 16.5;
 /// The share of the ground a regular line would take in that a town wants inside its own.
 const ENOUGH: f32 = 0.8;
 /// How far it stays from the end of a town's room.
-const EDGE: f32 = 3.4;
+const EDGE: f32 = 4.;
 /// How far out from the line anything stands: the Walls of Constantinople, at the stage that reaches furthest.
 const OUT: f32 = 2.35;
 /// What stays open past that, to the water and to the end of its room.
-const SPARE: f32 = 0.6;
+const SPARE: f32 = 0.25;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
@@ -57,8 +57,15 @@ impl Walls {
     /// ground.
     pub fn mark_out(tile: usize, scale: f32, dry: &Room) -> Self {
         let dice = |k: usize, salt| rnd(tile as i64, k as i64, salt) as f32;
-        // The furthest a corner goes in a direction.
-        let most = |a: f32| dry.far(along(a), EDGE);
+        // The furthest a corner goes in a direction: to the end of the room, or to the first water on the way.
+        let most = |a: f32| {
+            let (way, far) = (along(a), dry.far(along(a), EDGE));
+            let steps = (0..)
+                .map(|k| LEAST + 2. + k as f32)
+                .take_while(|&out| out < far);
+            let mut wet = steps.filter(|&out| (dry.dry)(way.map(|v| v * out)) < EDGE);
+            wet.next().unwrap_or(far)
+        };
         let least = 0.76;
         let draw = |n: usize, wild: f32| Walls {
             corners: std::array::from_fn(|k| {
@@ -376,11 +383,7 @@ mod tests {
     /// Every piece of every ring, bent: it stays by its line and inside the hex, and a gate keeps its shape.
     #[test]
     fn a_made_side_lies_along_a_straight_one() {
-        for name in [
-            "town-ancient-hamlet",
-            "town-contemporary-city",
-            towns::WORKS,
-        ] {
+        for name in ["town-ancient-hamlet", "town-modern", towns::WORKS] {
             let pack = pack::Pack::read(&pack::files(name)).unwrap();
             let rings = pack
                 .models

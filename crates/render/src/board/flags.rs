@@ -22,10 +22,10 @@ type Roof = (&'static str, [f32; 2]);
 
 /// Where a pole can stand on each kind of town: a building's model, then the place on it. The first is the best. They are
 /// picked by eye, because the highest thing on a lot is often a tree, a chimney or the cross of a church.
-const ROOFS: [(&str, [Roof; 3]); 12] = [
+const ROOFS: [(&str, &[Roof]); 7] = [
     (
         "town-ancient-hamlet",
-        [
+        &[
             ("town-10", [-3.35, 3.4]),
             ("town-13", [2.7, 0.]),
             ("town-06", [5.1, -5.4]),
@@ -33,7 +33,7 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-ancient-town",
-        [
+        &[
             ("town-12", [-0.68, 1.3]),
             ("town-05", [1.2, 5.4]),
             ("town-15", [0.52, 0.5]),
@@ -41,7 +41,7 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-classical-city",
-        [
+        &[
             ("town-13", [-1.1, 3.4]),
             ("town-16", [0.25, 1.8]),
             ("town-23", [1.55, -5.3]),
@@ -49,7 +49,7 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-medieval-town",
-        [
+        &[
             ("town-07", [-2.7, -1.7]),
             ("more-03", [-1.7, 0.]),
             ("town-14", [-0.7, 0.]),
@@ -57,7 +57,7 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-medieval-metropolis",
-        [
+        &[
             ("town-36", [-3.1, 0.1]),
             ("town-10", [1.2, 0.]),
             ("town-06", [0., -1.]),
@@ -65,7 +65,7 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-renaissance-town",
-        [
+        &[
             ("town-15", [-1.1, 1.2]),
             ("town-08", [0., -0.5]),
             ("town-23", [0.5, 0.]),
@@ -73,50 +73,10 @@ const ROOFS: [(&str, [Roof; 3]); 12] = [
     ),
     (
         "town-renaissance-city",
-        [
+        &[
             ("town-07", [-1.47, 0.]),
             ("town-18", [-3.22, 1.]),
             ("town-17", [-0.95, 4.5]),
-        ],
-    ),
-    (
-        "town-machine-town",
-        [
-            ("town-29", [0.6, 1.4]),
-            ("town-26", [0., 0.]),
-            ("town-24", [0., 1.2]),
-        ],
-    ),
-    (
-        "town-machine-city",
-        [
-            ("town-17", [-1.15, -2.8]),
-            ("town-11", [-0.1, -2.]),
-            ("town-20", [0., 0.2]),
-        ],
-    ),
-    (
-        "town-modern-town",
-        [
-            ("town-18", [0., 0.]),
-            ("town-23", [0.9, 1.2]),
-            ("town-04", [0.6, 0.]),
-        ],
-    ),
-    (
-        "town-modern-city",
-        [
-            ("town-20", [0., 0.]),
-            ("town-21", [0.9, 1.6]),
-            ("town-02", [1.4, 0.7]),
-        ],
-    ),
-    (
-        "town-contemporary-city",
-        [
-            ("town-22", [0., 0.]),
-            ("town-06", [0., 0.]),
-            ("town-12", [0., 0.]),
         ],
     ),
 ];
@@ -171,7 +131,7 @@ pub fn spots(
     (scale, large): (f32, bool),
     mesh: &(Vec<Corner>, Vec<u16>),
 ) -> Vec<[f32; 3]> {
-    let roofs = ROOFS.iter().find(|r| r.0 == pack).map_or(&[][..], |r| &r.1);
+    let roofs = ROOFS.iter().find(|r| r.0 == pack).map_or(&[][..], |r| r.1);
     let roofs = roofs.iter().flat_map(|&(model, at)| {
         let here = houses.iter().filter(move |h| h.0 == model);
         here.map(move |h| h.1.over(at, scale))
@@ -213,7 +173,7 @@ pub fn roof(
     scale: f32,
     [x, y, _]: [f32; 3],
 ) -> Option<usize> {
-    let roofs = &ROOFS.iter().find(|r| r.0 == pack)?.1;
+    let roofs = ROOFS.iter().find(|r| r.0 == pack)?.1;
     houses.iter().position(|(model, place)| {
         (roofs.iter()).any(|&(m, at)| m == *model && place.over(at, scale) == [x, y])
     })

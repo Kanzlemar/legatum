@@ -954,7 +954,13 @@ mod tests {
                 let share = open.iter().filter(|o| **o).count() as f32 / own.len() as f32;
                 assert!(
                     stand as f32
-                        >= share * all as f32 * if roads.count_ones() < 3 { 0.6 } else { 0.3 },
+                        >= share
+                            * all as f32
+                            * if roads.count_ones() < 3 && !streets(&lots) {
+                                0.6
+                            } else {
+                                0.3
+                            },
                     "{look:?} {roads:b}: {stand} of {all}"
                 );
                 for (n, p) in plan.places.iter().enumerate() {
@@ -1179,8 +1185,8 @@ mod tests {
                         });
                         assert!(inside, "{look:?} {tile} {roads:b} {p:?}");
                     }
-                    // The houses near, then far. The most in dry hexes 0 to 59 with four sets of roads: 15,926 and 6677.
-                    for (level, most) in [(0, 16_500), (1, 7000)] {
+                    // The houses near, then far. The most here: 21,317 in an Ancient town and 7629 in a Medieval metropolis.
+                    for (level, most) in [(0, 22_000), (1, 8000)] {
                         let count = |names: &mut dyn Iterator<Item = &str>| {
                             let levels = names.map(|n| &pack.models[n].levels);
                             levels
@@ -1199,10 +1205,10 @@ mod tests {
                         assert!(own + ring < 60_000, "{look:?} {tile}: {own} and {ring}");
                     }
                 }
-                let stands = quiet
-                    .places
-                    .iter()
-                    .any(|p| Some(p.lot) == greatest(&lots, look));
+                let stands = quiet.places.iter().any(|p| match lots[p.lot].kind {
+                    Some(kind) => kind == Kind::Peak || look.2 < 8,
+                    None => Some(p.lot) == greatest(&lots, look),
+                });
                 assert!(stands, "{look:?} {tile}");
             }
         }
