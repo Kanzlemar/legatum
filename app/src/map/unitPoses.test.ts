@@ -287,9 +287,9 @@ it('walks a bent road without a jump in place, heading or wheels, and turns back
   expect(p.show(at()).settling).toBe(false);
 });
 
-it('stands in front of a town and beside its partner exactly where the painted tokens do', () => {
+it('leaves its place in a town to the board, and stands beside its partner exactly where the painted tokens do', () => {
   const town = quiet(v => { v.cities.push({ id: 1, pos: hex(33) } as never); });
-  expect(one(town(), 1)!.y).toBeCloseTo(pt(33).y + 10.8, 3);
+  expect(one(town(), 1)!.y).toBeCloseTo(pt(33).y, 3);
   const pair = quiet(v => { v.units.push(unit(20, 'Settler', 0, 33)); v.units.at(-1)!.military = false; });
   const rows = player().show(pair());
   const centre = hexToPixel(hex(33), HEX_SIZE);

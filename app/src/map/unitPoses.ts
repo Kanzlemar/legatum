@@ -3,7 +3,7 @@ import { pixelToHex, tileIndex } from '../hex';
 import type { Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { shownPlane } from './aircraftHud';
 import { deathPos, DEATH_MS, glideEase, lungeAmount, stepPos, world, type CombatPlan, type FxStep, type Pt, type ShotKind } from './combatFx';
-import { CITY_UNIT_DROP, HEX_SIZE, stackOffset, stackSpacing } from './grid';
+import { HEX_SIZE, stackOffset, stackSpacing } from './grid';
 import type { RenderInput } from './render';
 import { ELEPHANT_ASIDE, elephantWithGear, unitPiece, type UnitPiece } from './unitModel';
 
@@ -277,7 +277,7 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
   const hexes = new Set(crowd.flatMap(m => (plan.moves.get(m.unit.id)?.flatMap(s => s.path) ?? [world(m.unit.pos)]).map(p => hexKey(pixelToHex(p.x, p.y, HEX_SIZE)))));
   const there = meetings.length ? everyone.filter(m => (plan.moves.get(m.unit.id)?.flatMap(s => s.path) ?? [world(m.unit.pos)]).some(p => hexes.has(hexKey(pixelToHex(p.x, p.y, HEX_SIZE))))) : [];
   const slots = new Map<number, Map<number, number>>(), ways = new Map<number, Way[]>();
-  let zoom = 0, spacing = (_: number): Pt => ({ x: 0, y: 0 }), drop = (_: UnitView) => 0;
+  let zoom = 0, spacing = (_: number): Pt => ({ x: 0, y: 0 });
   const slotsNow = (k: number) => { let now = slots.get(k); if (!now) slots.set(k, now = slotsAt(there, plan, k * SAMPLE_MS, allied)); return now; };
   /** Where one stands at every sample of a meeting. A piece slides from one place in its hex to another, as `pose` lets it. */
   const follow = (m: Member, first: number, count: number) => {
@@ -286,7 +286,7 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
     for (let k = Math.max(0, first - 8); k < first + count; k++) {
       const slot = slotsNow(k).get(m.unit.id), to = slot === undefined ? { x: 0, y: 0 } : spacing(slot);
       at = at ? { x: to.x + (at.x - to.x) * keep, y: to.y + (at.y - to.y) * keep } : to;
-      if (k >= first) { const on = onRoad(m, plan, k * SAMPLE_MS); out.push({ x: on.x + at.x, y: on.y + at.y + drop(m.unit) }); }
+      if (k >= first) { const on = onRoad(m, plan, k * SAMPLE_MS); out.push({ x: on.x + at.x, y: on.y + at.y }); }
     }
     return out;
   };
@@ -324,7 +324,7 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
     return out;
   };
   return {
-    look(z: number, places: typeof spacing, drops: typeof drop) { if (z !== zoom) ways.clear(); zoom = z; spacing = places; drop = drops; },
+    look(z: number, places: typeof spacing) { if (z !== zoom) ways.clear(); zoom = z; spacing = places; },
     at: (m: Member, t: number) => before(m, Infinity, t),
   };
 }
@@ -376,7 +376,7 @@ export function unitPoser() {
       }
       const slots = slotsAt(shown.members, fx?.plan, fx?.t ?? 0, allied);
       const towns = new Set(view.cities.map(c => `${c.pos.q},${c.pos.r}`));
-      giving?.look(cam.zoom, spacing, u => towns.has(hexKey(u.pos)) ? HEX_SIZE * CITY_UNIT_DROP : 0);
+      giving?.look(cam.zoom, spacing);
       // How far the fight went on since the last frame, on its own clock, which may run faster than the frames.
       const went = fx && played?.plan === fx.plan ? Math.max(0, fx.t - played.t) : 0;
       played = fx ? { plan: fx.plan, t: fx.t } : undefined;
@@ -406,7 +406,6 @@ export function unitPoser() {
           at.x += o.x;
           at.y += o.y;
         }
-        if (towns.has(key)) at.y += HEX_SIZE * CITY_UNIT_DROP;
         // The tile it stands on, by its own road rather than by a lunge or a place in a stack.
         const under = footing(view, leg ? pixelToHex(leg.share < 0.5 ? leg.a.x : leg.b.x, leg.share < 0.5 ? leg.a.y : leg.b.y, HEX_SIZE)
           : moved ? pixelToHex(at.x, at.y, HEX_SIZE) : u.pos), home = under >= 0 ? under : footing(view, u.pos);

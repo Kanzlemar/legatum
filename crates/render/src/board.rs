@@ -145,8 +145,8 @@ pub struct Board {
     towns: BTreeMap<u32, Town>,
     /// The towns to put together once the land lies still: laid out anew, or with other ground under their feet.
     unbuilt: BTreeSet<u32>,
-    /// The towns whose garrison has a base too wide for their square, and how wide: the houses in the middle make way.
-    crowded: BTreeMap<u32, f32>,
+    /// The towns whose garrison needs more than their square, and the ground it takes: the houses there make way.
+    crowded: BTreeMap<u32, Vec<plan::Taken>>,
     /// Whether the ground under a town is worn in other places than what was sent.
     worn_anew: bool,
     bridges: Vec<bridges::Bridge>,
@@ -173,6 +173,9 @@ struct Town {
     plan: plan::Plan,
     yard: Vec<[u8; 4]>,
 }
+
+/// How much room siege gear takes in a town.
+const GEAR_ROOM: f32 = 10.;
 
 /// The pack that a town, once put together, has to itself.
 fn built_town(tile: u32) -> String {
@@ -740,8 +743,9 @@ impl Board {
         if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
             let (from, roads) = (town(city), self.roads[tile as usize]);
             let lots = &self.lots[&from];
-            let base = self.crowded.get(&tile).copied().unwrap_or(0.);
-            let places = (own.plan.places.iter()).filter(|p| p.distance([0.; 2]) > base);
+            let taken = self.crowded.get(&tile).map_or(&[][..], |t| t);
+            let clear = |p: &&plan::Place| !taken.iter().any(|t| p.under(t));
+            let places = own.plan.places.iter().filter(clear);
             let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
             let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
             let ring = walls(towns::ring(city.walls, roads).collect());
@@ -772,24 +776,42 @@ impl Board {
         }
     }
 
-    /// The towns whose garrison has a base too wide for their square, from when it enters the hex until it leaves.
-    fn crowds_square(&self) -> BTreeMap<u32, f32> {
+    /// What a garrison takes of each town that goes past its hex, if its square is too small: for a wide base, for two pieces side
+    /// by side, or with siege gear. It goes by the hex a piece belongs to and where it comes to rest, so nothing is built
+    /// again while one moves.
+    fn crowds_square(&self) -> BTreeMap<u32, Vec<plan::Taken>> {
         let w = self.land.width();
-        let mut wide = BTreeMap::new();
+        let wide = self.cities.iter().filter(|c| plan::wide(reach(c)));
+        let mut guests: BTreeMap<u32, Vec<&Pose>> = wide.map(|c| (c.tile, vec![])).collect();
         for p in self.poses.iter().filter(|p| p.fade < 1.) {
-            let town = |c: &&City| c.tile == p.home && plan::wide(reach(c));
-            let [x, y] = geom::center(p.home as i32 % w, p.home as i32 / w);
-            let far = (p.at[0] - x).hypot(p.at[1] - y);
-            if far > geom::HEX_W / 2. || !self.cities.iter().any(|c| town(&c)) {
-                continue;
-            }
-            let own = self.models.find(&self.piece(p).0).and_then(|m| m.1.base);
-            if let Some(base) = own.filter(|b| b.radius > plan::PARADE) {
-                let most = wide.entry(p.home).or_insert(0f32);
-                *most = most.max(base.radius);
+            if let Some(own) = guests.get_mut(&p.home) {
+                own.push(p);
             }
         }
-        wide
+        let taken = |(tile, own): (u32, Vec<&Pose>)| {
+            let base = |p: &&Pose| {
+                let own = self.models.find(&self.piece(p).0).and_then(|m| m.1.base);
+                own.map_or(0., |b| b.radius)
+            };
+            let most = own.iter().map(base).fold(0., f32::max);
+            let gear: Vec<_> = (own.iter())
+                .filter(|p| self.units[p.unit].gear.is_some())
+                .collect();
+            if most <= plan::PARADE && own.len() < 2 && gear.is_empty() {
+                return None;
+            }
+            // Two stand as far apart as the page ever puts them (`stackOffset` in grid.ts).
+            let [x, y] = if own.len() > 1 { [18.4, -4.8] } else { [0.; 2] };
+            let mut all = vec![plan::Taken([x, y], [-x, -y], most)];
+            let [a, b] = geom::center(tile as i32 % w, tile as i32 / w);
+            for p in gear {
+                // In steps, because it slides to its place.
+                let at = [p.gear[0] - a, p.gear[1] - b].map(|v| 4. * (v / 4.).round());
+                all.push(plan::Taken(at, at, GEAR_ROOM));
+            }
+            Some((tile, all))
+        };
+        guests.into_iter().filter_map(taken).collect()
     }
 
     /// The ground round each kind of land work, then under each town.
@@ -1224,7 +1246,7 @@ impl Board {
         for c in self.cities.iter().filter(wide) {
             let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
             let near = 1. - relief::smooth(0., 31., (a - x).hypot(b - y));
-            // A piece too wide for the square needs the middle, where the Walls are farthest.
+            // A garrison that needs more than the square has the middle, where the Walls are farthest.
             if self.crowded.contains_key(&c.tile) {
                 continue;
             }
@@ -2057,7 +2079,18 @@ impl Board {
             if self.drawn > 0. && self.caravans.tiles().any(on_view) {
                 self.ambient = self.ambient.max(caravans::WAIT);
             }
-            for c in self.caravans.shown(&room) {
+            // A wide town's own garrison stands well inside its gate, out of everyone's way.
+            let gate = |c: &&City| plan::wide(reach(c));
+            let towns: Vec<_> = self.cities.iter().filter(gate).collect();
+            let gates = towns.iter().map(|c| (c.tile, 0.9 * reach(c))).collect();
+            let inside = |p: &scatter::Stand| {
+                towns.iter().any(|c| {
+                    let [x, y] = geom::center(c.tile as i32 % w, c.tile as i32 / w);
+                    (p.at[0] - x).hypot(p.at[1] - y) < 26.
+                })
+            };
+            let on_road: Vec<_> = room.iter().filter(|p| !inside(p)).copied().collect();
+            for c in self.caravans.shown(&on_road, &gates) {
                 let [x, y] = c.at;
                 let (col, row) = geom::tile_at(x, y);
                 let tile = (row * land.width() + col) as u32;
@@ -2924,7 +2957,37 @@ mod tests {
         let (fewer, tank) = with(1., 0.);
         assert!(fewer < all, "{fewer} {all}");
         assert_eq!(tank, [x, y]);
-        assert_eq!(with(1., 40.), (all, foot), "it has left");
+        assert_eq!(
+            with(1., 10.).0,
+            fewer,
+            "nothing is built again while it moves"
+        );
+        board.pose_units(&[]);
+        board.prepare(d, q);
+        assert!(board.crowded.is_empty(), "it has left");
+        // Two side by side, where the page puts them.
+        let row = |unit: f32, k: f32| {
+            [
+                unit,
+                40.,
+                x + 18.4 * k,
+                y - 4.8 * k,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                x,
+                y,
+            ]
+        };
+        board.pose_units(&[row(0., 1.), row(1., -1.)].concat());
+        board.prepare(d, q);
+        let town = &board.models.find(&built_town(40)).unwrap().1.pack.models["town"];
+        assert!(town.levels[0].indices.len() < fewer);
+        assert_eq!(board.stand([x + 18.4, y - 4.8]), [x + 18.4, y - 4.8]);
     }
 
     #[test]

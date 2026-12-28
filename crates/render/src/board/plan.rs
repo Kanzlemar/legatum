@@ -206,9 +206,14 @@ impl Room<'_> {
     }
 }
 
-/// Whether a town of this reach goes past the sides of its hex.
+/// Ground in a town that a piece takes: all so near a line, both ends counted from the middle of the hex.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken(pub [f32; 2], pub [f32; 2], pub f32);
+
+/// Whether a town of this reach goes so far past the sides of its hex that a garrison outside it would stand in the next. The
+/// corners of a small town's Walls go past them too, but their sides don't.
 pub fn wide(reach: f32) -> bool {
-    reach > HEX_W / 2.
+    reach > crate::geom::HEX_SIZE
 }
 
 /// Half as wide as a road and its verge.
@@ -295,8 +300,14 @@ impl Place {
         model.iter().map(stood).collect()
     }
 
+    /// Whether it stands on ground that something takes.
+    pub fn under(&self, Taken(from, to, wide): &Taken) -> bool {
+        let at = |k: usize| [0, 1].map(|i| from[i] + (to[i] - from[i]) * k as f32 / 8.);
+        (0..=8).any(|k| self.distance(at(k)) < *wide)
+    }
+
     /// How far a place lies from its walls, 0 inside them.
-    pub fn distance(&self, [x, y]: [f32; 2]) -> f32 {
+    fn distance(&self, [x, y]: [f32; 2]) -> f32 {
         let [a, b] = turned([x - self.at[0], y - self.at[1]], -self.turn);
         let out = [a.abs() - self.half[0], b.abs() - self.half[1]];
         out[0].max(0.).hypot(out[1].max(0.))
@@ -1013,8 +1024,11 @@ mod tests {
                 let far = far.map(|[x, y]| x.hypot(y)).fold(0., f32::max);
                 let built: f32 = houses.iter().map(|p| 4. * p.half[0] * p.half[1]).sum();
                 // The Ancient hamlet has as many buildings as the next size up, but some of its own are sheds.
+                let sheds = look.0 == "ancient-town";
                 assert!(
-                    houses.len() >= before.0 && built > 1.2 * before.1 && far > before.2,
+                    houses.len() + usize::from(sheds) > before.0
+                        && built > 1.2 * before.1
+                        && far > before.2,
                     "{look:?} {} {built} {far}",
                     houses.len()
                 );
