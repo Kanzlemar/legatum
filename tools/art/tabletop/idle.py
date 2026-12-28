@@ -15,7 +15,7 @@ import numpy as np
 HERE = Path(__file__).parent
 PACKS = HERE / '../../../assets/tabletop'
 ROWS, SECONDS = 24, 7.  # Two slow breaths and one shift of the weight.
-TOSS = 'horseman', 'cataphract', 'rider'  # Their horses also throw up their heads, which wants twice the rows.
+TOSS = 'horseman', 'cataphract', 'rider'  # Their horses also throw up their heads, as fast as this many rows can show.
 BONES = ['base', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head',
          'upperarm_l', 'lowerarm_l', 'hand_l', 'thigh_l', 'calf_l', 'foot_l',
          'upperarm_r', 'lowerarm_r', 'hand_r', 'thigh_r', 'calf_r', 'foot_r']
@@ -87,7 +87,7 @@ def at(bone, p):
     return bone[:, :3] @ p + bone[:, 3]
 
 
-def library(rows=ROWS):
+def library():
     """The idle on the board's axes: each trunk bone's turn away from its mean, and the hips' shift as a share of a leg. A few
     waves of each, so that the loop closes."""
     data, rest = np.load(HERE / 'ual.npz'), json.loads((HERE / 'ual.json').read_text())['rest']
@@ -96,7 +96,7 @@ def library(rows=ROWS):
 
     def waves(v):
         f = np.fft.rfft(v - v.mean(0), axis=0) / len(v)
-        t = np.arange(rows) / rows
+        t = np.arange(ROWS) / ROWS
         return sum(2 * np.real(f[k] * np.exp(2j * np.pi * k * t)[:, None]) for k in range(1, 5))
 
     out = {}
@@ -238,7 +238,7 @@ def elephant():
 
 def toss(t):
     """One throw of the head late in the clip, in degrees: it sinks, goes up twice, the second time less, and settles."""
-    return np.interp(t, (.48, .55, .615, .68, .745, .81, .88, .95), (0, -7, 11, -4, 6, -1.5, 1, 0))
+    return np.interp(t, np.arange(11, 23) / ROWS, (0, -3, -5, 1, 7, 3, -2, 1, 3, 1, -.5, 0))
 
 
 def mounted(poses, grip, chin, tail, hips, chest, head, upper, held, throws=False):
@@ -247,9 +247,8 @@ def mounted(poses, grip, chin, tail, hips, chest, head, upper, held, throws=Fals
     leans half as far, about his grip on it. Legs, barrel and stone stay as they are. One that `throws` tosses its
     head once a round."""
     x, y, z = np.eye(3)
-    n = 2 * ROWS if throws else ROWS
-    turns, _ = library(n)
-    out = np.tile(np.eye(3, 4), (n, poses.shape[1], 1, 1))
+    turns, _ = library()
+    out = np.tile(np.eye(3, 4), (ROWS, poses.shape[1], 1, 1))
 
     def joint(bone, on, near=np.zeros(3)):
         """`near` settles what the poses leave open: the Keshig's head only ever turns about his neck, at no height."""
@@ -260,7 +259,7 @@ def mounted(poses, grip, chin, tail, hips, chest, head, upper, held, throws=Fals
     if throws:  # These have a wrist that both bones know.
         grip = joint(held[0], upper[3])
     dock = [joint(b, a) for a, b in zip((1, *tail), tail)]
-    for i, t in enumerate(np.arange(n) / n):
+    for i, t in enumerate(np.arange(ROWS) / ROWS):
         m = out[i]
         up = toss(t) if throws else 0.
         m[2] = hung(m[1], (-3 + 3 * wave(t, 1, .4) + .8 * up) * x + 2.5 * wave(t, 1, .1) * z, neck)
