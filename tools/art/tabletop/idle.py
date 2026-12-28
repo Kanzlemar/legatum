@@ -34,7 +34,7 @@ UNITS = {
     'archer': ([BOW], []),
     'rifleman': ([('lr', [19, 20], .6, '')], []),
     'legionary': ([('r', [19], .45, 'end'), SHIELD], []),
-    'spartan-hoplite': ([('r', [19], .45, 'end'), SHIELD], []),
+    'spartan-hoplite': ([('r', [19], .45, 'end'), SHIELD], [21, 22]),  # And his cloak.
     'phalangite': ([('lr', [19, 20], .7, 'end')], []),  # His shield hangs on the arm that holds the pike, and keeps clear of it.
     'pikeman': ([('lr', [19], .7, 'end')], []),
     'reislaufer': ([('r', [19], .4, 'end'), EMPTY], []),
