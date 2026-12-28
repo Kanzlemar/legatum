@@ -162,7 +162,7 @@ mod tests {
     }
 
     /// The pieces with a clip of their own, with each hand that holds something and a bone of what it holds.
-    const OWN: [(&str, &[[usize; 2]]); 22] = [
+    const OWN: &[(&str, &[[usize; 2]])] = &[
         ("foot", &[[15, 19], [9, 20]]),
         ("archer", &[[9, 19], [15, 19], [15, 24]]),
         ("rifleman", &[[9, 19], [15, 19]]),
@@ -178,6 +178,7 @@ mod tests {
         ("warakaq", &[[15, 19], [15, 21], [9, 20]]),
         ("composite-archer", &[[9, 19], [15, 19], [15, 24]]),
         ("barbarian-archer", &[[9, 19], [15, 19], [15, 24]]),
+        ("barbarian-spearman", &[[15, 19], [9, 20]]),
         ("crossbowman", &[[15, 19], [9, 22]]),
         ("arquebusier", &[[15, 19]]),
         ("musketman", &[[9, 19], [15, 19]]),
@@ -260,7 +261,7 @@ mod tests {
             .filter(|p| own(p).is_some())
             .collect();
         assert_eq!(found.len(), OWN.len() + BEASTS.len());
-        for (piece, held) in OWN {
+        for &(piece, held) in OWN {
             let (pack, clip, _) = own(piece).expect(piece);
             let b = pack.bend.as_ref().unwrap();
             let pose = |row, bone| pose(b, row, bone);
