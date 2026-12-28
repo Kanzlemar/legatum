@@ -6,8 +6,8 @@ const packs = resolve(__dirname, '../../../assets/tabletop');
 // Degrees between two rows, a sixtieth of a second. The fastest turn that belongs to a movement is an archer's as he looses (69).
 const LIMIT = 70;
 const upTo = (count: number, from = 0) => Array.from({ length: count }, (_, i) => from + i);
-/** The bones of the body. Those after them are weapons, and arrows and flashes that jump out of sight on purpose. */
-const body = (bones: number) => (bones === 44 ? CARRIER_CREW : upTo(bones === 32 ? 28 : bones >= 20 ? 19 : 0));
+/** The bones of the body. Those after them are weapons, and arrows and flashes that jump out of sight on purpose. A machine has none, and the tanks have 26 bones. */
+const body = (bones: number) => (bones === 44 ? CARRIER_CREW : upTo(bones === 32 ? 28 : bones >= 20 && bones <= 25 ? 19 : 0));
 /** The Mechanised Infantry is a vehicle with two soldiers beside it: 13 bones each, then a rifle and a flash. */
 const CARRIER_CREW = [...upTo(13, 6), ...upTo(13, 21)];
 
