@@ -25,7 +25,7 @@ class CarrierRampTest(unittest.TestCase):
         order = struct.unpack_from(f"<{m}H", self.data["mesh.i"], 2 * b)
         for piece in hinge.pieces(points, [order[k:k + 3] for k in range(0, m, 3)]):
             x, y, _ = (max(c) - min(c) for c in zip(*(points[k] for k in piece)))
-            if 6.3 < x < 6.5 and 4 < y < 6:
+            if hinge.WIDE[0] < x < hinge.WIDE[1] and 4 < y < 6:
                 return [a + k for k in piece]
         self.fail("no ramp")
 

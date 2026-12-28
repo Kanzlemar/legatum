@@ -109,6 +109,8 @@ describe('a unit\'s badge', () => {
     const row = strike.first + CONTACT * (strike.count - 1), whole = Math.floor(row), part = row - whole;
     // Every corner of the finest model as the shot goes: how far ahead, to the right, and up. A model faces along its y, with its right at -x.
     const [first, count] = models[pack].levels[0].corners as [number, number];
+    // Of the rocket truck only its tubes (bone 2) count, or a part of the cab nearby would do.
+    const own = (i: number) => pack !== 'rockets' || skin[(first + i) * 8] === 2;
     const corners = Array.from({ length: count }, (_, i) => {
       const k = first + i, from = [0, 4, 8].map((o) => mesh.readFloatLE(k * 24 + o)), to = [0, 0, 0];
       for (let j = 0; j < 4; j++) for (let axis = 0; axis < 3; axis++) for (const [frame, share] of [[whole, 1 - part], [whole + 1, part]] as const) {
@@ -116,7 +118,7 @@ describe('a unit\'s badge', () => {
         if (by) to[axis]! += by * (from[0]! * poses.readFloatLE(m) + from[1]! * poses.readFloatLE(m + 4) + from[2]! * poses.readFloatLE(m + 8) + poses.readFloatLE(m + 12));
       }
       return { ahead: to[1]!, right: -to[0]!, up: to[2]! };
-    });
+    }).filter((_, i) => own(i));
     const v = view([{ pos: { q: 1, r: 1 }, kind }]), { reach, side, high } = shotStart(v, v.units[0], faction);
     const off = (c: typeof corners[number]) => Math.hypot(c.ahead - reach, c.right - side, c.up - high);
     const tip = barrel ? corners.reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');

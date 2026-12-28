@@ -10,10 +10,10 @@
       "https://commons.wikimedia.org/wiki/File:Russian_BM-21_Grad_in_Saint_Petersburg.JPG",
       "https://commons.wikimedia.org/wiki/File:URAL_375D_(2).JPG"
     ],
-    "note": "Metres. Published: length, width, cab roof, the wheelbase (3.5 to 3.6 by source) + 1.40, track (2.00 to 2.05), 40 tubes of 122 mm in 4 rows of 10. Measured on the photographs, corrected for perspective, with the wheel as the ruler: the rest.",
+    "note": "Metres. Published: length, height on the road, width and cab roof (of the truck), the wheelbase (3.5 to 3.6 by source) + 1.40, track (2.00 to 2.05), 40 tubes of 122 mm in 4 rows of 10. Measured on the photographs, corrected for perspective, with the wheel as the ruler: the rest.",
     "metres": {
-      "length": 7.35, "width": 2.69, "cab roof": 2.68, "front to middle axle": 3.55, "middle to rear axle": 1.4, "track": 2.0,
-      "wheel": 1.26, "tyre width": 0.37, "tube length": 3.0, "cab back behind front axle": 1.4, "nose ahead of front axle": 0.65
+      "length": 7.35, "width": 2.69, "road height": 3.09, "cab roof": 2.68, "front to middle axle": 3.55, "middle to rear axle": 1.4, "track": 2.0,
+      "wheel": 1.26, "tyre width": 0.37, "tube length": 3.0, "launcher pivot behind front axle": 5.35, "launcher pivot height": 2.05, "cab back behind front axle": 1.4, "nose ahead of front axle": 0.65
     },
     "counts": {"tubes": 40, "wheels": 6, "spare wheels": 1}
   }

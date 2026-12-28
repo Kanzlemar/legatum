@@ -18,18 +18,19 @@ from pathlib import Path
 import numpy as np
 
 import bake
+import sizes
 from bake import AHEAD, FAR, FINE, MATS, NEAR, OUT, ROOT, STONE, WHOLE, Body, Flat, Patch, Tread, mix, noise3, turned
 
 PACK = ROOT / "assets/tabletop/unit-rockets"
 PARTS = Path(__file__).with_name("wheels-parts.json")
 SIZE, QUALITY = (1024, 1024), 88
-SCALE = 4.9
+SCALE = sizes.MEASURE["rockets"][1]
 
 # Metres.
 R, HALF, TRACK = 0.63, 0.185, 1.0  # a wheel's radius, half its width, how far out its middle is
 AXLES = (2.475, -1.075, -2.475)
 HUB = [(0.6 * R, 0.15), (0.53 * R, 0.07), (0.36 * R, 0.08), (0.33 * R, 0.17), (0.2 * R, 0.2), (0.17 * R, 0.26), (0, 0.27)]
-PIVOT, RISE = np.array([0, -2.95, 2.02]), 33  # what the tubes turn about, and how far they are raised as it stands
+PIVOT, RISE = np.array([0, -2.95, 2.1]), 33  # what the tubes turn about, and how far they are raised as it stands
 ACROSS, UP, BORE = 0.163, 0.172, 0.068
 TAIL, LIP, FRONT, LOW = -0.55, 1.5, 2.45, 0.2  # along the tubes from the pivot: the ends of the case and the mouths; the lowest row
 WIDE, TOP = 5 * ACROSS + 0.045, LOW + 3 * UP + 0.12
@@ -133,9 +134,11 @@ NOSE = 3.06
 
 
 def bonnet(b, fine):
-    rows = [(COWL - 0.08, 0.8, 2.03), (2.26, 0.76, 2.02), (2.75, 0.66, 1.94), (2.95, 0.6, 1.86), (3.02, 0.585, 1.8), (NOSE, 0.565, 1.72)]
+    # From afar the grille is only painted, so the bonnet itself reaches as far as its frame.
+    end = NOSE if fine else NOSE + 0.07
+    rows = [(COWL - 0.08, 0.8, 2.03), (2.26, 0.76, 2.02), (2.75, 0.66, 1.94), (2.95, 0.6, 1.86), (3.02, 0.585, 1.8), (end, 0.565, 1.72)]
     b.loft([arch(y, w, z, 1.18, fine) for y, w, z in (rows if fine else [rows[0], rows[2], rows[5]])][::-1], crease=50)
-    face = arch(NOSE, 0.565, 1.72, 1.06, fine)
+    face = arch(end, 0.565, 1.72, 1.06, fine)
     b.mesh(face, [(0, k, k + 1) for k in range(1, len(face) - 1)], "dark" if fine else "paint", 30)
     if fine:
         # The grille: upright bars in a heavy frame that stands proud, wider at the head.
@@ -628,34 +631,6 @@ def vehicle(fine, sets):
     return b, frame, load, one
 
 
-def check(b, name="rockets"):
-    """Hold the model against the published sizes."""
-    want = json.loads(PARTS.read_text())[name]
-    p, bone, mat = b.get("p") / SCALE, b.get("bone"), b.get("mat")
-    truck, sheet, rolls = p[bone == TRUCK], p[(bone == TRUCK) & (mat == MATS.index("paint"))], bone >= ROLLS
-    front, mid, rear = ((p[bone == k][..., 1].min() + p[bone == k][..., 1].max()) / 2 for k in (ROLLS, ROLLS + 2, ROLLS + 4))
-    tyre = p[(bone == ROLLS) & (mat == MATS.index("rubber"))]
-    inside = np.abs(truck[..., 0]).max(1) < 0.8
-    cabin = sheet[(sheet[..., 2].min(1) > 2.5) & (np.abs(sheet[..., 0]).max(1) < 0.95)]
-    nose = sheet[(np.abs(sheet[..., 0]).max(1) < 0.6) & (sheet[..., 2].min(1) > 1.2)]
-    pipes = (b.get("p")[(bone == TUBES)] / SCALE - PIVOT) @ turned(0, RISE)
-    have = {"length": np.ptp(truck[..., 1]), "width": np.ptp(p[bone <= TRUCK + 1][..., 0]), "cab roof": truck[inside][..., 2].max(), "front to middle axle": front - mid,
-            "middle to rear axle": mid - rear, "track": tyre[..., 0].min() + tyre[..., 0].max(), "wheel": np.ptp(p[rolls][..., 2]),
-            "tyre width": np.ptp(tyre[..., 0]), "tube length": np.ptp(pipes[..., 1]), "cab back behind front axle": front - cabin[..., 1].min(),
-            "nose ahead of front axle": nose[..., 1].max() - front}
-    report(want["metres"], have)
-
-
-def report(want, have):
-    wrong = []
-    for k, v in want.items():
-        off = have[k] / v - 1
-        print(f"  {k}: {have[k]:.2f} m, real {v} ({off:+.1%})")
-        if abs(off) > 0.05:
-            wrong.append(k)
-    assert not wrong, f"more than 5% off: {wrong}"
-
-
 def build():
     sets = charts()
     truck, tubes, wheel, plain, bore, flame = sets
@@ -685,11 +660,12 @@ def build():
     stone = np.asarray(bake.Image.open(bake.tank.KEPT / "stone.png").convert("RGB"), float)
     picture = bake.sheet(every, SIZE, stone, jobs)
     bodies = [vehicle(fine, sets)[0] for fine in (NEAR, FAR)]
-    check(bodies[0])
     copies = [bake.level(k, b, every, SIZE, True) for k, b in enumerate(bodies)]
     move = poses()
     manifest = {"base": {"high": 2.772, "radius": 20.0, "rest": -0.8}, "bones": move.shape[1], "poses": len(move), "format": 1, "clips": clips(), "gait": rolling(AXLES, TRACK, R, SCALE, ROLLS)}
-    return bake.pack("rockets", copies, picture, move, manifest, SIZE, QUALITY)
+    files = bake.pack("rockets", copies, picture, move, manifest, SIZE, QUALITY)
+    sizes.report("rockets", json.loads(PARTS.read_text())["rockets"], json.loads(files["manifest.json"]), files)
+    return files
 
 
 def main():

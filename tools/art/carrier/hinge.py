@@ -8,8 +8,8 @@ is moved, twisted or fixed to another bone fails.
 import math
 import struct
 
-WIDE = (6.3, 6.5)  # both run the full width of the opening
-SILL = (3.204, -13.0385, 6.332)  # the hull floor's rear corners, at +x and -x
+WIDE = (6.1, 6.35)  # both run the full width of the opening
+SILL = (3.1104, -13.2624, 6.228)  # the hull floor's rear corners, at +x and -x
 HULL, RAMP = 1, 4  # the bones they hang on
 INSIDE = 0.02  # how far the rod's middle may stand outside the ramp's side
 

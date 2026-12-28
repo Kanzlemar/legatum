@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "tabletop/units")]
 import bake  # noqa: E402
 import hinge  # noqa: E402
+import sizes  # noqa: E402
 import wheels  # noqa: E402
 from bake import AHEAD, CORNER, FAR, NEAR, OUT, STONE, WHOLE, Body, Flat, Patch, Tread, mix, noise3, turned  # noqa: E402
 from wheels import Metres, blaze, ease, flicker, licks, spin, sway  # noqa: E402
@@ -29,17 +30,17 @@ from wheels import Metres, blaze, ease, flicker, licks, spin, sway  # noqa: E402
 SOURCE = "37189485a2d9cd6f55ad677c672ef6ca5e960454"
 PACK = bake.ROOT / "assets/tabletop/unit-carrier"
 SIZE, QUALITY = (1024, 1024), 84
-SCALE = 4.45
+SCALE = sizes.MEASURE["carrier"][1]
 LOW = np.array([0, 0, STONE])
 
 # Metres, y ahead. The middle of the stone lies under the middle of hull and open ramp together.
-NOSE, REAR = 4.03, -2.93
+NOSE, REAR = 4.13, -3.07
 R, HALF, TRACK = 0.55, 0.155, 1.11
-AXLES = (2.63, 1.395, -0.335, -1.57)
+AXLES = (2.57, 1.3, -0.46, -1.73)
 HUB = [(0.6 * R, 0.125), (0.55 * R, 0.07), (0.34 * R, 0.075), (0.31 * R, 0.13), (0.17 * R, 0.14), (0.14 * R, 0.18), (0, 0.185)]
 DOOR, SILL, HEAD = 0.72, 0.8, 1.94  # half the opening's width, its foot and its top
 LONG, THICK, SLOPE = 1.3, 0.09, 34.5  # the ramp, and how far down it hangs as it stands
-TURRET = np.array([0.18, 0.1, 2.17])
+TURRET = np.array([0.18, -0.28, 2.17])
 GUN = np.array([0.0, 0.5, 0.25])  # what the gun turns about, from the turret
 
 # Bones: the stone, then these, then two soldiers, then the eight wheels.
@@ -50,10 +51,10 @@ HULL, TOWER, BARREL, RAMP, FLASH, MEN = 1, 2, 3, 4, 5, 6
 
 # Half of the hull's outline, from the foot up: x, z.
 SIDE = [(0.55, 0.62), (0.66, 1.08), (1.27, 1.12), (1.33, 1.24), (1.13, 2.03), (1.05, 2.07)]
-SHELL = [(REAR, SIDE), (1.75, SIDE),
-         (3.24, [(0.55, 0.62), (0.66, 1.02), (1.25, 1.07), (1.31, 1.22), (1.19, 1.57), (1.1, 1.61)]),
-         (3.3, [(0.86, 0.6), (1.0, 0.72), (1.22, 1.0), (1.3, 1.21), (1.19, 1.55), (1.1, 1.59)]),
-         (3.92, [(0.82, 0.96), (0.95, 1.0), (1.14, 1.1), (1.2, 1.2), (1.14, 1.37), (1.06, 1.4)]),
+SHELL = [(REAR, SIDE), (1.85, SIDE),
+         (3.34, [(0.55, 0.62), (0.66, 1.02), (1.25, 1.07), (1.31, 1.22), (1.19, 1.57), (1.1, 1.61)]),
+         (3.4, [(0.86, 0.6), (1.0, 0.72), (1.22, 1.0), (1.3, 1.21), (1.19, 1.55), (1.1, 1.59)]),
+         (4.02, [(0.82, 0.96), (0.95, 1.0), (1.14, 1.1), (1.2, 1.2), (1.14, 1.37), (1.06, 1.4)]),
          (NOSE, [(0.8, 1.08), (0.92, 1.1), (1.08, 1.15), (1.13, 1.21), (1.08, 1.31), (1.02, 1.33)])]
 
 
@@ -89,7 +90,7 @@ def hull(b, fine):
     for s in (-1, 1):
         # The box between the second and third wheels, which carries the steps.
         x0, x1 = 0.6 * s, 1.3 * s
-        o = [(0.2, 1.14), (0.86, 1.14), (0.7, 0.6), (0.36, 0.6)]
+        o = [(0.09, 1.14), (0.75, 1.14), (0.59, 0.6), (0.25, 0.6)]
         b.slab(o, x0, x1)
     for y in AXLES if fine else ():
         b.box((1.9, 0.13, 0.13), (0, y, R), fine, "dark", chart="green")
@@ -107,13 +108,15 @@ def hull(b, fine):
         if fine:
             b.box((0.28, 1.6, 0.08), (s * 0.58, REAR + 0.95, SILL + 0.45), fine, chart="green")
         # A stowage box and a lamp on each side of the door.
-        b.box((0.24, 0.2, 0.44), (s * 0.92, REAR - 0.09, 1.62), fine)
-        b.box((0.16, 0.06, 0.1), (s * 1.1, REAR - 0.03, 1.3), fine, "red", chart="rear")
+        b.box((0.34, 0.38, 0.76), (s * 0.92, REAR - 0.185, 1.57), fine)
+        b.box((0.16, 0.04, 0.1), (s * 0.95, REAR - 0.37, 1.3), fine, "red", chart="rear")
     # The raised roof over the men.
     rows = [(REAR + 0.12, 0.97, 2.07), (REAR + 0.16, 0.94, 2.17), (0.72, 0.94, 2.17), (0.95, 0.94, 2.06)]
     b.loft([[[w, y, 2.05], [w - 0.02, y, z], [-w + 0.02, y, z], [-w, y, 2.05]] for y, w, z in rows][::-1], crease=20)
     top(b, fine)
-    front(b, fine)
+    ahead = Metres()
+    front(ahead, fine)
+    b.take(ahead, (0, 0.1, 0))
     if whole:
         for s in (-1, 1):
             a = [np.array([s * x, y, z]) for y, h in SHELL for x, z in h]
@@ -531,7 +534,7 @@ def posed(body, m):
 
 # Where the two stand, on the ground in metres, and which way they face: one on the ramp, one kneeling by the left rear wheel.
 FOOT = 0.62  # how far down the ramp the first stands
-SPOT = {"ramp": (np.array([-0.1, 0, 0]) + HINGE + slant(SLOPE) @ [0, FOOT, 0.03], 180), "wheel": (np.array([1.95, -2.05, 0]), 6)}
+SPOT = {"ramp": (np.array([-0.1, 0, 0]) + HINGE + slant(SLOPE) @ [0, FOOT, 0.03], 180), "wheel": (np.array([1.95, -2.2, 0]), 6)}
 
 
 def placed(who, m, shift=(0, 0, 0), turn=0.0, whole=np.eye(4)):
@@ -772,8 +775,8 @@ def charts():
 
     def flat(name, u, v, w, low, high, dots, k=s, **more):
         return Flat(name, u, v, w, np.array(low) * k, np.array(high) * k, dots / k, **more)
-    car = [flat("left", y, -z, x, (REAR - 0.2, -2.36), (NOSE + 0.05, -0.5), 92), flat("right", -y, -z, -x, (-NOSE - 0.05, -2.36), (-REAR + 0.2, -0.5), 92),
-           flat("top", y, x, z, (REAR - 0.2, -1.36), (NOSE + 0.05, 1.36), 86), flat("front", -x, -z, y, (-1.36, -2.3), (1.36, -0.5), 80),
+    car = [flat("left", y, -z, x, (REAR - 0.42, -2.36), (NOSE + 0.05, -0.5), 92), flat("right", -y, -z, -x, (-NOSE - 0.05, -2.36), (-REAR + 0.42, -0.5), 92),
+           flat("top", y, x, z, (REAR - 0.42, -1.36), (NOSE + 0.05, 1.36), 86), flat("front", -x, -z, y, (-1.36, -2.3), (1.36, -0.5), 80),
            flat("rear", x, -z, -y, (-1.36, -2.3), (1.36, -0.5), 80)]
     tower = [flat("tower side", y, -z, x, (-0.7, -0.6), (0.8, 0.05), 90, both=True), flat("tower top", y, x, z, (-0.7, -0.66), (0.8, 0.66), 90),
              flat("tower fore", x, -z, y, (-0.66, -0.6), (0.66, 0.05), 90, both=True)]
@@ -840,24 +843,6 @@ def vehicle(fine, sets, body, rest):
     return b, frame, turn_, barrel, tail, apart, one
 
 
-def check(b):
-    """Hold the model against the published sizes."""
-    want = json.loads((HERE / "parts.json").read_text())
-    p, bone, mat = b.get("p") / SCALE, b.get("hold")[:, 0, 0], b.get("mat")
-    rolls = MEN + 2 * len(PARTS)
-    car = p[bone == HULL]
-    mids = [np.ptp(p[bone == rolls + k][..., 1]) / 2 + p[bone == rolls + k][..., 1].min() for k in (0, 2, 4, 6)]
-    shell = car[(np.abs(car[..., 0]).max(1) < 1.4) & (car[..., 2].max(1) < 2.2)]
-    roof = car[(np.abs(car[..., 0]).max(1) < 1.0) & (np.ptp(car[..., 0], axis=1) > 1.5) & (np.ptp(car[..., 1], axis=1) > 0.5)]
-    gap = p[bone == RAMP]
-    tyre = p[(bone == rolls) & (mat == bake.MATS.index("rubber"))]
-    wheels.report(want["metres"], {
-        "hull length": NOSE - shell[shell[..., 1].min(1) >= REAR - 0.01][..., 1].min(), "width": np.ptp(shell[..., 0]), "roof": roof[..., 2].max(),
-        "height over turret": p[bone == TOWER][..., 2].max(), "first to second axle": mids[0] - mids[1], "second to third axle": mids[1] - mids[2],
-        "third to fourth axle": mids[2] - mids[3], "nose ahead of first axle": shell[..., 1].max() - mids[0], "wheel": np.ptp(tyre[..., 2]), "tyre width": np.ptp(tyre[..., 0]),
-        "ramp width": np.ptp(gap[..., 0])})
-
-
 def build():
     sets = charts()
     car, tower, board, men, wheel, plain = sets
@@ -893,11 +878,11 @@ def build():
     stone = np.asarray(bake.Image.open(bake.tank.KEPT / "stone.png").convert("RGB"), float)
     picture = bake.sheet(every, SIZE, stone, jobs)
     bodies = [vehicle(fine, sets, body, rest)[0] for fine in (NEAR, FAR)]
-    check(bodies[0])
     copies = [bake.level(k, b, every, SIZE, True) for k, b in enumerate(bodies)]
     manifest = {"base": {"high": 2.772, "radius": 20.0, "rest": 2.6}, "bones": moved.shape[1], "poses": len(moved), "format": 1, "clips": clips(),
                 "gait": wheels.rolling(AXLES, TRACK, R, SCALE, MEN + 2 * len(PARTS))}
     files = bake.pack("carrier", copies, picture, moved, manifest, SIZE, QUALITY)
+    sizes.report("carrier", json.loads((HERE / "parts.json").read_text()), json.loads(files["manifest.json"]), files)
     for name, (gap, reach_) in zip(("near", "far"), hinge.check(json.loads(files["manifest.json"]), files)):
         print(f"{name}: hinge middle {gap:.3f} outside the ramp, hull floor at {reach_:.0%} of the rod's radius, worst of every pose")
     return files
