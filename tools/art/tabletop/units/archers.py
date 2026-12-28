@@ -35,6 +35,8 @@ SHEET = np.array([1536, 1024])
 FREE = 1280, 512  # The empty part of every sheet: 256 wide, 512 high.
 LOOSE = 27  # The row of the strike in which the arrow leaves: the map launches its volley at .35.
 ANKLE = 5.2
+POINT = 1.75, .36  # An arrowhead's length and half its width.
+INSIDE, GROWS = 1.2, 2.2  # How far an arrow's tip stays in its case, and how much longer it gets in a row once out of it.
 STONE = 2.8
 X, Y, Z = np.eye(3)
 
@@ -253,7 +255,7 @@ def bow(mesh, shape, level, grip, up, high, back):
     h[:, 0], h[:, 1] = 19, np.where(t < 0, 21, 20)
     h[:, 5] = (255 * s).round()
     h[:, 4] = 255 - h[:, 5]
-    wide = shape.wide * (1 - (1 - shape.tip) * np.abs(t) ** 1.5)
+    wide = shape.wide * (1, 1, .84)[level] * (1 - (1 - shape.tip) * np.abs(t) ** 1.5)  # Three sides look wider than four.
     side = unit(np.cross(up, ahead))
     mesh.add(*tube(line, wide, side, (6, 4, 3)[level], (*FREE, 32, 512), h, shape.flat))
     hinge = [np.array([np.interp(v, t, line[:, i]) for i in range(3)]) for v in (.3, -.3)]
@@ -431,7 +433,7 @@ def hands(mesh, man, level):
             put(mesh, place + c @ frame, a @ frame, b @ frame, rings, [[(bone, 1.)]] * len(c), patch, shade=104)
 
 
-def gear(mesh, man, level, head=(1.75, .36)):
+def gear(mesh, man, level, head=POINT):
     """The string in two halves, and the arrow: a shaft, three feathers and a leaf-shaped head."""
     k = (4, 3, 3)[level]
     for bone, tip in ((archery.UPPER, man.tips[0]), (archery.LOWER, man.tips[1])):
@@ -502,6 +504,14 @@ def slung(mesh):
     mesh.n[on] = mesh.n[on] @ r.T
 
 
+def drawn_in(mesh, less, on):
+    """The corners `on` moved so far inward. Corners in one place stay together."""
+    spot = np.unique(mesh.p.round(3), axis=0, return_inverse=True)[1].ravel()
+    n = np.zeros((spot.max() + 1, 3))
+    np.add.at(n, spot, mesh.n)
+    mesh.p[on] -= less * unit(n[spot])[on]
+
+
 def levy(old, man, looks):
     """The plain Spearman's body in the Archer's stance: each of his bones is laid along the Archer's, and his clothes follow. `old` is
     the Archer's own mesh, for the way his feet point. Gives three copies and their sheet."""
@@ -542,11 +552,7 @@ def levy(old, man, looks):
         mesh.p = np.einsum('nij,nj->ni', t[:, :, :3], mesh.p) + t[:, :, 3]
         mesh.n = unit(np.einsum('nij,nj->ni', t[:, :, :3], mesh.n))
     for mesh, less in zip(levels[1:], (.24, .4)):  # The map casts a copy's shadow with the next one, which must not stand out through it.
-        spot = np.unique(mesh.p.round(3), axis=0, return_inverse=True)[1].ravel()
-        n = np.zeros((spot.max() + 1, 3))
-        np.add.at(n, spot, mesh.n)
-        on = np.isin(mesh.part, [i for i, k in mesh.bones.items() if 1 in k])  # His tunic.
-        mesh.p[on] -= less * unit(n[spot])[on]
+        drawn_in(mesh, less, np.isin(mesh.part, [i for i, k in mesh.bones.items() if 1 in k]))  # His tunic.
     return levels, sheet
 
 
@@ -638,8 +644,8 @@ def shot(man, name):
     else:  # From the quiver at his left hip, across his body.
         keys += [
             (.54, dict(hand=np.array([-7.4, -1.2, 31.5]) - man.nock)),  # Clear of his fur.
-            (.60, dict(hips=(0, .8, -.5), lean=(-7, 0, -8), waist=(-6, 0, -46), head=(4, -10, -4), grip=(2.6, -1.4, -4.0), bow=(-12, 4, 0), slip=(-4, 0, 0), hand=at_mouth + (-.6, -.3, .9), turn=(-62, 0, -24))),
-            (.63, dict(waist=(-7, 0, -46), head=(4, -12, -4), hand=at_mouth - down * .1, turn=(-70, 0, -24))),
+            (.60, dict(hips=(0, .8, -.5), lean=(-7, 0, -8), waist=(-6, 0, -46), head=(4, -10, -4), grip=(2.6, -1.4, -4.0), bow=(-12, 4, 0), slip=(-4, 0, 0), hand=at_mouth + (.2, 1.4, .8), turn=(-62, 0, -24))),
+            (.63, dict(waist=(-7, 0, -46), head=(4, -12, -4), hand=at_mouth - down * .1 + (.8, 1.6, 0), turn=(-70, 0, -24))),
             (.70, dict(waist=(-3, 0, -30), hand=at_mouth - down * 5.6 + (-4.6, 1.5, -.6), turn=(-38, 0, -8)))]
         turns, poles = [(.60, down), (.655, down), (.70, unit(down + (-.5, .6, .7))), (.755, unit(a + (-.1, 0, -.1)))], [(.41, None), (.56, (-1, -.1, -.1)), (.66, (-1, -.1, .1)), (.75, (-1, -.15, -.1)), (.83, (-1, -.2, -.1)), (.93, None)]
     # He turns his right shoulder in as he nocks, so that the upper arm passes in front of his chest and not through it.
@@ -680,7 +686,24 @@ def strike(man, name, count):
             arrow = False if t < .60 else unit(smooth([x for x, _ in turns], [v for _, v in turns], t))
             k['out'] = float(np.clip((t - .735) / (nocked - .735), 0, 1))
         out.append(man.row(k, arrow, shake=shake))
-    return np.array(out)
+    return drawn_out(man, name, np.array(out), next(r for r in range(count) if r > LOOSE + 1 and r / (count - 1) >= .60))
+
+
+def drawn_out(man, name, rows, first):
+    """An arrow longer than its case would come through the bottom. Until it has left the case only what shows is drawn, with its tip
+    just inside the mouth; it has its full length again as it swings to the bow."""
+    mouth, down = SHEATH[name][:2]
+    mouth, down = np.array(mouth, float), unit(np.array(down, float))
+    whole = np.linalg.norm(man.along - man.nock) + 1.35 + POINT[0]  # From the nock to the tip, as gear() makes it.
+    for r in range(first, len(rows)):
+        m, hips = rows[r][ARROW], rows[r][1]
+        lip, way = at(hips, mouth), unit(hips[:, :3] @ down)
+        nock, to = at(m, man.nock), unit(m[:, :3] @ man.aim)
+        deep, along = (lip - nock) @ way, max(to @ way, 1e-6)
+        aside = np.linalg.norm(nock + to * deep / along - lip)
+        long = min(whole, deep / along + INSIDE) if r == first or (aside < 2.6 and long < whole) else min(whole, long + GROWS)
+        m[:] = about(m[:, :3] @ (np.eye(3) + (long / whole - 1) * np.outer(man.aim, man.aim)), man.nock, nock)
+    return rows
 
 
 def walk(man, rows, J):
@@ -982,7 +1005,7 @@ def patches(name):
     u, v, rng = grid('wrap')
     out['wrap'] = shade((158, 38, 34), .18 * np.sin((v * 5 + .5 * np.sin(2 * np.pi * u)) * 2 * np.pi) + .08 * soft(rng, u, v, 3, 3))
     u, v, rng = grid('point')
-    out['point'] = shade((168, 126, 74) if name == 'composite-archer' else (150, 154, 160), .30 * np.cos(4 * np.pi * u) + .1 * (v > .3))
+    out['point'] = shade((150, 154, 160) if name == 'barbarian-archer' else (168, 126, 74), .30 * np.cos(4 * np.pi * u) + .1 * (v > .3))
     u, v, rng = grid('brass')
     out['brass'] = shade((206, 156, 72), .22 * np.cos(4 * np.pi * u) - .25 * (np.abs(v * 5 % 1 - .5) > .44))
     u, v, rng = grid('dark')
@@ -1061,12 +1084,14 @@ def paint_archer(paint):
     paint.c[tunic] *= np.array([.92, .88, .82])
     paint.c[tunic] *= (1 + .05 * grain(paint.p, 4.5, 12) + .025 * np.sin(paint.p[..., 2] * 9) * np.sin((paint.p[..., 0] + paint.p[..., 1]) * 8))[tunic][:, None]
     cloth(paint, tunic, creases((1, 1, .4), 3.2, 11), [214, 196, 164], [112, 92, 68], .8)
-    # The quiver's strap, over his left shoulder to his right hip, before and behind.
+    # A strap over his right shoulder to his left hip, before and behind, as in his painting.
     x, y, z = np.moveaxis(paint.p, -1, 0)
-    strap = tunic & (np.abs((z - 25.2) * .62 - (y + 4.4) * .78) < .52) & (z > 24.6)
+    strap = tunic & (np.abs((z - 25.2) * .62 + (y - 4.4) * .78) < .52) & (z > 24.6)
     paint.c[strap] = np.array([106., 70., 46.]) * (1 + .08 * np.sin(z * 6))[strap][:, None]
     hair = paint.where(lambda m: m.on(5, 6)) & (light(paint.c) < 92)
     paint.c[hair] = paint.c[hair] * [.80, .72, .64]
+    beard = hair & (z < 39.6) & (y > -.7)  # Stubble: his skin shows through.
+    paint.c[beard] = paint.c[beard] * .42 + np.array([150., 106., 80.]) * .58
     skin(paint, [206, 150, 114])
     lit_from_above(paint, .10)
 

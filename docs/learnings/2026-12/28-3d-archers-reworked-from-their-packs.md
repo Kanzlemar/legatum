@@ -7,4 +7,4 @@
 - **A look down at 50 degrees shortens a standing man but not his width.** One with true proportions looks squat. Three units more leg, a slimmer
   trunk and a raised chin did more at play zoom than any paint.
 - **Turn the head a little to the player.** With 25 degrees, face and beard show past the draw hand, and he still seems to aim.
-- **An arrow that has left is shrunk to a thousandth at the string**, not flown off or dropped through the ground. It comes back in the hand at the quiver.
+- **An arrow that has left is shrunk to a thousandth at the moving hand**, not flown off or dropped through the ground. It comes back in the hand at the quiver.

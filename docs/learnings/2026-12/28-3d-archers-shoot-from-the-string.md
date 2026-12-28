@@ -16,3 +16,7 @@
   sandals follow through their own weights. Both need only their packs.
 - **A coarser copy that stands out through the finer one leaves dark slits on it**, because the map casts a copy's shadow with the next one. Drawing the
   tunic in by a quarter of a unit in the coarser copies cured it.
+- **An arrow is longer than its case.** Brought back whole at the quiver, it came 7 units through the closed bottom. `drawn_out()` draws only what
+  shows above the mouth, and the arrow has its full length again as it swings to the bow. Check a reload from the quiver's side.
+- **Three sides look wider than four.** The far copy's three-sided bow stood out past the middle copy's; a sixth less width put the Barbarian Archer's
+  far copy within 1% of the outline.
