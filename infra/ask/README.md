@@ -27,8 +27,10 @@ Privacy section is the promise to players.
 
 1. Use an Anthropic organization that cannot spend beyond its included credit: no purchased balance, automatic reload
    or invoicing. Make a key for this Worker alone.
-2. Check in the Cloudflare dashboard that the account is on the Workers Free plan, where Workers and Durable Objects
-   refuse requests past their daily limits instead of billing for them. On a paid plan, stop: hosting has no hard limit.
+2. Limit what hosting can cost. On the Workers Free plan nothing is billed. On Workers Paid, open Billing, then Spend
+   Management in the Cloudflare dashboard and set a spending limit for Workers and one for Durable Objects. They count
+   only use beyond what the plan includes. They are not exact, leave out stored data, and stop every Worker on the
+   account when reached (the relay, accounts and game uploads too) until the next billing period.
 3. Set the repository variable `LEGATUM_ASK_DEPLOY` to `on` and run **Typed questions** on `master`. Until then nothing
    deploys.
 4. `npx wrangler secret put ANTHROPIC_API_KEY`.
@@ -39,6 +41,25 @@ To turn it off at once: `npx wrangler secret delete ANTHROPIC_API_KEY`. That sto
 gives its written answers. Pages of players who agreed still send their questions to the Worker, which refuses them. To
 stop that too, clear `LEGATUM_ASK_URL` and run **Deploy web**. A page already open stops when it reloads. An earlier build
 kept for a saved game (`v/<id>/`, 30 days) still has the address, and the Worker keeps refusing it.
+
+## When it can't answer
+
+The Worker names the reason in `error`, and the bar has words for each (`TROUBLE` in `askClaude.ts`), then shows the
+closest written answer.
+
+| `error` | Meaning |
+| --- | --- |
+| `today` | the day's questions are used up, for this player or for everyone; the bar says in how many hours to ask again |
+| `credit` | the Anthropic account has no credit, or is at a spending limit |
+| `key` | Anthropic refused the key |
+| `busy` | Anthropic was rate limited, overloaded, slow or out of reach |
+| `answer` | the reply failed `check`, or was not usable |
+| `rules` | the game is on other rules than the Guide here |
+| `off` | there is no key |
+
+Once a day `.github/workflows/ask-check.yml` asks the live Worker one question. If no answer comes in three tries, it opens
+an issue for the maintainer with the reason and what to do, and closes it when Claude answers again. It starts once
+`LEGATUM_ASK_URL` is set.
 
 ## Check it
 
