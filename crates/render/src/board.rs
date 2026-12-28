@@ -1282,13 +1282,18 @@ impl Board {
             let to = if plan::wide(reach(c)) {
                 [side * apart.unwrap_or(0.), 0.]
             } else {
-                let front = self.before(c, [-east, north]);
-                let (sin, cos) = match apart {
-                    Some(x) => (side * (x / front).min(1.).asin()).sin_cos(),
-                    None => (0., 1.),
-                };
-                let way = [north * sin - east * cos, east * sin + north * cos];
-                way.map(|v| v * self.before(c, way))
+                let mut way = [-east, north];
+                let mut front = self.before(c, way);
+                // The town reaches out differently to either side, so the angle that sets two apart is found in steps.
+                if let Some(apart) = apart {
+                    for _ in 0..6 {
+                        let sin = side * (apart / front).min(1.);
+                        let cos = (1. - sin * sin).sqrt();
+                        way = [north * sin - east * cos, east * sin + north * cos];
+                        front = self.before(c, way);
+                    }
+                }
+                way.map(|v| v * front)
             };
             (dx, dy) = (dx + near * (to[0] - from_x), dy + near * (to[1] - from_y));
         }
