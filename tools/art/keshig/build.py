@@ -1,7 +1,8 @@
 """Join the Keshig from the shipped Cavalry's horse and the Composite Archer's upper body.
 
 Run from the repository root with Python, NumPy and Pillow. Both source packs are read
-from Git, so a second run gives the same files. Units are map units: x east, y south,
+from Git, so a second run gives the same files: byte for byte those committed with NumPy 1.26.4
+on x86-64 Linux, while others differ in the last bits. It takes a few minutes. Units are map units: x east, y south,
 z up. The horse faces +y, so the rider's left is +x.
 """
 
@@ -95,22 +96,26 @@ def main_bone(h):
     return h[np.arange(len(h)), h[:, 4:].argmax(1)]
 
 
-def parts(source, level):
-    """The joined parts of a level. Corners at one place count as one."""
-    row = source["levels"][level]
-    (a, n), (b, m) = row["corners"], row["indices"]
-    whole = Mesh(source["v"][a : a + n], source["f"][b : b + m].reshape(-1, 3), source["h"][a : a + n])
-    group = np.unique(whole.v["p"].round(4), axis=0, return_inverse=True)[1].ravel()
-    f = group[whole.f]
+def islands(mesh):
+    """The joined part each triangle belongs to. Corners at one place count as one."""
+    group = np.unique(mesh.v["p"].round(4), axis=0, return_inverse=True)[1].ravel()
+    f = group[mesh.f]
     label = np.arange(group.max() + 1)
     while True:
         low = label.copy()
         np.minimum.at(low, f, label[f].min(1, keepdims=True).repeat(3, 1))
         low = low[low]
         if (low == label).all():
-            break
+            return label[f[:, 0]]
         label = low
-    of = label[f[:, 0]]
+
+
+def parts(source, level):
+    """The joined parts of a level."""
+    row = source["levels"][level]
+    (a, n), (b, m) = row["corners"], row["indices"]
+    whole = Mesh(source["v"][a : a + n], source["f"][b : b + m].reshape(-1, 3), source["h"][a : a + n])
+    of = islands(whole)
     return [whole.pick(of == j) for j in np.unique(of)]
 
 
@@ -186,6 +191,173 @@ def thin(mesh, count):
             stamp[c] += 1
         for c in sorted({b} | ring):
             offer(c)
+    mesh.f = np.array([faces[i] for i in sorted(faces)])
+    return mesh.pick(slice(None))
+
+
+def unseen(mesh, poses):
+    """Triangles that no pose shows from any side or height the map can look from, found with a depth picture of each.
+
+    A picture has 13 texels to a unit. What never fills more than two of them counts as unseen.
+    """
+    f, size, scale = mesh.f, 1000, 13
+    seen = np.zeros(len(f), bool)
+    share = mesh.h[:, 4:].astype(float) / 255
+    for row in LOOKS:
+        m = poses[row].astype(float).round(5)
+        bones = sum(m[mesh.h[:, k]] * share[:, k, None, None] for k in range(4))
+        x, y, z = mesh.v["p"].astype(float).T
+        at = [bones[:, j, 0] * x + bones[:, j, 1] * y + bones[:, j, 2] * z + bones[:, j, 3] for j in range(3)]
+        for height in (12, 30, 45, 60, 80):
+            up, flat = np.sin(np.radians(height)).round(6), np.cos(np.radians(height)).round(6)
+            for turn in np.radians(row % 4 * 5 + np.arange(0, 360, 20 if height < 80 else 90)):
+                c, s = np.cos(turn).round(6), np.sin(turn).round(6)
+                away = c * at[1] - s * at[0]
+                sx = size / 2 + scale * (c * at[0] + s * at[1])
+                sy = size / 2 + scale * (up * away - flat * (at[2] - 24))
+                near = flat * away + up * (at[2] - 24)
+                (ax, bx, cx), (ay, by, cy), (an, bn, cn) = (k[f].T for k in (sx, sy, near))
+                area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                left, top = np.floor(np.minimum(np.minimum(ax, bx), cx)), np.floor(np.minimum(np.minimum(ay, by), cy))
+                wide = (np.ceil(np.maximum(np.maximum(ax, bx), cx)) - left).astype(int)
+                tall = (np.ceil(np.maximum(np.maximum(ay, by), cy)) - top).astype(int)
+                many = np.where(np.abs(area) > 1e-9, wide * tall, 0)
+                t = np.repeat(np.arange(len(f)), many)
+                step = np.arange(len(t)) - np.repeat(np.cumsum(many) - many, many)
+                px, py = left[t] + step % wide[t], top[t] + step // wide[t]
+                dx, dy = px + 0.5 - ax[t], py + 0.5 - ay[t]
+                u = (dx * (cy - ay)[t] - dy * (cx - ax)[t]) / area[t]
+                v = (dy * (bx - ax)[t] - dx * (by - ay)[t]) / area[t]
+                hit = (u >= 0) & (v >= 0) & (u + v <= 1)
+                t, spot = t[hit], (py[hit] * size + px[hit]).astype(int)
+                depth = an[t] + u[hit] * (bn - an)[t] + v[hit] * (cn - an)[t]
+                front = np.full(size * size, -np.inf)
+                np.maximum.at(front, spot, depth)
+                seen |= np.bincount(t[depth >= front[spot] - 1e-6], minlength=len(f)) > 2
+    return ~seen
+
+
+def thin_seams(mesh, corners, fixed, dear):
+    """Collapse the flattest edges, along paint seams too, until `corners` are left. Triangles in `fixed` stay.
+
+    `dear` multiplies the cost of what a triangle takes part in.
+    """
+    p, group = np.unique(mesh.v["p"].astype(float).round(4), axis=0, return_inverse=True)
+    group = group.ravel()
+    spot = mesh.v["uv"] / 65535 * SHEET
+    share = np.zeros((len(mesh.v), 32))
+    for k in range(4):
+        np.add.at(share, (np.arange(len(mesh.v)), mesh.h[:, k]), mesh.h[:, 4 + k] / 255)
+    f = mesh.f
+    g = group[f]
+    pair, times = np.unique(np.sort(g[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), 1), axis=0, return_counts=True)
+    locked = np.zeros(len(p), bool)
+    locked[pair[times != 2]] = True
+    locked[g[fixed]] = True
+    cross = np.cross(p[g[:, 1]] - p[g[:, 0]], p[g[:, 2]] - p[g[:, 0]])
+    area = np.linalg.norm(cross, axis=1, keepdims=True)
+    plane = np.hstack([cross, -(cross * p[g[:, 0]]).sum(1, keepdims=True)]) / np.maximum(area, 1e-12)
+    quadric = np.zeros((len(p), 4, 4))
+    for j in range(3):
+        np.add.at(quadric, g[:, j], np.einsum("ni,nj,n->nij", plane, plane, area[:, 0] * dear))
+    faces = {i: tuple(t) for i, t in enumerate(f.tolist())}
+    around = [set() for _ in p]
+    for i, t in enumerate(g.tolist()):
+        for a in t:
+            around[a].add(i)
+    stamp = [0] * len(p)
+    heap = []
+
+    def places(i):
+        return {int(group[c]) for c in faces[i]}
+
+    def offer(a):
+        if locked[a]:
+            return
+        for b in sorted({c for i in around[a] for c in places(i)} - {a}):
+            to = np.append(p[b], 1)
+            short = 1e-3 * ((p[a] - p[b]) ** 2).sum()
+            heapq.heappush(heap, (float(to @ quadric[a] @ to) + short, a, b, stamp[a], stamp[b]))
+
+    def turn(q):
+        (ax, ay), (bx, by), (cx, cy) = q
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+    def normal(t):
+        x, y, z = (p[group[c]] for c in t)
+        n = np.cross(y - x, z - x)
+        return n / max(np.linalg.norm(n), 1e-12)
+
+    def moves(a, b):
+        """Where each corner at a goes at b, or nothing if the paint or the joints would show it."""
+        to = {}
+        for i in around[a] & around[b]:
+            here = next(c for c in faces[i] if group[c] == a)
+            there = next(c for c in faces[i] if group[c] == b)
+            if to.setdefault(here, there) != there:
+                return None
+        for i in around[a]:
+            if not any(c in to for c in faces[i]):
+                return None
+        for c, d in to.items():
+            if np.abs(share[c] - share[d]).sum() > 0.25:
+                return None
+            # On a seam, the far end of the seam and b must lie in line on the sheet.
+            ends = {}
+            for i in around[a]:
+                if c in faces[i]:
+                    for e in faces[i]:
+                        if e != c:
+                            ends[e] = ends.get(e, 0) + 1
+            rim = [e for e, n in ends.items() if n == 1]
+            if not rim:
+                continue
+            if d not in rim or len(rim) != 2:
+                return None
+            e = rim[0] if rim[1] == d else rim[1]
+            along = spot[e] - spot[d]
+            k = np.clip((spot[c] - spot[d]) @ along / max(along @ along, 1e-9), 0, 1)
+            if np.linalg.norm(spot[d] + k * along - spot[c]) > SEAM_SLIP:
+                return None
+        return to
+
+    for a in range(len(p)):
+        offer(a)
+    left, worst = len(np.unique(f)), 0
+    while left > corners and heap:
+        cost, a, b, sa, sb = heapq.heappop(heap)
+        if stamp[a] != sa or stamp[b] != sb or not around[a]:
+            continue
+        ring = {c for i in around[a] for c in places(i)} - {a, b}
+        shared = {c for i in around[a] & around[b] for c in places(i)} - {a, b}
+        if ring & {c for i in around[b] for c in places(i)} != shared or len(shared) != 2:
+            continue
+        to = moves(a, b)
+        if to is None:
+            continue
+        gone = around[a] & around[b]
+        after = {i: tuple(to.get(c, c) for c in faces[i]) for i in around[a] - gone}
+        if any(
+            normal(faces[i]) @ normal(t) < 0.5 or turn(spot[list(faces[i])]) * turn(spot[list(t)]) <= 0
+            for i, t in after.items()
+        ):
+            continue
+        for i in gone:
+            for c in places(i) - {a}:
+                around[c].discard(i)
+            del faces[i]
+        for i, t in after.items():
+            faces[i] = t
+            around[b].add(i)
+        around[a] = set()
+        quadric[b] += quadric[a]
+        worst = max(worst, cost)
+        left -= len(to)
+        for c in {b} | ring:
+            stamp[c] += 1
+        for c in sorted({b} | ring):
+            offer(c)
+    print("dearest collapse", round(worst, 4))
     mesh.f = np.array([faces[i] for i in sorted(faces)])
     return mesh.pick(slice(None))
 
@@ -667,6 +839,12 @@ def assemble(cavalry, archer, level):
 # The share of its triangles a part keeps on the fine level. The horse carries less detail than the trooper needed.
 LIMITS = {"coat": 0.33, "face": 0.55, "sleeve": 0.7, "hand": 0.75, "quiver": 0.6, "horse": 0.76, "cloth": 0.4}
 REIN_DROP, REIN_WIDE = 2.6, 0.9
+# The fine level is drawn at the cost of the Cavalry: at most its 6,446 corners and 5,748 triangles.
+CORNERS = 6450
+LOOKS = [0, *range(1, 61, 3), *range(61, 140, 3), *range(140, 180, 3)]  # the poses in which a hidden face is looked for
+SMALL, DEAR = 200, 30  # parts with fewer triangles than this keep their shape better, by this factor
+SEAM_SLIP = 4  # texels a paint seam may move
+SHOOTING = [LEFT_ARM, BOW, RIGHT_ARM, RIGHT_HAND, NOCK, ARROW]  # his arms, bow, string and arrow
 # On the right hip, its mouth forward and up.
 QUIVER = (
     shift((-6.0, -2.6, 28.0))
@@ -675,6 +853,21 @@ QUIVER = (
     @ np.diag([0.85, 0.85, 0.85, 1])
     @ shift((2.75, 7.1, -11.6))
 )
+
+
+def lighten(mesh, moves):
+    """Leave out what is never seen, then the flattest edges.
+
+    The base, the arms, the bow, the head and the clothes made here keep their shape.
+    """
+    mesh = mesh.pick(~unseen(mesh, moves))
+    x, y = (mesh.v["uv"] / 65535 * SHEET).T
+    sewn = (x > CLOTH[0]) & (x < CLOTH[0] + CLOTH[2]) & (y > CLOTH[1])
+    fixed = (np.isin(main_bone(mesh.h), [0, HEAD, *SHOOTING]) | sewn)[mesh.f].any(1)
+    # Straps and bags are small and lie close on what is under them: a slight change would sink them into it.
+    of = islands(mesh)
+    dear = np.where(np.bincount(of)[of] < SMALL, DEAR, 1)
+    return thin_seams(mesh, CORNERS, fixed, dear)
 
 
 # --- Paint ----------------------------------------------------------------------
@@ -808,12 +1001,14 @@ def main():
         meshes.append(mesh)
         for name, some in used.items():
             colours.setdefault(name, []).extend(some)
+    moves = poses(cavalry)
+    meshes[0] = lighten(meshes[0], moves)
     levels, corners, indices = [], 0, 0
     for mesh in meshes:
         levels.append({"corners": [corners, len(mesh.v)], "indices": [indices, mesh.f.size]})
         corners += len(mesh.v)
         indices += mesh.f.size
-        print(len(mesh.f), "triangles")
+        print(len(mesh.f), "triangles,", len(mesh.v), "corners")
     p = meshes[0].v["p"]
     picture = io.BytesIO()
     paint(cavalry, archer, colours).save(picture, "WEBP", quality=86, method=6)
@@ -821,7 +1016,7 @@ def main():
         "mesh.v": b"".join(m.v.tobytes() for m in meshes),
         "mesh.i": b"".join(m.f.astype("<u2").tobytes() for m in meshes),
         "skin.v": b"".join(m.h.tobytes() for m in meshes),
-        "poses.f32": poses(cavalry).tobytes(),
+        "poses.f32": moves.tobytes(),
         "paint.webp": picture.getvalue(),
     }
     old = cavalry["manifest"]
