@@ -2,7 +2,7 @@
 
 - **One surface, three copies.** `tools/art/tabletop/units/lofts.py` describes a sleeve or a coat as a place for every (round, along). Each copy of the
   figure takes fewer places on it and all share one chart of the sheet, so the paint is laid once and nothing jumps between copies. The packs
-  of the three men with long guns went from 0.8-1.1 MB to 0.55-0.69 MB.
+  of the three men with long guns went from 0.89-1.12 MB to 0.55-0.63 MB.
 - **Skin weights from the same formula** bend an elbow cleanly: rings close to the joint, and shares that depend only on the distance along the arm.
 - **Light baked between parts that move apart shows.** The shade of a resting arm stayed black on the coat when he aimed. Arms, hands and gun now
   each take shade only from their own group.
