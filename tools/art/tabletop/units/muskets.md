@@ -16,7 +16,7 @@
   sleeves as well, and the colours, follow the unit painting: no doublet dated to 1570 was found to match them.
 - **How he aims and marches:** as the caliver men in Jacob de Gheyn's drill book do. He [aims](https://commons.wikimedia.org/wiki/File:A_soldier_taking_aim_MET_DP881457.jpg)
   with the butt at the shoulder, right elbow raised and left hand under the stock, and
-  [marches](https://commons.wikimedia.org/wiki/File:A_soldier_holding_his_caliver_MET_DP881456.jpg) with the gun over a shoulder, that hand at the butt and the other arm
+  [marches](https://commons.wikimedia.org/wiki/File:A_soldier_holding_his_caliver_MET_DP881456.jpg) with the gun over a shoulder, that hand behind the lock (on the plate, at the butt) and the other arm
   free. The plate has the left shoulder, he the right: the gun stands at his right side, and the map would draw it through his chest to
   reach the left. The book was printed in 1607-08, a generation after him; no earlier drill picture was found. Ruff and shoes: not checked against one object.
 
@@ -28,8 +28,9 @@
   One difference, for the size of his base: on the plate the foot of the rest stands a little ahead of the fork. Here it stands behind it, since the stone ends
   there. The rest keeps one length, 28.8 map units or about 134 cm, and the stock slides in the fork when it kicks.
 - **How he marches:** plate 2, ["March, and carry the rest with the musket"](https://commons.wikimedia.org/wiki/File:Aanwijzing_2_voor_het_hanteren_van_het_musket_-_Marcheert_ende_draecht_de_furquet_neffens_de_Musquet_(Jacob_de_Gheyn,_1607).jpg).
-  The musket slopes over the left shoulder, the left hand has both butt and rest, and the right arm hangs free. On the plate the barrel is on top. Here the
-  gun lies on its side and somewhat steeper, or the map's blend from standing to marching would squash it. He stands as on plate
+  The musket slopes over the left shoulder and the left hand has both butt and rest. Two differences come from the map's blend from standing to marching:
+  on the plate the right arm hangs free, and here that hand stays at the lock, so the gun is never let go. On the plate the barrel is on top, and here the gun lies
+  on its side and somewhat steeper, or the blend would squash it. He stands as on plate
   [11](https://commons.wikimedia.org/wiki/File:Aanwijzing_11_voor_het_hanteren_van_het_musket_-_V_musquet_om_hooch_hout_ende_aenlegt_(Jacob_de_Gheyn,_1607).jpg), muzzle up and the rest under the stock.
 - **Bandolier:** wooden bottles with one charge each. [London Museum](https://www.londonmuseum.org.uk/collections/v/object-118926/bandolier-with-boxes/) has one
   of 12, from 1630 to the 1670s. Six are modelled in front, where they show.

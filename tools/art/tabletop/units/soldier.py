@@ -630,7 +630,7 @@ def posed(man, trunk=None, hips=(0, 0, 0), turn=(0, 0, 0), spine=(0, 0, 0), head
     m['Head'] = about(gaze, J['Head'], at(m['neck_01'], J['Head']))
     for s in 'lr':
         f = hands[s]
-        m[f'hand_{s}'] = times(f, inverse(man.hand[s][0]) if s == 'r' else inverse(man.hand[s][0]))
+        m[f'hand_{s}'] = times(f, inverse(man.hand[s][0]))
         m |= limb(chest, J, ('upperarm', 'lowerarm', 'hand'), s, m[f'hand_{s}'], poles[s], man)
     out = np.tile(np.eye(3, 4), (man.bones, 1, 1))
     for b, row in m.items():

@@ -16,3 +16,5 @@
 - **Standing and marching are blended matrix by matrix** over the first and last quarter-step (`march.rs::step`, `models.wgsl::pose`). A bone turned by an angle between
   the two keeps only cos(half of it) of its size half-way: at 170 degrees a musket became a sliver. Keep every hand, forearm and weapon within about 85 degrees (0.74) of its
   standing pose, counting roll, and look at the in-between rows: a gun that changes sides also passes through the body.
+- **A hand keeps its grip through that blend only if it holds the same spot in both poses.** Two hands that swap ends both let go half-way. Leave one where it is, and
+  measure the gap between the meshes at shares 0.125 and 0.875 of a one-hex move.
