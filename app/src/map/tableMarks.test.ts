@@ -101,8 +101,8 @@ describe('a unit\'s badge', () => {
   });
 
   it.each([
-    ['crossbowman', 'Crossbowman', 'Rome', true], ['arquebusier', 'Arquebusier', 'Rome', true], ['gun', 'FieldCannon', 'Rome', true], ['howitzer', 'Howitzer', 'Rome', true], ['artillery', 'Artillery', 'Rome', true], ['walker', 'HunterKiller', 'Rome', true],
-    ['chariot', 'Archer', 'Egypt', false], ['keshig', 'Cataphract', 'Mongols', false],
+    ['crossbowman', 'Crossbowman', 'Rome', true], ['arquebusier', 'Arquebusier', 'Rome', true], ['gun', 'FieldCannon', 'Rome', true], ['howitzer', 'Howitzer', 'Rome', true], ['artillery', 'Artillery', 'Rome', true],
+    ['chariot', 'Archer', 'Egypt', false], ['keshig', 'Cataphract', 'Mongols', false], ['walker', 'HunterKiller', 'Rome', false],
   ] as const)('lets a shot go from where the weapon is on the model: %s', (pack, kind, faction, barrel) => {
     const at = `../assets/tabletop/unit-${pack}/`, { bones, clips: { strike }, models } = JSON.parse(readFileSync(`${at}manifest.json`, 'utf8'));
     const mesh = readFileSync(`${at}mesh.v`), skin = readFileSync(`${at}skin.v`), poses = readFileSync(`${at}poses.f32`);
@@ -120,7 +120,7 @@ describe('a unit\'s badge', () => {
     const v = view([{ pos: { q: 1, r: 1 }, kind }]), { reach, side, high } = shotStart(v, v.units[0], faction);
     const off = (c: typeof corners[number]) => Math.hypot(c.ahead - reach, c.right - side, c.up - high);
     const tip = barrel ? corners.reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');
-    // The two bows have no such end: there something of the model must be where the arrow starts.
+    // The two bows have no such end, and the Hunter-Killer's feet reach farther than its gun: there something of the model must be where the arrow starts.
     expect(off(tip), `unit-${pack} has changed: ${barrel ? 'its weapon ends' : 'the nearest part of it is'} at from(${now}), and its row in tableMarks.ts says ${reach}, ${side}, ${high}`).toBeLessThan(barrel ? 3 : 2.5);
   });
 

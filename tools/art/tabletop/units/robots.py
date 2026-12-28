@@ -314,7 +314,7 @@ def leg(sheet, near, k):
     # The post on which the whole leg swings ahead and back, between two lugs of the hull.
     post = [(0, 9.0, "steel"), (0.95, 9.0, "steel"), (0.95, 9.7, "dark"), (0.7, 9.8, "chrome"), (0.7, 11.0, "dark"), (1.25, 11.1, "deep"), (1.25, 14.7, "edge"), (0.85, 15.0, "steel"),
             (0, 15.05, "steel")]
-    s.take(lathe(sheet, post if near else [(0.95, 9.0, "dark"), (1.2, 14.7, "steel"), (0, 15.05, "steel")], 8 if near else 5), at=d * 7.0, bone=BODY)
+    s.take(lathe(sheet, post if near else [(0.95, 9.0, "dark"), (1.2, 14.7, "steel"), (0, 15.05, "steel")], 7 if near else 5), at=d * 7.0, bone=BODY)
     # The hip: a drum across the limb, and the thigh, an armoured case open below, where the rams are.
     t = basis(hip, knee)
     drum = [(0.0, -2.35, "steel"), (0.55, -2.35, "dark"), (0.6, -2.2, "dark"), (1.3, -2.15, "edge"), (1.55, -1.95, "dark"), (1.55, 1.95, "edge"), (1.3, 2.15, "dark"),
@@ -389,7 +389,7 @@ def station(sheet, near):
             (0.058, 1.16, "dark"), (0.058, 1.19, "edge"), (0.085, 1.20, "dark"), (0.085, 1.26, "edge"), (0.045, 1.264, "black"), (0, 1.21, "black")]
     if not near:
         tube = [tube[0], tube[2], tube[5], tube[6], tube[11], (0, 1.26, "black")]
-    t.take(lathe(sheet, [(r * u, h * u, tone) for r, h, tone in tube], 10 if near else 6), AHEAD, np.array([0, y + 0.36, z]) * u, GUN)
+    t.take(lathe(sheet, [(r * u, h * u, tone) for r, h, tone in tube], 9 if near else 6), AHEAD, np.array([0, y + 0.36, z]) * u, GUN)
     # Ammunition on the left, and the belt's armoured chute over to the gun.
     put("ammo", [eight(h, w, a, b, 0.05) + [0.52, -0.06, 0] for h, w, a, b in ((0.20, 0.11, 0.30, 0.34), (0.66, 0.125, 0.32, 0.36), (0.74, 0.09, 0.27, 0.31))], looks={17: "plate+panel"}, open_=(16,))
     chute = [np.array([(x, 0.08, h - 0.05), (x, 0.08, h + 0.04), (x, -0.16, h + 0.04), (x, -0.16, h - 0.05)]) for x, h in ((0.56, 0.72), (0.44, 0.85), (0.20, 0.87), (0.06, 0.74))]
@@ -402,7 +402,7 @@ def station(sheet, near):
     for dx, glass in ((-0.092, "glass"), (0.092, "violet")):
         eye = [(0.088, 0, "steel"), (0.088, 0.045, "edge"), (0.068, 0.05, "black"), (0.06, 0.015, glass), (0.03, 0.036, glass), (0, 0.042, glass)]
         eye = [(r * u, h * u, tone) for r, h, tone in eye]
-        t.take(lathe(sheet, eye if near else [eye[0], (eye[1][0], eye[1][1], glass), (0, 0.055 * u, glass)], 10 if near else 5), AHEAD, np.array([x + dx, 0.39, 0.485]) * u, TURRET)
+        t.take(lathe(sheet, eye if near else [eye[0], (eye[1][0], eye[1][1], glass), (0, 0.055 * u, glass)], 9 if near else 5), AHEAD, np.array([x + dx, 0.39, 0.485]) * u, TURRET)
     if near:
         # Four smoke tubes on the back of the ammunition box, and a hood over the eyes.
         for dx in (0.455, 0.585):
