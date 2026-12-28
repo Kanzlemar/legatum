@@ -11,3 +11,5 @@
   paint is at the bottom right of the sheet. Only the old and new pictures side by side showed it.
 - **Judge the paint at play size too.** Finely mottled eagle feathers looked right close up and went to mud on the map until the browns were
   lighter and the feather edges paler.
+- **Measure where a fallen man ends.** The old falls stopped 3 to 9 units up, shield and foot in the air, and slid 5 units after landing.
+  From above the shadow barely gives it away. Print the lowest corner of body, heels, shield and weapon in the last row.

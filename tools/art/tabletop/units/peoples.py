@@ -428,7 +428,9 @@ class Man(Pack):
             late[j], pace[j] = now, slow
         for i, m in enumerate(rows):
             if down:
-                m[bone] = m[1]
+                flat = np.eye(3, 4)  # It lies flat under him.
+                flat[1, 1], flat[1, 3] = 1 - .85 * step(12, 27, i), -3.2 * .85 * step(12, 27, i)
+                m[bone] = np.c_[m[1, :, :3] @ flat[:, :3], m[1, :, :3] @ flat[:, 3] + m[1, :, 3]]
                 continue
             home = 1. if loop else 1 - float(step(n - 14, n - 1, i))
             turn = euler(yaw[i] + (late[i] - yaw[i]) * home, -np.clip(pace[i] * 16 * fly, -4, 24) * home)
@@ -529,12 +531,15 @@ class Man(Pack):
         """The old fall with a hand that lets go: the weapon drops beside him and the arm goes down after it."""
         count = self.list['clips']['fall']['count']
         bodies = [self.body('fall', i) for i in range(count)]
+        self.settle(bodies)
         still = self.still(bar)
         end = bodies[-1]
         rows = self.perform(bar, {'r': {0: still['r'], 6: still['r'] + [-.6, -1, 1], 24: flop[0], 30: flop[0]},
                                   'pr': {0: still['pr'], 24: flop[1], 30: flop[1]},
                                   'hold': {0: 1, 9: 1, 16: 0, 30: 0},
-                                  'l': {0: still['l'], 10: still['l'] + [1.4, 1, 2.4], 26: still['l'] + [2, -1.6, .6], 30: still['l'] + [2, -1.6, .6]}},
+                                  'l': {0: still['l'], 10: still['l'] + [1.4, 1, 2.4], 26: (6.3, -2.4, -7), 30: (6.3, -2.4, -7)},
+                                  'lt': {0: (0, 0, 0), 12: (0, 0, 0), 26: (-20, 15, 34), 30: (-20, 15, 34)},
+                                  'pl': {0: still['pl'], 12: still['pl'], 26: (1, 0, -.3), 30: (1, 0, -.3)}},
                             count, bodies=bodies)
         go, land = 9, 27
         start, bar = rows[go, WEAPON].copy(), bar if thing is None else thing
@@ -547,6 +552,25 @@ class Man(Pack):
             place = grip + (lie - grip) * [q, q, q ** 2]
             rows[i, WEAPON] = about(turn, self.rig.grips['r'], place)
         return rows
+
+    def settle(self, bodies, start=12, land=27):
+        """The old fall ended in the air, one foot highest, and slid on. Here his back meets the stone and his heels the ground, and he lies still."""
+        whole = [p for p in self.levels[0] if np.bincount(p.bone()).argmax() in (1, 2, 4)]
+        back = np.concatenate([p.v['p'][np.isin(p.bone(), (1, 2, 4))] for p in whole]).astype(float)
+        end = bodies[-1].copy()
+        low = np.quantile(back @ end[1, 2, :3] + end[1, 2, 3], .01) - 2.9
+        for i, m in enumerate(bodies):
+            w = float(step(start, land, i))
+            slide = (end[1, 1, 3] - m[1, 1, 3] + (end[1, 1, :3] - m[1, 1, :3]) @ self.J['pelvis']) * w
+            feet = {s: (at(m[B[f'foot_{s}']], self.J[f'foot_{s}']), m[B[f'foot_{s}'], :, :3].copy()) for s in 'lr'}
+            knees = {s: at(m[B[f'calf_{s}']], self.J[f'calf_{s}']) for s in 'lr'}
+            m[1:7, :, 3] += [0, slide, -low * w]
+            for s, out, ahead, pole in (('l', 2.6, 12.2, (.3, 0, 1)), ('r', -3.2, 14.4, (-.7, 0, .7))):
+                hip = at(m[1], self.J[f'thigh_{s}'])
+                lie = np.array([hip[0] + out, hip[1] + ahead, 2.1])
+                place, turn = feet[s]
+                old = unit(knees[s] - (place + hip - [0, slide, -low * w]) / 2)
+                self.rig.limb(m, ('thigh', 'calf', 'foot'), s, 1, place + (lie - place) * w, turn, unit(old * (1 - w) + np.array(pole) * w))
 
     # How each number of a key pose stands at rest. A hand's place is counted from its own shoulder, so a throw keeps its arc when the
     # chest turns. `d` is where the weapon points, `hold` how firmly the hand keeps to it, `lt` how the shield is turned.
