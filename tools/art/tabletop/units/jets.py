@@ -422,7 +422,7 @@ def jet_bomber(near):
     upright(craft, fin if near else fin[1:], P["fin"])
 
     def paint(sheet):
-        tan, green, brown = rgb(172, 144, 106), rgb(90, 100, 66), rgb(73, 66, 58)
+        tan, green, brown = rgb(178, 148, 108), rgb(70, 80, 54), rgb(73, 66, 58)
 
         def camo(a, b, seed):
             """Two broad, ragged coats over brown, each with a darker brushed edge."""
@@ -471,7 +471,7 @@ def jet_bomber(near):
                 bars = np.minimum.reduce([np.abs(a - y) for y in (11.55, 12.6, 13.5, 14.45)] + [np.abs(s - t) * 1.35 for t in (0.0, 0.62, 1.22)])
                 c = mix(c, rgb(206, 204, 184), smooth(1.9 - bars / 0.065) * (a > 11.48) * (a < 14.52) * (s < 1.27))
             elif k == "pod":
-                c = worn(np.broadcast_to(rgb(112, 118, 84), (*a.shape, 3)), a, b, 7, 0.1) * (1.08 - 0.12 * b[..., None])
+                c = worn(np.broadcast_to(rgb(98, 102, 80), (*a.shape, 3)), a, b, 7, 0.1) * (1.08 - 0.12 * b[..., None])
                 c = mix(c, rgb(190, 188, 180), smooth((0.4 - a) / 0.05))
                 c = mix(c, rgb(84, 80, 76), smooth((a - 3.75) / 0.05))
                 c = seam(c, a, b, [[(0.4, -1), (0.4, 4)], [(2.1, -1), (2.1, 4)], [(3.75, -1), (3.75, 4)]], 0.45, 0.05)
