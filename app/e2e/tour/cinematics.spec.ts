@@ -33,6 +33,12 @@ async function expectFilmFraming(film: Locator, viewport: { width: number; heigh
     return cap;
   };
   await expect(caption).toBeVisible();
+  // In the film's own type: the end screen's paragraph style once left these words tiny and faint.
+  const look = (part: string) => film.locator(part).evaluate((el) => { const c = getComputedStyle(el); return { size: parseFloat(c.fontSize), style: c.fontStyle, color: c.color, opacity: c.opacity }; });
+  await expect.poll(async () => (await look('.et-cine-title')).opacity, { timeout: 15_000 }).toBe('1');
+  expect(await look('.et-cine-title')).toMatchObject({ style: 'normal', color: 'rgb(243, 234, 214)' });
+  expect((await look('.et-cine-title')).size).toBeGreaterThanOrEqual(28);
+  expect((await look('.et-cine-kicker')).size).toBeGreaterThanOrEqual(14);
   const title = film.locator('.et-cine-title');
   const original = await title.textContent();
   const long = 'You met the Byzantine Empire · Constantine the Great';
@@ -91,11 +97,11 @@ for (const viewport of [{ width: 1000, height: 600 }, { width: 1440, height: 900
       await page.screenshot({ path: info.outputPath(`${kind}-film.png`) });
       await page.keyboard.press('Tab');
       await expect(skip).toBeFocused();
+      // Twice at once: the second press lands in the card's 600 ms guard and must not close it.
+      await page.keyboard.press('Escape');
       await page.keyboard.press('Escape');
       await expect(film).toHaveCount(0);
       const card = kind === 'opening' ? page.getByTestId('people-intro') : page.locator('dialog.gameover');
-      await expect(card).toBeVisible();
-      await page.keyboard.press('Escape');
       await expect(card).toBeVisible();
       const primary = card.locator(kind === 'opening' ? '[data-primary-action]' : '[data-go-primary]');
       await expect(primary).toBeFocused();

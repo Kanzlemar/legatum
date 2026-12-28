@@ -130,7 +130,8 @@
 .et-cine .btn .kbd { color: inherit; border-color: currentColor; background: transparent; }
 .era-takeover.filming > :not(.et-cine), .era-takeover.filming > :not(.et-cine) * { animation-play-state: paused; }
 
-/* What the film shows, in words over its lower third (2026-12-28). They come in one after another once the film plays;
+/* What the film shows, in words over its lower third (2026-12-28). `.et-cine .et-cine-*`, so a host's own text style
+   (`.gameover p`) never reaches in. They come in one after another once the film plays;
    a scene (`FilmScene`) adds the picture, the rule and the numbers, then stops on a clear frame and waits for Continue. */
 .et-cine.scene { cursor: default; }
 .et-cine video { transition: filter 1.2s; }
@@ -141,14 +142,14 @@
   left: max(clamp(16px, 4vw, 64px), env(safe-area-inset-left, 0px)); right: max(clamp(16px, 4vw, 64px), env(safe-area-inset-right, 0px)); bottom: calc(clamp(14px, 4vh, 44px) + env(safe-area-inset-bottom, 0px)); }
 .et-cine-cap { flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: clamp(14px, 2.4vw, 36px); visibility: hidden; }
 .et-cine.live .et-cine-cap { visibility: visible; }
-.et-cine-pic { flex: none; width: min(13vw, 24vh, 256px); height: min(13vw, 24vh, 256px); object-fit: contain; }
+.et-cine .et-cine-pic { flex: none; width: min(13vw, 24vh, 256px); height: min(13vw, 24vh, 256px); object-fit: contain; }
 .et-cine-words { flex: 1; min-width: 0; }
-.et-cine-words > * { margin: 0; }
-.et-cine-kicker { font: 400 clamp(14px, 1.75vw, 22px)/1.3 var(--sans); color: var(--et-gold); }
-.et-cine-title { font: 600 clamp(30px, min(5.4vw, 10vh), 80px)/1.05 Cormorant, serif; font-variant-numeric: lining-nums; text-wrap: balance; }
-.et-cine-line { max-width: 44em; margin-top: 6px; font: 400 clamp(14px, 1.7vw, 21px)/1.4 var(--sans); text-wrap: pretty; }
-.et-cine-stats { display: flex; flex-wrap: wrap; gap: 4px clamp(16px, 2.6vw, 36px); margin-top: 8px; font: 400 clamp(14px, 1.6vw, 20px)/1.3 var(--sans); color: #dccfb2; }
-.et-cine-stats b { font-size: 1.4em; font-weight: 600; color: var(--et-paper); font-variant-numeric: lining-nums; }
+.et-cine .et-cine-words > * { margin: 0; color: inherit; }
+.et-cine .et-cine-kicker { font: 400 clamp(14px, 1.75vw, 22px)/1.3 var(--sans); color: var(--et-gold); }
+.et-cine .et-cine-title { font: 600 clamp(30px, min(5.4vw, 10vh), 80px)/1.05 Cormorant, serif; font-variant-numeric: lining-nums; text-wrap: balance; }
+.et-cine .et-cine-line { max-width: 44em; margin-top: 6px; font: 400 clamp(14px, 1.7vw, 21px)/1.4 var(--sans); text-wrap: pretty; }
+.et-cine .et-cine-stats { display: flex; flex-wrap: wrap; gap: 4px clamp(16px, 2.6vw, 36px); margin-top: 8px; font: 400 clamp(14px, 1.6vw, 20px)/1.3 var(--sans); color: #dccfb2; }
+.et-cine .et-cine-stats b { font-size: 1.4em; font-weight: 600; color: var(--et-paper); font-variant-numeric: lining-nums; }
 /* How to Play stands above Continue, so its late arrival never re-wraps the words. */
 .et-cine-acts { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .et-cine.live .et-cine-kicker { animation: et-rise 550ms 500ms ease-out backwards; }
@@ -175,8 +176,8 @@
   .et-cine-foot { position: relative; inset: auto; z-index: 1; grid-row: 3; flex-direction: column; align-items: stretch; justify-content: space-between; gap: 14px;
     padding: 16px 16px calc(env(safe-area-inset-bottom, 0px) + clamp(16px, 4vh, 40px)); }
   .et-cine-cap { flex: none; align-items: flex-start; gap: 14px; }
-  .et-cine-pic { width: 72px; height: 72px; }
-  .et-cine-title { font-size: clamp(30px, 9vw, 44px); }
+  .et-cine .et-cine-pic { width: 72px; height: 72px; }
+  .et-cine .et-cine-title { font-size: clamp(30px, 9vw, 44px); }
   .et-cine-acts { flex-direction: row; justify-content: flex-end; align-items: center; }
   .et-cine .btn { min-height: 44px; padding: 8px 24px; font-size: 15px; }
 }
