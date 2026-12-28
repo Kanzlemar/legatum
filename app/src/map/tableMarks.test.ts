@@ -120,8 +120,8 @@ describe('a unit\'s badge', () => {
     });
     const v = view([{ pos: { q: 1, r: 1 }, kind }]), { reach, side, high } = shotStart(v, v.units[0], faction);
     const off = (c: typeof corners[number]) => Math.hypot(c.ahead - reach, c.right - side, c.up - high);
-    const tip = barrel ? corners.reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');
-    // The two bows have no such end: there something of the model must be where the arrow starts.
+    const tip = barrel ? corners.filter((c) => c.up > 3).reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');
+    // The stone lies below 3, and a short barrel reaches no further than its rim. The two bows have no such end: there something of the model must be where the arrow starts.
     expect(off(tip), `unit-${pack} has changed: ${barrel ? 'its weapon ends' : 'the nearest part of it is'} at from(${now}), and its row in tableMarks.ts says ${reach}, ${side}, ${high}`).toBeLessThan(barrel ? 3 : 2.5);
   });
 
