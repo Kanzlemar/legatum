@@ -14,7 +14,7 @@ landscape = ["dep:glam"]
 [dependencies]
 ab_glyph = "0.2.33"
 bytemuck = { version = "1.25.2", features = ["derive"] }
-glam = { version = "0.30", optional = true }
+glam = { version = "0.34", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "webp"] }
 legatum-client.workspace = true
 legatum-core.workspace = true
