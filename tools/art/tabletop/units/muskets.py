@@ -246,6 +246,22 @@ class Shooter(Man):
             gun, right, left = (np.c_[f[:, :3], f[:, 3] + pull] for f in (gun, right, left))
         return row
 
+    def march(self, t, i):
+        """As in the drill book: the gun slopes over his left shoulder with his left hand at its butt, and the right arm swings."""
+        trunk = self.walk(i)
+        a = 2 * np.pi * t
+        right, left = (at(trunk['spine_03'], self.J[f'upperarm_{s}']) for s in 'rl')
+        gun = frame([0, 0, 0], [.04, -.80, .60 + .012 * np.cos(2 * a)], Z)
+        gun[:, 3] = left + [-.3, .2, 1.9] - gun[:, 1] * 11 - gun[:, 2] * self.middle(11)
+        hand = self.reach_to(gun[:, 3] + gun[:, 1] * 3 + gun[:, 2] * self.middle(3), gun[:, 2] * -.8 + X * .6, X * -.8 - gun[:, 2] * .6, 'l')
+        swing = np.sin(a)
+        free = self.reach_to(right + [-1.9, .6 + 3.2 * swing, -11.6 + abs(swing)], [-1, .1, 0], [0, .25 + .3 * swing, -1])
+        return posed(self, trunk, head=self.ahead(4), gun=gun, hands={'r': free, 'l': hand}, poles={'r': [-.4, -1, 0], 'l': [.6, -.6, -1]}, **self.beside(hand, a))
+
+    def beside(self, hand, a):
+        """What else the left hand has on the march."""
+        return {}
+
     @staticmethod
     def reach_to(place, palm, fingers, s='r'):
         """A free hand's frame."""
@@ -436,24 +452,6 @@ class Arquebusier(Shooter):
         g.rod('ramrod', [(0, 10, -1.32), (0, 26.6, -.86)], .13, plain((120, 76, 42)), cuts=((4, 2), None, None), size=(14, 120), gloss=30)
         g.rod('sight', [(0, 27.2, .4), (0, 27.2, .72)], .08, metal(BRASS), cuts=((4, 2), None, None), size=(10, 10))
 
-    def march(self, t, i):
-        trunk = self.walk(i)
-        chest = trunk['spine_03']
-        a = 2 * np.pi * t
-        shoulder = at(chest, self.J['upperarm_r'])
-        # The caliver lies on his right shoulder, his hand at its butt.
-        way = unit([.10, -.62, .78])
-        hold = shoulder + [-.6, 4.9, -5.6] + .25 * np.array([0, np.sin(a), np.cos(2 * a)])
-        gun = frame(hold - way * 4.2, way, [-.25, .75, .6])
-        left = at(chest, self.J['upperarm_l'])
-        swing = np.sin(a + self.phase)
-        arm = np.c_[unit([1, 0, .1]), [0, 1, 0], [0, 0, 1]]
-        w = unit([-.05, .25 + .5 * swing, -1])
-        p = unit(np.array([.95, .1, 0]) - w * (w @ [.95, .1, 0]))
-        arm = np.c_[p, -np.cross(p, w) * np.sign(np.linalg.det(np.c_[p, np.cross(p, w), w])), w]
-        free = np.c_[arm, left + [1.3, 1.2 + 4.2 * swing, -9.7 + 1.1 * swing ** 2]]
-        return posed(self, trunk, head=self.ahead(3), gun=gun, hands={'r': grip(gun, 4.2, self.middle(4.2), 95, 'r'), 'l': free}, poles={'r': [-.75, -.6, -.6], 'l': [.35, -1, 0]})
-    phase = 0.
 
     AIM = dict(hips=(.2, .9, -.35), turn=(-1, 0, 6), spine=(-7, 0, 27))
 
@@ -489,21 +487,24 @@ class Musketman(Shooter):
                  low=[(0, -3.3), (.6, -3.25), (2.6, -2.7), (4.8, -1.75), (7.2, -1.5), (9.5, -1.42), (17, -1.2), (31, -.86)],
                  half=[(0, .68), (3, .6), (5.8, .48), (8.5, .58), (14, .5), (31, .4)],
                  barrel=[(8, .56), (13, .47), (22, .4), (31.6, .36), (31.8, .46), (32.6, .46)])
-    FORK, STAFF = 16.6, 27.2
+    FORK, STAFF = 16.6, 28.8
     pouch = [-4.3, 2.2, 22.6], [-.8, .5, -.35], [.15, .8, -.6]
     LIES = (-13.4, -9, .95), (.06, 1, 0.), (-1, .1, .25)
 
     def staff(self, gun, foot):
-        """The rest under the gun: its fork holds the stock, and its foot stands on the stone or as near to that as it reaches."""
+        """The rest under the gun, one length throughout. Its foot stands where it is put, and the stock slides in the fork to allow that."""
+        foot = np.asarray(foot, float)
         top = gun[:, 3] + gun[:, 1] * self.FORK + gun[:, 2] * (self.middle(self.FORK) - .72)
-        return frame(top, unit(np.asarray(foot, float) - top), gun[:, 0])
+        way = top - foot
+        b = way @ gun[:, 1]
+        top = top + gun[:, 1] * np.clip(np.sqrt(max(b * b - way @ way + self.STAFF ** 2, 0)) - b, -2.5, 2.5)
+        return frame(top, unit(foot - top), gun[:, 0])
 
     def stand(self):
-        self.gun = frame([0, 0, 0], [.10, .905, .41], Z)
-        self.gun[:, 3] = np.array([-4.7, .6, 24.2]) - self.gun[:, 1] * 6.4 - self.gun[:, 2] * self.middle(6.4)
-        self.step = np.array([-3.2, 2.6, STONE])
+        self.gun = frame([0, 0, 0], [.10, .80, .59], Z)
+        self.gun[:, 3] = np.array([-4.7, .6, 24.4]) - self.gun[:, 1] * 6.4 - self.gun[:, 2] * self.middle(6.4)
+        self.step = np.array([-3.0, 1.4, STONE])
         self.fork = self.staff(self.gun, self.step)
-        self.STAFF = np.linalg.norm(self.step - self.fork[:, 3]) - .1
         self.arms(r=(grip(self.gun, 6.4, self.middle(6.4), 95, 'r'), [-.7, -1, -.35], 20),
                   l=(grip(self.gun, 15.2, self.middle(15.2), -140, 'l'), [.9, .1, -1], 30))
 
@@ -667,25 +668,12 @@ class Musketman(Shooter):
         self.add('fork', tube([out(k) for k in ((-.95, -1.15, 0), (-.85, .1, 0), (-.45, .85, 0), (0, 1.05, 0), (.45, .85, 0), (.85, .1, 0), (.95, -1.15, 0))], lambda u, v: ring(u, .17, .2), lambda v: v, self.fork[:, 2]),
                  ((4, 9), (4, 5), (3, 3)), (24, 60), only, metal((104, 102, 100)), group='rest', gloss=120)
 
-    def march(self, t, i):
-        """The musket upright in his right hand and against the shoulder, the rest in his left as a staff."""
-        trunk = self.walk(i)
-        chest = trunk['spine_03']
-        a = 2 * np.pi * t
-        right, left = (at(chest, self.J[f'upperarm_{s}']) for s in 'rl')
-        way = unit([-.14, -.08 + .02 * np.sin(a), 1])
-        gun = frame([0, 0, 0], way, [.15, -1, 0])
-        gun[:, 3] = right + [-.5, 3.5 + .3 * np.sin(a), -8.2 + .15 * np.cos(2 * a)] - way * 6.4 - gun[:, 2] * self.middle(6.4)
-        plant = np.sin(a + np.pi)
-        hand = left + [1.9, 4.4 + 1.6 * plant, -5.6 + .4 * np.cos(a)]
-        way = unit([.02, .12 * plant - .02, -1])
-        rest = frame(hand - way * 3.4, way, [0, 1, .1])
-        palm = self.reach_to(hand, [1, -.15, 0], [-.1, 1, 0], 'l')
-        palm = np.c_[palm[:, :3], hand]
-        return posed(self, trunk, head=self.ahead(4), gun=gun, hands={'r': grip(gun, 6.4, self.middle(6.4), 95, 'r'), 'l': palm}, poles={'r': [-.7, -1, -.3], 'l': [.8, -.6, -.8]}, rest=rest)
+    def beside(self, hand, a):
+        way = unit([.05, .02 + .03 * np.sin(a), -1])
+        return {'rest': frame(hand[:, 3] + [1.05, 1.0, 0] - way * 3.2, way, [0, 1, .1])}
 
     AIM = dict(hips=(0, 1.0, -.2), turn=(-1, 0, 0), spine=(-6, 0, 4))
-    plant = np.array([-1.6, 9.2, STONE])
+    plant = np.array([-1.6, 8.3, STONE])
 
     def plan(self):
         J, aim = self.J, self.AIM
@@ -708,7 +696,7 @@ class Musketman(Shooter):
             away={0: 0, .58: 0, .71: 1, .78: 1, .90: 0, 1: 0},
             pole_r={0: r, .24: (-5, -1.6, -2.2), .52: (-5, -1.6, -2.2), .7: (-3, -4, -2), 1: r}, pole_l={0: l, .25: (2.5, 0, -5), .52: (2.5, 0, -5), 1: l},
             lock={0: 0, .10: 0, .22: -28, .335: -28, .352: 34, .55: 34, .75: 0, 1: 0},
-            step={0: self.step, .08: self.step + [.2, 1, .8], .18: self.plant + [0, -1, .9], .24: self.plant, .53: self.plant, .62: self.plant + [-.6, -2.6, 1.], .72: self.step, 1: self.step})
+            step={0: self.step, .08: self.step + [.2, 1, .8], .18: self.plant + [0, -1, .9], .24: self.plant, .53: self.plant, .58: self.plant + [-.3, -1.2, 1.7], .65: self.step + [.4, 2.4, 2.4], .72: self.step, 1: self.step})
 
     def extra(self, k, t, gun):
         rest = self.staff(gun, k('step', t))
@@ -749,7 +737,7 @@ class Rifleman(Shooter):
         def coat(t):
             wool(t)
             t.shade(band(t.u, .515, .521, .003), .45), t.shade(band(t.u, .507, .514, .003), 1.2)
-            for z in np.arange(24.6, 32.6, 1.55):
+            for z in np.linspace(24.6, 32.35, 9):
                 d = np.hypot((t.u - .497) * 26, t.p[..., 2] - z)
                 t.shade(1 - soft(d, .26, .42), .6), t.put(1 - soft(d, .2, .27), BRASS), t.shade(1 - soft(np.hypot((t.u - .500) * 26, t.p[..., 2] - z - .07), .04, .14), 1.35)
             t.shade(band(t.p[..., 2], 32.55, 32.72, .08), .6)
@@ -802,7 +790,7 @@ class Rifleman(Shooter):
         for name, side, box in (('sling', 1, self.box), ('strap', -1, self.canteen)):
             lean = unit(np.array([.62 * side, .10, .78]))
             line = around(self.cloud(body), middle, unit(np.cross(self.turn_chest @ Y, self.turn_chest @ lean)), .08 + .08 * (side > 0), near=.4, front=self.turn_chest @ Y)
-            self.band_round(name, line, 1.2 if side > 0 else .75, leather((62, 46, 37)) if side > 0 else plain((150, 140, 118)), size=(28, 250))
+            self.band_round(name, line, 1.2 if side > 0 else .75, black if side > 0 else plain((150, 140, 118)), size=(28, 250))
             if side > 0:
                 self.plaque('plate', line, .015, .72, .72)
         self.box(belt), self.canteen(belt)

@@ -10,3 +10,7 @@
   fully, and start the coarse copies of the breeches below the hem.
 - **A forearm must roll a little with its hand.** Without that the elbow is a pure hinge, and `idle.py` cannot find the joint ("has no joint").
 - **When a hand can't reach the gun, move the gun.** Pulling both hands and gun towards the shoulder by what the arm lacks keeps every grip.
+- **A staff between a moving gun and the ground is one length.** Aiming it at its footprint left the foot two units in the air when he fired. Fix the length and the
+  footprint, and solve for where the stock lies in the fork. Then measure the foot in the packed file, not in the plan.
+- **Look for a drill book before posing a soldier.** De Gheyn's plates of 1607 show each step. They corrected a march that had looked fine: gun over the left
+  shoulder, butt and rest in the left hand.
