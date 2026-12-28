@@ -276,6 +276,5 @@ def movement(frame):
 
 if __name__ == "__main__":
     frame = make(True)
-    kit.check(frame, TABLE)
     out = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else jets.PACKS
-    kit.build("jet-bomber", make, paint, rgb(110, 104, 72), SIZE, movement(frame), out=out)
+    kit.build("jet-bomber", make, TABLE, paint, rgb(110, 104, 72), SIZE, movement(frame), out=out)

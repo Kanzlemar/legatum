@@ -314,13 +314,20 @@ mod tests {
             let strike: Clip =
                 serde_json::from_value(pack.manifest["clips"]["strike"].clone()).unwrap();
             let hit = pack.manifest["clips"]["strike"]["hit"].as_f64().unwrap();
+            assert!((hit - 0.35).abs() < 1e-9, "{piece}: {hit}");
             let last = strike.count - 1;
+            // The first bomb is on its way in the first row after the hit.
+            let after = (hit * f64::from(last)).floor() as u16 + 1;
             for row in 0..strike.count {
                 let share = f64::from(row) / f64::from(last);
                 let loose = (8..8 + bombs)
                     .filter(|&k| pose(b, strike.first + row, k) != pose(b, strike.first + row, 1))
                     .count();
                 assert!(share > hit || loose == 0, "{piece} row {row}: {loose}");
+                assert!(
+                    row != after || loose > 0,
+                    "{piece}: nothing falls at the hit"
+                );
                 assert!(
                     !(0.6..0.9).contains(&share) || loose == bombs,
                     "{piece} row {row}"

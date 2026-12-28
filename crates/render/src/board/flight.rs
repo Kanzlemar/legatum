@@ -51,9 +51,11 @@ const JET: Craft = Craft {
     lifts: false,
 };
 
-static FLEET: [(&str, Craft); 6] = [
+static FLEET: [(&str, Craft); 8] = [
     ("jet-fighter", JET),
+    ("jet-bomber", JET),
     ("stealth-fighter", JET),
+    ("stealth-bomber", JET),
     (
         "biplane",
         Craft {
@@ -122,6 +124,11 @@ static FLEET: [(&str, Craft); 6] = [
 fn craft(pack: &str) -> Option<&'static Craft> {
     let name = pack.strip_prefix("unit-")?;
     FLEET.iter().find(|f| f.0 == name).map(|f| &f.1)
+}
+
+/// Whether it waits in the air, by a clip from here or by its own.
+pub fn flies(pack: &str) -> bool {
+    craft(pack).is_some()
 }
 
 /// Blades are thinner than this either side of their hub, and nothing else so near it is.
@@ -207,9 +214,9 @@ pub struct Flight {
     pub clip: Clip,
 }
 
-/// Give an aircraft's pack its bones and its standing clip. `None` for any other.
+/// Give an aircraft's pack its bones and its standing clip. `None` for any other, and for one that has its own `idle`.
 pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> Option<Flight> {
-    let craft = craft(name)?;
+    let craft = craft(name).filter(|_| !clips.contains_key("idle"))?;
     let bend = pack.bend.as_mut().filter(|b| b.bones == 2)?;
     for level in pack.models.values().flat_map(|m| &m.levels) {
         let corners = level.corners.start as usize..level.corners.end as usize;

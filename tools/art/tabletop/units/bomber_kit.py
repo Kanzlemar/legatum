@@ -199,8 +199,8 @@ def check(frame, table):
 
 
 # ---- the pack ----
-def build(name, make, paint, ground, size, movement, stand=None, seconds=11.0, out=PACKS):
-    """`stand` names the pack whose stone and stand it takes, if not its own."""
+def build(name, make, table, paint, ground, size, movement, stand=None, seconds=11.0, out=PACKS):
+    """Both levels are checked against `table`. `stand` names the pack whose stone and stand it takes, if not its own."""
     was = lambda file, of=stand or name: subprocess.check_output(["git", "show", f"{SOURCE}:{PACKS}/unit-{of}/{file}"])
     manifest, held = json.loads(was("manifest.json", name)), json.loads(was("manifest.json"))["models"][stand or name]
     corners, indices = np.frombuffer(was("mesh.v"), CORNER), np.frombuffer(was("mesh.i"), "<u2")
@@ -209,7 +209,9 @@ def build(name, make, paint, ground, size, movement, stand=None, seconds=11.0, o
     model, every = manifest["models"][name], []
     old = np.asarray(Image.open(io.BytesIO(was("paint.webp"))).convert("RGB")) / 255
     for level, from_, near in zip(model["levels"], held["levels"], (True, False), strict=True):
-        v, tri, hold = make(near).done()
+        frame = make(near)
+        check(frame, table)
+        v, tri, hold = frame.done()
         (a, n), (b, m) = from_["corners"], from_["indices"]
         skin, tris, stone = skins[a : a + n], indices[b : b + m].reshape(-1, 3), corners[a : a + n].copy()
         kept = skin[:, 0] == 0  # The stone and the stand. The old aircraft hung on bone 1 alone.
