@@ -37,7 +37,7 @@ UNITS = {
     'spartan-hoplite': ([('r', [19], .45, 'end'), SHIELD], []),
     'phalangite': ([('lr', [19, 20], .7, 'end')], []),  # His shield hangs on the arm that holds the pike, and keeps clear of it.
     'pikeman': ([('lr', [19], .7, 'end')], []),
-    'reislaufer': ([('r', [19], .4, 'end'), EMPTY], []),
+    'reislaufer': ([('lr', [19], .4, 'end')], []),
     'tagmatic-soldier': ([THROWN, SHIELD], []),
     'peltast': ([THROWN, SHIELD], []),
     'gaesatae': ([THROWN, SHIELD], []),
@@ -45,7 +45,7 @@ UNITS = {
     'warakaq': ([('r', [19, 21], .6, ''), SHIELD], []),  # The stone in his sling is a bone of its own: it flies.
     'composite-archer': ([BOW], []),
     'barbarian-archer': ([BOW], []),
-    'crossbowman': ([('r', [19, 20, 21], .4, 'end'), ('l', [22], .2, 'end')], []),
+    'crossbowman': ([('r', [19, 20], .4, 'end'), ('l', [22], .2, 'end')], [], [21]),  # His next bolt is in the case at his belt.
     'arquebusier': ([('r', [19, 20], .45, 'end'), ('l', [], 1, 'spine_01')], []),  # His left hand is on his hip.
     'musketman': ([('lr', [19, 20, 21], .5, 'end')], []),  # The foot of the rest under his musket stays where it stands.
     'infantry': ([('l', [19], .4, 'end'), ('r', [20], .8, '')], []),
