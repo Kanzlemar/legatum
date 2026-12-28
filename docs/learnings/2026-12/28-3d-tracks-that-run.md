@@ -18,4 +18,8 @@
   which would stop a belt of bones from running true. So these three have none.
 - A drawing test that borrows a real pack must take out the clips it doesn't mean to test: #3750's track test used the Panzer when it had no
   `march`, and failed on the new one. CI has no graphics card for these tests and skips them, so run them on a machine that has one.
+- **Hold every face inside its picture on the sheet, in the build.** The belt's strip repeated after 11 links, but a piece of two or three
+  links could start on the last one and run on into the next picture, or round the sheet's edge as the place is kept in 16 bits. It hardly
+  showed. The strip now repeats after 12 links, with room at both ends, and `level` stops at any face that reaches out. It found a second
+  case at once, on the Tank's wheel brackets.
 - Older notes on these packs describe scripts that are gone: `tools/art/landship/build.py` and the drawing half of `tools/art/tabletop/tank/build.py`.

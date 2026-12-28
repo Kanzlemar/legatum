@@ -163,14 +163,14 @@ def belted(belt, fine, bar, chart="tread", side="link"):
     # One soft direction at each joint, so that neighbours share their corners.
     soft = np.array([ways[i - 1] + ways[i % len(ways)] for i in range(len(steps))])
     soft /= np.linalg.norm(soft, axis=1, keepdims=True)
-    w, h = SHOES[2]
+    h = SHOES[0][1]
     for i in range(len(ways)):
         (s0, _), (s1, _) = steps[i], steps[i + 1]
         a, b, m, m1 = top[i], top[i + 1], [0, *soft[i]], [0, *soft[i + 1]]
-        u0 = (s0 % SHOES[0]) / SHOES[0] * w
-        u1 = u0 + (s1 - s0) / SHOES[0] * w
+        u0 = (LEAD + s0 % ROUND) * LINK
+        u1 = u0 + (s1 - s0) * LINK
         face([[x0, *a], [x1, *a], [x1, *b], [x0, *b]], [m, m, m1, m1], [s0, s0, s1, s1], chart, [(u0, 1), (u0, h - 1), (u1, h - 1), (u1, 1)])
-    w, h = SHOES[3]
+    h = SHOES[1][1]
     for k in range(belt.count):
         s0, s1 = k * belt.per, (k + 1) * belt.per
         a, b = foot[k], foot[k + 1]
@@ -179,21 +179,22 @@ def belted(belt, fine, bar, chart="tread", side="link"):
             face([[x0, *a], [x1, *a], [x1, *b], [x0, *b]], [[0, *-n]] * 4, [s0, s0, s1, s1], "inner", [(3, 3), (3, 20), (20, 20), (20, 3)])
         own = [i for i in range(len(steps)) if s0 <= steps[i][0] <= s1]
         for x, out in ((x1, 1), (x0, -1)) if fine else ((x1, 1),):
-            u0 = (s0 % SHOES[1]) / SHOES[1] * w
-            each = w / SHOES[1]
+            u0 = (LEAD + s0 % ROUND) * LINK
             # A strip from the belt's inner edge to its toothed outer one.
             for i, j in zip(own, own[1:]) if out > 0 else [(own[0], own[-1])]:
                 sa, sb = steps[i][0], steps[j][0]
                 fa, fb = (sa - s0) / belt.per, (sb - s0) / belt.per
                 face([[x, *(a + (b - a) * fa)], [x, *top[i]], [x, *top[j]], [x, *(a + (b - a) * fb)]], [[out, 0, 0]] * 4,
-                     [sa, sa, sb, sb], side, [(u0 + (sa - s0) * each, 1), (u0 + (sa - s0) * each, h - 1),
-                                              (u0 + (sb - s0) * each, h - 1), (u0 + (sb - s0) * each, 1)])
+                     [sa, sa, sb, sb], side, [(u0 + (sa - s0) * LINK, 1), (u0 + (sa - s0) * LINK, h - 1),
+                                              (u0 + (sb - s0) * LINK, h - 1), (u0 + (sb - s0) * LINK, 1)])
     body.holds = np.array(holds, float)
     return body
 
 
-# Links on the picture of the tread and on that of the belt's edge, and the sizes of the two in pixels.
-SHOES = [11, 11, (242, 44), (242, 12)]
+# The pictures of the tread and of the belt's edge: pixels to a link, and after how many links they repeat, which pieces of two and of
+# three links both divide. They begin a little before the first link and end after the last, for a face that reaches over the joint.
+LINK, ROUND, LEAD = 22, 12, 0.4
+SHOES = [((ROUND + 1) * LINK, 44), ((ROUND + 1) * LINK, 12)]
 
 
 class Strip:
@@ -314,15 +315,15 @@ def tread(look, bars, across):
     """The tread and the edge of the belt, a run of links that differ, so that the eye can follow them. `across(v)` gives the lines
     that run along the belt, for a place from 0 to 1 over its width."""
     def broad():
-        w, h = SHOES[2]
+        w, h = SHOES[0]
         y, x = (np.mgrid[:h * FINE, :w * FINE] + 0.5) / FINE
-        u, v = x / w * SHOES[0], y / h
+        u, v = (x / LINK - LEAD) % ROUND, y / h
         own, k = np.floor(u).astype(int), u % 1
         p = np.stack([u * 1.7, v * 6, 0 * u], -1)
         c = np.tile(np.asarray(look["steel"], float), (*u.shape, 1))
         c = mix(c, look["mud"], 0.1 + 0.6 * noise3(p, 1.1, 21))
         # Clods stay in some links and not in others.
-        clod = np.array([0.0, 0.1, 0.75, 0.2, 0.0, 0.9, 0.55, 0.0, 0.15, 0.6, 0.05])[own % 11]
+        clod = np.array([0.0, 0.1, 0.75, 0.2, 0.0, 0.9, 0.55, 0.0, 0.15, 0.6, 0.05, 0.35])[own]
         c = mix(c, np.asarray(look["mud"]) * 1.15, clod * (0.35 + 0.8 * noise3(p, 0.7, 22)))
         for at, half, light in bars:
             lit = np.clip((half - np.abs(k - at)) / 0.05, 0, 1)
@@ -332,22 +333,22 @@ def tread(look, bars, across):
         return c * (0.9 + 0.2 * noise3(p, 0.35, 24))[..., None], np.ones(u.shape, bool)
 
     def edge():
-        w, h = SHOES[3]
+        w, h = SHOES[1]
         y, x = (np.mgrid[:h * FINE, :w * FINE] + 0.5) / FINE
-        u, v = x / w * SHOES[1], y / h
+        u, v = (x / LINK - LEAD) % ROUND, y / h
         p = np.stack([u * 1.7, v * 1.5, 0 * u + 7], -1)
         c = mix(np.tile(np.asarray(look["steel"], float) * 0.85, (*u.shape, 1)), look["mud"], 0.15 + 0.6 * noise3(p, 0.8, 25))
         c = mix(c, [20, 17, 14], np.clip((np.abs(u % 1 - 0.5) - 0.38) / 0.06, 0, 1) * 0.9)
         pin = np.hypot((u % 1 - 0.5) * 22, (v - 0.4) * h)
         return mix(c, look["worn"], np.clip(2.2 - pin, 0, 1) * 0.5), np.ones(u.shape, bool)
-    return [Strip("tread", SHOES[2], broad), Strip("link", SHOES[3], edge)]
+    return [Strip("tread", SHOES[0], broad), Strip("link", SHOES[1], edge)]
 
 
 # ---------------------------------------------------------------- the pack
 
 def level(k, body, belt, belt_body, charts, size, trim):
     """One copy, as `bake.level`, with a belt whose corners hang on two bones."""
-    at = {c.name: c.at for c in charts}
+    at, room = ({c.name: getattr(c, k) for c in charts} for k in ("at", "size"))
 
     def rows(b):
         return [b.get(q) for q in ("p", "n", "uv", "bone", "mat", "ring", "chart")]
@@ -369,6 +370,8 @@ def level(k, body, belt, belt_body, charts, size, trim):
         p, n, uv = (np.concatenate(v) for v in ((p, q[0]), (n, q[1]), (uv, q[2])))
         bones, two, share = (np.concatenate(v) for v in ((bones, o), (two, r), (share, s)))
         mat, ring, chart = (np.concatenate(v) for v in ((mat, b[4]), (ring, b[5]), (chart, b[6])))
+    over = np.maximum(-uv, uv - np.array([room[c] for c in chart])[:, None]).max((1, 2))
+    assert over.max() <= 0, f"faces reach out of their pictures: {sorted(set(chart[over > 0]))}, by {over.max():.1f} pixels"
     uv = uv + np.array([at[c] for c in chart])[:, None]
     p = p + [0, 0, STONE]
     base, order = tank.stone(k)

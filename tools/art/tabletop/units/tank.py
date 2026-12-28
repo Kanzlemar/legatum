@@ -360,7 +360,7 @@ def colours(p):
 def charts():
     return {
         "hull": T.flats("", (-1.34, -2.94, 0.40), (1.34, 2.96, 2.18), (12, 13, 13, 10)),
-        "bogies": T.flats("b", (0.80, -2.05, 0.28), (1.32, 1.90, 1.0), (15, 2, 5, 4)),
+        "bogies": T.flats("b", (0.80, -2.07, 0.20), (1.34, 2.05, 1.0), (15, 2, 5, 4)),
         "turret": T.flats("t", (-1.06, -1.16, 1.83), (1.06, 1.28, 2.78), (13, 15, 11, 10)),
         "gun": T.flats("g", (-0.68, 0.95, 1.86), (0.68, 2.95, 2.48), (12, 12, 14, 2)),
         "wheel": T.disc("wheel", WHEEL_R, 25), "idler": T.disc("wheel2", IDLER_R, 21), "sprocket": T.disc("wheel3", SPROCKET_R + 0.04, 21),
