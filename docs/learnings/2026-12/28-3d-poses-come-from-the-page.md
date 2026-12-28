@@ -12,3 +12,6 @@ away from it. Every drawing test and picture passed, because their poses were wr
 - Move a piece by what its place needs, never onto a place worked out from where it comes from: that put a unit walking in on the
   very spot of the one already there, for most of the last stretch. It still crosses his place for a moment at some turns of the
   view, as the place before a small town goes round with the camera and every road in crosses it. `two_in_a_town_stand_beside_each_other_clear_of_its_houses` walks one in past the other.
+- The page keeps two in one hex apart in a fight, but only in its own places. Before a small town the board moved a lunge back toward
+  the page's place as it went out, and at some turns of the view that led onto the partner. A lunge now goes straight on from where
+  its piece is drawn, and the other makes way (`Board::feet`). For that a row also carries the piece's place without its lunge.

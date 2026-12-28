@@ -63,7 +63,7 @@ const FOG: Color = Color {
 };
 
 /// Numbers in a row of [`Board::pose_units`].
-pub const POSE: usize = 13;
+pub const POSE: usize = 15;
 
 /// `Board` in light.wgsl.
 #[repr(C)]
@@ -185,6 +185,9 @@ const APART: f32 = 15.7;
 /// Where it rests siege gear in a town, for one alone and for the first of two (`gearSpot` in unitPoses.ts).
 const GEAR_ALONE: [f32; 2] = [22.5, 12.];
 const GEAR_PAIRED: [f32; 2] = [2., 24.5];
+/// How far a lunge goes on foot (`lungeAmount` in combatFx.ts), and how much room whoever shares a town leaves it.
+const LUNGE: f32 = 25.;
+const PASS: f32 = 18.;
 /// How far from its owner gear stands before a small town: clear of a rider's base.
 const GEAR_OFF: f32 = 26.;
 
@@ -247,11 +250,13 @@ struct Pose {
     fade: f32,
     /// Where its siege gear stands, if it has any.
     gear: [f32; 2],
+    /// Its place without the lunge it makes, or the blow it takes.
+    rest: [f32; 2],
 }
 
 impl Pose {
-    /// Unit, tile, place, heading, share of the turn to it, clip, how far through, of how much, distance rolled, fade, and the
-    /// place of its siege gear.
+    /// Unit, tile, place, heading, share of the turn to it, clip, how far through, of how much, distance rolled, fade, the
+    /// place of its siege gear, and its own without a lunge or a blow.
     fn read(row: &[f32; POSE]) -> Option<Self> {
         let &[
             unit,
@@ -267,6 +272,8 @@ impl Pose {
             fade,
             gear_x,
             gear_y,
+            rest_x,
+            rest_y,
         ] = row;
         let whole = |v: f32| v >= 0. && v.fract() == 0.;
         if !row.iter().all(|v| v.is_finite()) || !whole(unit) || !whole(home) {
@@ -293,6 +300,7 @@ impl Pose {
             steps: total,
             fade: fade.clamp(0., 1.),
             gear: [gear_x, gear_y],
+            rest: [rest_x, rest_y],
         })
     }
 
@@ -1254,7 +1262,46 @@ impl Board {
     /// Where a piece posed at a place stands. A garrison steps out to the side of its town that faces the viewer, so
     /// neither hides the other, and walks back as it leaves. Two stand beside each other there. A town that goes past its own hex
     /// keeps its middle open for them instead, or they would stand in the next hex. The page hangs its badge and ring there.
-    pub fn stand(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+    pub fn stand(&self, at: [f32; 2]) -> [f32; 2] {
+        let posed = self.poses.iter().find(|p| p.at == at);
+        posed.map_or_else(|| self.place(at), |p| self.feet(p))
+    }
+
+    /// Where a posed piece stands. Before a small town a lunge starts from where it is drawn and ends as far on as the page has it,
+    /// in a straight line, and whoever shares the town makes way for it.
+    fn feet(&self, p: &Pose) -> [f32; 2] {
+        let home = |c: &&City| c.tile == p.home && !plan::wide(reach(c));
+        if !self.cities.iter().any(|c| home(&c)) {
+            return self.place(p.at);
+        }
+        let off = |p: &Pose| [p.at[0] - p.rest[0], p.at[1] - p.rest[1]];
+        let far = |p: &Pose| off(p)[0].hypot(off(p)[1]);
+        // Where it rests, which way it lunges, and how far.
+        let lunge = |p: &Pose| {
+            let (from, long) = (self.place(p.rest), far(p));
+            let [e, s] = off(p).map(|v| v / long.max(1e-3));
+            let ahead = (from[0] - p.rest[0]) * e + (from[1] - p.rest[1]) * s;
+            (from, [e, s], long * (1. - ahead / LUNGE).clamp(0.3, 2.2))
+        };
+        let ([mut x, mut y], [e, s], long) = lunge(p);
+        (x, y) = (x + e * long, y + s * long);
+        for other in &self.poses {
+            if other.home != p.home || far(other) <= far(p) {
+                continue;
+            }
+            let ([a, b], [e, s], long) = lunge(other);
+            let (along, beside) = ((x - a) * e + (y - b) * s - long, (y - b) * e - (x - a) * s);
+            let room = PASS * (1. - (along / PASS).powi(2));
+            // One right in its way always goes to the same side.
+            let side = if beside > -0.5 { 1. } else { -1. };
+            let aside = side * (room - side * beside).max(0.);
+            (x, y) = (x - s * aside, y + e * aside);
+        }
+        [x, y]
+    }
+
+    /// Where a place on the page lies on the board.
+    fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let width = self.land.width();
         let [mut dx, mut dy] = [0.; 2];
         for c in self.cities.iter().filter(|c| !plan::wide(reach(c))) {
@@ -1985,7 +2032,7 @@ impl Board {
         self.fires.clear();
         self.crowds.iter_mut().for_each(Crowd::clear);
         let pieces: Vec<_> = (self.poses.iter())
-            .map(|p| (self.piece(p), self.stand(p.at), self.gear(p.gear)))
+            .map(|p| (self.piece(p), self.feet(p), self.gear(p.gear)))
             .collect();
         let places: BTreeMap<u32, Place> = self.places().collect();
         let built: Vec<_> = (self.landmarks.iter())
@@ -2615,7 +2662,7 @@ mod tests {
     #[test]
     fn a_fallen_piece_lies_a_moment_and_then_goes_under() {
         let down = |fade| {
-            let row = [1., 0., 0., 0., 0., 0., 4., 1., 1., 0., fade, 0., 0.];
+            let row = [1., 0., 0., 0., 0., 0., 4., 1., 1., 0., fade, 0., 0., 0., 0.];
             Pose::read(&row).unwrap().sunk(38., 14.)
         };
         assert_eq!(down(0.), 0.);
@@ -2665,7 +2712,23 @@ mod tests {
             model: "bridge2",
         };
         let up = |clip: f32, done: f32, along: f32| {
-            let row = [0., 34., x + along, y, 0., 0., clip, done, 1., 0., 0., x, y];
+            let row = [
+                0.,
+                34.,
+                x + along,
+                y,
+                0.,
+                0.,
+                clip,
+                done,
+                1.,
+                0.,
+                0.,
+                x,
+                y,
+                0.,
+                0.,
+            ];
             let pose = Pose::read(&row).unwrap();
             pose.lifted(8) * bridges::lift(std::slice::from_ref(&bridge), pose.at, 20.)
         };
@@ -2698,10 +2761,12 @@ mod tests {
 
     #[test]
     fn a_pose_reads_whole_or_not_at_all() {
-        let walk = [3., 7., 40., 50., 1., 0.5, 1., 12., 60., 99., 0., 60., 55.];
+        let walk = [
+            3., 7., 40., 50., 1., 0.5, 1., 12., 60., 99., 0., 60., 55., 38., 50.,
+        ];
         let p = Pose::read(&walk).unwrap();
         assert_eq!((p.unit, p.home, p.at), (3, 7, [40., 50.]));
-        assert_eq!(p.gear, [60., 55.]);
+        assert_eq!((p.gear, p.rest), ([60., 55.], [38., 50.]));
         assert!((p.turn(0.) - 0.5).abs() < 1e-3);
         // Half way from facing south-east to facing just past north goes by the east.
         let half = Pose { heading: 3.1, ..p };
@@ -2811,7 +2876,7 @@ mod tests {
             board.update(d, &land.to_string()).unwrap();
             let units = serde_json::json!([0, [{"id": 1, "kind":kind, "color":[20,80,100,255]}]]);
             board.update_units(&units.to_string()).unwrap();
-            board.pose_units(&[0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y]);
+            board.pose_units(&[0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y, x, y]);
             board.set_view(aim, 1., 90., 0., [128., 128.]).unwrap();
             board.draw(d, q, &screen, [128, 128], seconds);
             (
@@ -3050,6 +3115,8 @@ mod tests {
                 0.,
                 gear[0],
                 gear[1],
+                x + away,
+                y,
             ]);
             board.prepare(d, q);
             let town = &board.models.find(&built_town(40)).unwrap().1.pack.models["town"];
@@ -3069,6 +3136,54 @@ mod tests {
             assert_eq!(with(2., away).0, beside, "built again while it moves");
         }
         assert_eq!(with(0., 0.).0, all, "the gear has left");
+    }
+
+    /// The first of two before a small town lunges to each side, on foot and mounted: it gains ground in a straight line, and the
+    /// other keeps clear of it without a jump.
+    fn lunges(board: &mut Board, [x, y]: [f32; 2], named: &str) {
+        let far = |[a, b]: [f32; 2], [c, e]: [f32; 2]| (a - c).hypot(b - e);
+        let row = |unit: f32, [a, b]: [f32; 2], out: [f32; 2]| {
+            let (a, b) = (x + a, y + b);
+            let mut row = [0.; POSE];
+            (row[0], row[1], row[2], row[3]) = (unit, 40., a + out[0], b + out[1]);
+            (row[13], row[14]) = (a, b);
+            row
+        };
+        for (side, most) in (0..6).flat_map(|e| [(e, 0.4), (e, 0.5)]) {
+            let (sin, cos) = (side as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+            let mut last: Option<[[f32; 2]; 2]> = None;
+            let mut first = [0.; 2];
+            for k in 0..=100 {
+                let long = most * geom::HEX_W * k as f32 / 100.;
+                let out = [cos * long, sin * long];
+                let rows = [row(0., PAIR, out), row(1., PAIR.map(|v| -v), [0.; 2])];
+                board.poses = rows.iter().map(|r| Pose::read(r).unwrap()).collect();
+                let now = [0, 1].map(|i| board.feet(&board.poses[i]));
+                // The page hangs their badges by where it posed them.
+                assert_eq!(now, [0, 1].map(|i| board.stand(board.poses[i].at)));
+                let named = format!("{named} lunge {side} {most} {k}: {now:?}");
+                assert!(far(now[0], now[1]) > 15., "{named}");
+                match last {
+                    Some(last) => {
+                        assert!(
+                            far(now[0], last[0]).max(far(now[1], last[1])) < 1.7,
+                            "{named}"
+                        );
+                        let on = |[a, b]: [f32; 2]| a * cos + b * sin;
+                        assert!(on(now[0]) > on(last[0]), "{named}");
+                    }
+                    None => first = now[0],
+                }
+                last = Some(now);
+            }
+            let [a, b] = last.unwrap()[0];
+            let [e, s] = [a - first[0], b - first[1]];
+            assert!(
+                (e * sin - s * cos).abs() < 0.01 && e.hypot(s) > 7.,
+                "{named} {side}: {e} {s}"
+            );
+        }
+        board.poses.clear();
     }
 
     /// Two in a town, and their siege gear, stand clear of each other and of its houses from every side. Whoever walks in or out
@@ -3149,6 +3264,9 @@ mod tests {
                     let met = path.iter().filter(|p| far(p.0, other) < 5.).count() as f32 / 4.;
                     let most = if wide { 0. } else { 12. };
                     assert!(met <= most, "{named} {e} {mine}: {met} units through him");
+                }
+                if !wide {
+                    lunges(&mut board, [x, y], &named);
                 }
             }
         }

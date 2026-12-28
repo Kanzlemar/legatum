@@ -341,7 +341,7 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
   };
 }
 
-export const POSE_WIDTH = 13;
+export const POSE_WIDTH = 15;
 export interface Poses {
   rows: Float32Array;
   /** Where each body stands, in map pixels, and the tile it is drawn on. Its marks go there too. */
@@ -506,7 +506,7 @@ export function unitPoser() {
         const way = fx && giving?.at(member, fallen ? death : t) || { x: 0, y: 0 };
         const place = { x: at.x + m.slip.x + back.x + way.x, y: at.y + m.slip.y + back.y + way.y };
         rows.push(index, home, place.x, place.y, m.facing, smooth(m.turn),
-          clip, clip === Clip.Walk ? progress : clamp(progress), total, m.rolled, fade, m.at.x + m.gear.x, m.at.y + m.gear.y);
+          clip, clip === Clip.Walk ? progress : clamp(progress), total, m.rolled, fade, m.at.x + m.gear.x, m.at.y + m.gear.y, m.at.x, m.at.y);
         places.set(u.id, { ...place, home });
       });
       memory = next;

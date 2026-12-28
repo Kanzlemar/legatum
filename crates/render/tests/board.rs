@@ -995,7 +995,7 @@ fn a_gun_keeps_its_wheel_angle_through_a_shot() {
                 Ok(())
             })
             .unwrap();
-        let pose = [0., tile, x, y, 0., 0., 2., 0.46, 1., rolled, 0., x, y];
+        let pose = [0., tile, x, y, 0., 0., 2., 0.46, 1., rolled, 0., x, y, x, y];
         assert_eq!(board.pose_units(&pose), [1]);
         gpu.picture(&mut board, [256, 256])
     };
@@ -1305,7 +1305,23 @@ fn figure(
         .set_view([x, y - 14.], 2.4, 50., 0., [160., 120.])
         .unwrap();
     move |seconds, clip, share| {
-        let row = [0., home as f32, x, y, 0., 0., clip, share, 1., 0., 0., x, y];
+        let row = [
+            0.,
+            home as f32,
+            x,
+            y,
+            0.,
+            0.,
+            clip,
+            share,
+            1.,
+            0.,
+            0.,
+            x,
+            y,
+            x,
+            y,
+        ];
         assert_eq!(board.pose_units(&row).len(), 1);
         gpu.picture_at(&mut board, [320, 240], seconds)
     }
@@ -1373,7 +1389,23 @@ fn a_boat_rides_the_swell_only_in_sight() {
         board
             .set_view([x, y - 6.], zoom, 50., 0., [160., 120.])
             .unwrap();
-        let row = [0., home as f32, x, y, 0., 0., clip, share, 1., 0., 0., x, y];
+        let row = [
+            0.,
+            home as f32,
+            x,
+            y,
+            0.,
+            0.,
+            clip,
+            share,
+            1.,
+            0.,
+            0.,
+            x,
+            y,
+            x,
+            y,
+        ];
         assert_eq!(board.pose_units(&row).len(), 1);
         (
             gpu.picture_at(&mut board, [320, 240], seconds),
@@ -1410,7 +1442,23 @@ fn a_boat_rides_the_swell_only_in_sight() {
 
     let mut board = sea(&gpu, [home, -1], -400.);
     board.update_units(units).unwrap();
-    let row = [0., home as f32, x, y, 0., 0., 0., 0., 1., 0., 0., x, y];
+    let row = [
+        0.,
+        home as f32,
+        x,
+        y,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        0.,
+        x,
+        y,
+        x,
+        y,
+    ];
     assert!(board.pose_units(&row).is_empty(), "only remembered");
 }
 
@@ -3604,6 +3652,8 @@ fn mineral_deposits_clear_wide_unit_bases_and_stay_visible() {
                 0.,
                 0.,
                 0.,
+                0.,
+                0.,
             ]);
         }
         assert_eq!(board.pose_units(&poses).len(), resources.len());
@@ -3762,6 +3812,8 @@ fn mineral_deposit_stills() {
                 tile as f32,
                 mx,
                 my,
+                0.,
+                0.,
                 0.,
                 0.,
                 0.,

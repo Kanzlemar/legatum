@@ -42,7 +42,7 @@ function frame(p: CombatPlan, t: number, change: (view: RenderInput['view']) => 
   };
   return { ...at(t), at };
 }
-interface Row { home: number; x: number; y: number; facing: number; turned: number; clip: number; progress: number; total: number; rolled: number; fade: number; gear: { x: number; y: number } }
+interface Row { home: number; x: number; y: number; facing: number; turned: number; clip: number; progress: number; total: number; rolled: number; fade: number; gear: { x: number; y: number }; rest: { x: number; y: number } }
 /** One map played through a list of frames: what each unit did on the last one. */
 function player() {
   const poser = unitPoser();
@@ -54,8 +54,8 @@ function player() {
       const { rows, places, settling } = poser.pose(input, clock += ms);
       const out = new Map<number, Row>();
       for (let i = 0; i < rows.length; i += POSE_WIDTH) {
-        const [index, home, x, y, facing, turned, clip, progress, total, rolled, fade, gearX, gearY] = rows.slice(i, i + POSE_WIDTH);
-        out.set(ids[index!]!, { home, x, y, facing, turned, clip, progress, total, rolled, fade, gear: { x: gearX, y: gearY } } as Row);
+        const [index, home, x, y, facing, turned, clip, progress, total, rolled, fade, gearX, gearY, restX, restY] = rows.slice(i, i + POSE_WIDTH);
+        out.set(ids[index!]!, { home, x, y, facing, turned, clip, progress, total, rolled, fade, gear: { x: gearX, y: gearY }, rest: { x: restX, y: restY } } as Row);
       }
       expect([...places.keys()]).toEqual([...out.keys()]);
       return Object.assign(out, { settling });
@@ -129,6 +129,8 @@ it('keeps siege gear beside its unit and inside the hex, on a march and through 
   const lunge = p.show(f.at(1700)).get(1)!;
   expect(lunge.x).not.toBeCloseTo(still.x, 0);
   expect([lunge.gear.x, lunge.gear.y]).toEqual([still.gear.x, still.gear.y]);
+  expect([lunge.rest.x, lunge.rest.y]).toEqual([still.x, still.y]);
+  expect([away.rest.x, away.rest.y]).toEqual([away.x, away.y]);
 });
 
 it('adds nobody from a fight another seat saw', () => {
