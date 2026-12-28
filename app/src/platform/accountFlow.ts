@@ -138,7 +138,7 @@ export function useUnsyncedGame() {
 
   // Looked for again once syncing succeeds, and after each refresh or removal: an upload can learn that this device's
   // game was removed from the account, and a refresh or a × can settle the game offered here.
-  // Never while syncing fails, so a game whose Sync failed keeps its button.
+  // Not here while syncing fails, so a game whose Sync failed keeps its button: then a removal looks for itself (removeSave).
   const synced = syncState === 'synced' && !loadingSaves;
   useEffect(() => {
     if (!account || !synced) return;

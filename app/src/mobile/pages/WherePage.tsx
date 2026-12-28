@@ -12,8 +12,8 @@ import { progressWord } from '../../ui/productionChoices';
 import { siteOffers, turnsWord, whereNeedsTile, whereOrders, whereSummary, whereToBuild, type BuildSite } from '../../whereToBuild';
 import { LineIcon } from '../kit/lineIcons';
 
-/** "17 of 360 carried over": breaks only between the figure and its word. */
-const madeText = (s: BuildSite, cost: number) => `${s.stored}\u00a0of\u00a0${cost} ${progressWord(false, s.banked).replace(' ', '\u00a0')}`;
+/** "17 of 360 carried over": "360" stays with the word after it. */
+const madeText = (s: BuildSite, cost: number) => `${s.stored}\u00a0of\u00a0${cost}\u00a0${progressWord(false, s.banked).replace(' ', '\u00a0')}`;
 
 /** A site's second line, short: its turns and state, or why not. */
 export function siteLine(s: BuildSite, cost: number): string {
