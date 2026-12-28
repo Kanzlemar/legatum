@@ -54,6 +54,7 @@ step "Doctests" cargo test --workspace --doc
 for g in $(python3 tools/ci/rust_test_groups.py names | tr -d '[]",'); do
   step "Rust tests: $g" rust_group "$g"
 done
+step "3D map Rust tests" tools/ci/render_3d_tests.sh
 if ! command -v wasm-pack >/dev/null 2>&1; then
   # Same version as CI; a fresh cloud container has none (about a minute to build).
   step "Install wasm-pack 0.15.0" cargo install wasm-pack --version 0.15.0 --locked
