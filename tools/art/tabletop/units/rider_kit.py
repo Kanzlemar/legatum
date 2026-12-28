@@ -82,8 +82,10 @@ def bent(root, start, middle, end, S, E, W, side):
     out = unit(side - along * (along @ side))
     knee = start + along * x + out * np.sqrt(max(a * a - x * x, 0))
     was = unit(middle - unit(W - S) * (unit(W - S) @ middle))
-    one = square(knee - start, out) @ square(E - S, was).T
-    two = square(end - knee, out) @ square(W - E, was).T
+    # The hinge of the joint lies square to both bones, however far they fold.
+    hinge, rest = np.cross(along, out), np.cross(unit(W - S), was)
+    one = square(knee - start, hinge) @ square(E - S, rest).T
+    two = square(end - knee, hinge) @ square(W - E, rest).T
     return about(one, S, start), about(two, E, knee), end
 
 
@@ -251,13 +253,13 @@ class Fist:
 class Hold:
     """What the right hand holds: its grip, and the way it points (`g`) and turns its knuckle side (`k`) as the figure stands."""
 
-    def __init__(self, grip, g, k, pivot=.55, most=40):
-        self.grip, self.rest, self.pivot, self.most = np.asarray(grip, float), square(g, k), pivot, most
+    def __init__(self, grip, g, k, most=40):
+        self.grip, self.rest, self.most = np.asarray(grip, float), square(g, k), most
 
     def hand(self, axes, forearm):
         """The hand's own axes. It gives way in the grip and takes part of the angle, so that the wrist need not take it all."""
         g, k = axes[:, 0], axes[:, 1]
-        a = np.clip(self.pivot * np.arctan2(forearm @ g, forearm @ k), -np.radians(self.most), np.radians(self.most))
+        a = np.radians(self.most) * (forearm @ g) / max(np.hypot(forearm @ g, forearm @ k), 1e-6)  # A sine, so it never jumps from one side to the other.
         return square(np.cos(a) * g - np.sin(a) * k, np.cos(a) * k + np.sin(a) * g)
 
 
@@ -315,6 +317,7 @@ class Rider:
         wrist = self.wrist(fist, grip, False)
         m[self.R_UPPER], m[self.R_FORE], came = bent(self.S, S, self.E - self.S, wrist, self.S, self.E, self.W, side)
         grip = grip + came - wrist
+        self.was = body[:, :3].T @ unit(at(m[self.R_FORE], self.E) - S)  # Where the elbow went, for the next row to go on from.
         m[self.HAND] = about(fist @ self.fist.T, self.hold.grip, grip)
         m[self.WEAPON] = about(axes @ self.hold.rest.T, self.hold.grip, grip) if weapon is None else weapon
         # The left hand has the reins.

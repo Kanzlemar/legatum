@@ -259,7 +259,7 @@ def mounted(poses, grip, chin, tosses, tail, hips, chest, head, upper, held):
     for i, t in enumerate(np.arange(ROWS) / ROWS):
         m = out[i]
         nod = toss(t) if tosses else 0
-        m[2] = hung(m[1], (-3 + 3 * wave(t, 1, .4) + 13 * nod) * x + 2.5 * wave(t, 1, .1) * z, neck)
+        m[2] = hung(m[1], (-3 + 3 * wave(t, 1, .4) + (13 if nod > 0 else 22) * nod) * x + 2.5 * wave(t, 1, .1) * z, neck)
         m[3] = hung(m[2], (2.5 * wave(t, 2, .3) + 13 * nod) * x + 4 * wave(t, 1, .15) * z, poll)
         for k, b in enumerate(tail):
             m[b] = hung(m[(1, *tail)[k]], (8 + 4 * k) * (beats(t - .05 * k) - beats(t - .12 - .05 * k)) * y, dock[k])

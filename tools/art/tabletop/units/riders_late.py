@@ -496,10 +496,11 @@ def groomed(pack):
     bay = here & (r > 1.55 * b) & (r > 34)
     dark = here & ~bay & (pack.rgb.max(-1) < 110) & (pack.place[..., 2] > 15) & np.isin(pack.bone[np.maximum(pack.near, 0)], [1, 2, 3])
     trunk, y = pack.bone[np.maximum(pack.near, 0)] == 1, pack.place[..., 1]
-    speck = dark & trunk & (y < 1.5) & (y > -11.5)  # A mark on the rump, not hair.
+    speck = dark & trunk & (y < 1.5)  # A mark on the rump, not hair.
     dark, bay = dark & ~speck, bay | speck
     tail = here & np.isin(pack.bone[np.maximum(pack.near, 0)], [4, 5])
     dark, bay = dark | tail, bay & ~tail
+    bay |= here & ~dark & np.isin(pack.bone[np.maximum(pack.near, 0)], [1, 6, 9, 12, 15]) & (pack.place[..., 2] > 15)  # Nothing above the knees keeps its old marks.
     dark |= here & ~bay & (pack.place[..., 1] < 15) & (pack.place[..., 2] > 24)  # Old highlights on the mane.
     hair(pack, dark & (pack.place[..., 1] < 20.5), (46, 37, 34))
     up, side = pack.way[bay, 2], np.abs(pack.way[bay, 0])
@@ -672,7 +673,9 @@ def strides(rows, legs, lifts, reach, high, rock):
                 continue
             (back, ahead), up = reach[k], high[k]
             goal = F + [0, kit.spline([(0, 0), (.3, back), (.75, ahead), (1, 0)], t), up * np.sin(np.pi * min(t * 1.08, 1)) ** 1.3]
-            one, two, goal = kit.bent(H, at(trunk, H), K - H, goal, H, K, F, K - H)
+            down = kit.unit(F - H)
+            side = K - H - down * (down @ (K - H))  # The knee bends to the side it stands to, or it would turn over as the leg goes past straight.
+            one, two, goal = kit.bent(H, at(trunk, H), K - H, goal, H, K, F, side)
             out[i, chain[0]], out[i, chain[1]] = one, two
             out[i, chain[2]] = about(turn((1, 0, 0), kit.spline([(0, 0), (.35, -62), (.8, 8), (1, 0)], t)), F, goal)
     return out
@@ -735,7 +738,9 @@ def tumbled(waist, stirrup, horse, t, land):
                           (.8, (land[0] + .3, land[1] + .2, land[2] + .7)), (.9, land), (1, land)], t)
     over = kit.spline([(0, 6), (.3, 38), (.62, 82), (1, 90)], t)
     roll = kit.spline([(0, 8), (.3, 30), (.62, 62), (.8, 36), (1, 30)], t)
-    body = about(turn((1, 0, 0), -over) @ turn((0, 0, 1), roll), seat, np.array([x, y, z]))
+    # He leaves the saddle little by little: at first he still goes with the horse.
+    left = float(kit.step(0, .35, t))
+    body = about(blend(horse[:, :3], turn((1, 0, 0), -over) @ turn((0, 0, 1), roll), left), seat, at(horse, seat + [0, 1.2, .7]) * (1 - left) + np.array([x, y, z]) * left)
     # Feet trail behind, one knee drawn up; they are told on the body.
     free, near = float(kit.step(0, .3, t)), float(kit.step(0, .2, t))
     feet = []
@@ -760,6 +765,11 @@ def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-9., 21., .7), (
     # The arms reach out for the ground, above his head as he lies.
     right = kit.spline([(0, (-6.5, 7, 40)), (.35, (-8.5, 4.5, 41)), (.7, (-6.5, 4.5, 43)), (1, (-6.8, 3.6, 41.5))], t)
     left = kit.spline([(0, tuple(rider.rein)), (.25, (4, 6, 37)), (.6, (4, 5, 43)), (1, (2.5, 5, 42.5))], t)
+    near = float(kit.step(0, .3, t))  # His hands leave the places over the horse where they were.
+    hand = at(body, right) * near + at(horse, rider.hold.grip + [.5, 5.5, 1.5]) * (1 - near)
+    other = at(body, left) * near + at(horse, rider.rein) * (1 - near)
+    ease = float(kit.step(0, .45, t))  # The elbows come out to his sides little by little.
+    out = [ease * np.array(to) + (1 - ease) * kit.unit(a) * 3 for to, a in (((-3, 1, .5), rider.E - rider.S), ((3, 1, .5), rider.EL - rider.SL))]
     (fx, fy, fz), lie = weapon
     fly = min(t / .7, 1)
     start = rider.loose
@@ -767,7 +777,7 @@ def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-9., 21., .7), (
                   start[2] + (fz - start[2]) * fly ** 2 + 5 * fly * (1 - fly)])
     axes = blend(carried, kit.square(lie, (.66, .75, .1)), fly)
     rider.pose(m, HORSE_REST, seat=body, chest=chest, head=kit.spline([(0, (16, 0, 0)), (.6, (24, 0, 0)), (1, (8, 0, 20))], t),
-               grip=at(body, right), axes=body[:, :3] @ carried, elbow=(-3, 1, .5), rein=at(body, left), feet=feet, elbow_left=(3, 1, .5),
+               grip=hand, axes=blend(horse[:, :3] @ carried, body[:, :3] @ carried, near), elbow=out[0], rein=other, feet=feet, elbow_left=out[1],
                weapon=about(axes @ rider.hold.rest.T, rider.hold.grip, w))
     m[REINS] = m[1]
     return m
@@ -869,7 +879,9 @@ def cavalry():
         hips = kit.spline([(0, (0, 0, 0)), (.2, (0, -.4, 1.5)), (.35, (-.4, 1.5, 1.5)), (.46, (-.5, 1.3, .3)), (.7, (0, .2, 0)), (1, (0, 0, 0))], s)
         chest = kit.spline([(0, (0, 0, 0)), (.2, (9, 2, 20)), (.26, (8, 2, 18)), (.36, (-24, -5, -24)), (.46, (-27, -9, -20)), (.64, (-9, -4, 8)), (.85, (0, 0, 3)), (1, (0, 0, 0))], s)
         head = kit.spline([(0, (0, 0, 0)), (.2, (-7, 0, -18)), (.36, (17, 3, 20)), (.46, (18, 4, 15)), (.64, (7, 2, -6)), (.85, (0, 0, -2)), (1, (0, 0, 0))], s)
-        elbow = kit.spline([(0, tuple(rider.E - rider.S)), (.2, (-3.4, -2, 1.5)), (.35, (-3.4, 0, -1.6)), (.55, (-3.2, -2.5, -1)), (.8, (-3.4, -2.6, -1)), (1, tuple(rider.E - rider.S))], s)
+        elbow = kit.spline([(0, tuple(rider.E - rider.S)), (.2, (-3.4, -2, 1.5)), (.35, (-3.4, 0, -1.6)), (.55, (-3.2, -1, -2.6)), (.75, (-3.2, -1, -2.6)), (1, tuple(rider.E - rider.S))], s)
+        if i:  # As his arm swings past straight, the elbow stays on the side it was on.
+            elbow = kit.unit(elbow) + 2.5 * rider.was * (1 - float(kit.step(.8, .97, s)))
         rider.pose(m, m[1], hips, (0, 0, 0), chest, head, grip, blade(swing, out, roll), elbow, rein=rider.rein + [0, kit.spline([(0, 0), (.2, -.8), (.36, 1.2), (.7, 0), (1, 0)], s), 0])
     carried = blade(70, 25, 90)
     rider.loose = np.array([-6., 8.5, 39.])

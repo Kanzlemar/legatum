@@ -35,8 +35,8 @@ it('keeps his arrow in his hand, also while it grows, and the string wherever he
   for (const { clip, i, row } of rows) {
     if (size(row) > NEAR) expect(gap(row, FOREARM, ARROW, HAND), `arrow, ${clip} ${i}`).toBeLessThan(NEAR);
     if (clip === 'strike' && size(row) > 0.02 && size(row) < 0.98) grows++;
-    // He looses after row 26 of the strike and has the next arrow on the string by row 60.
-    if (clip !== 'strike' || i <= 26 || i >= 60) expect(gap(row, FOREARM, STRING, HAND), `string, ${clip} ${i}`).toBeLessThan(NEAR);
+    // He looses after row 26 of the strike and has the next arrow on the string by row 60. He rides with that hand on the reins, and lets go as he falls.
+    if (clip === 'idle' || clip === 'strike' && (i <= 26 || i >= 60)) expect(gap(row, FOREARM, STRING, HAND), `string, ${clip} ${i}`).toBeLessThan(NEAR);
   }
   expect(grows).toBeGreaterThan(8);
 });
