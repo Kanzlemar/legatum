@@ -15,7 +15,7 @@ import numpy as np
 HERE = Path(__file__).parent
 PACKS = HERE / '../../../assets/tabletop'
 ROWS, SECONDS = 24, 7.  # Two slow breaths and one shift of the weight.
-TOSS = 'cavalry', 'cuirassier', 'keshig'  # Their horses also throw up their heads.
+TOSS = 'horseman', 'cataphract', 'rider', 'cavalry', 'cuirassier', 'keshig'  # Their horses also throw up their heads, as fast as this many rows can show.
 BONES = ['base', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head',
          'upperarm_l', 'lowerarm_l', 'hand_l', 'thigh_l', 'calf_l', 'foot_l',
          'upperarm_r', 'lowerarm_r', 'hand_r', 'thigh_r', 'calf_r', 'foot_r']
@@ -27,7 +27,8 @@ SEATED = 1.5  # The same turns for a rider, who takes all of the spine's at the 
 
 # What each unit holds: the hands on it, its bones after the body's, how much of the chest's movement it follows, and what it stands
 # on. The rest is taken up by the elbows. One that stands on the ground only leans about its foot: below the hand, or its own lowest
-# end. An empty hand goes with the chest, or with the head it touches. Then the bones that hang on the chest, and on the pelvis.
+# end. An empty hand goes with the chest, or with the head it touches. Then the bones that hang on the chest, and on the pelvis,
+# and what swings below a hand.
 SHIELD, THROWN, BOW = ('l', [20], .7, ''), ('r', [19], .6, ''), ('lr', [19, 20, 21, 22, 23, 24], .8, '')
 EMPTY = 'l', [], 1, 'spine_03'
 UNITS = {
@@ -40,10 +41,10 @@ UNITS = {
     'pikeman': ([('lr', [19], .7, 'end')], []),
     'reislaufer': ([('r', [19], .4, 'end'), EMPTY], []),
     'tagmatic-soldier': ([THROWN, SHIELD], []),
-    'peltast': ([THROWN, SHIELD], []),
+    'peltast': ([THROWN, SHIELD], [21]),  # The loose part of his cloak.
     'gaesatae': ([THROWN, SHIELD], []),
     'eagle-warrior': ([THROWN, SHIELD], []),
-    'warakaq': ([('r', [19, 21], .6, ''), SHIELD], []),  # The stone in his sling is a bone of its own: it flies.
+    'warakaq': ([('r', [19, 21], .6, ''), SHIELD], [], (), ([22, 23], 'r', 5)),  # Both ends of his sling are in his fist. Its cradle and the stone swing below.
     'composite-archer': ([BOW], []),
     'barbarian-archer': ([BOW], []),
     'crossbowman': ([('r', [19, 20, 21], .4, 'end'), ('l', [22], .2, 'end')], []),
@@ -58,7 +59,7 @@ KNEELS = 'composite-archer',  # His hips can't shift without his knee sliding on
 
 # The bones of a horse's tail. Then its rider's hips, chest and head, what goes with the chest, and a hand with its weapon.
 MOUNTED = dict.fromkeys(('horseman', 'cataphract', 'cavalry', 'cuirassier'), ([4, 5], 18, 19, 20, [21, 22, 25, 26], [27, 30]))
-MOUNTED['rider'] = [4], 17, 18, 19, [20, 21, 23, 31], [24, 26]
+MOUNTED['rider'] = [4], 17, 18, 19, [20, 21, 23, 24, 31], [26]
 MOUNTED['keshig'] = [4, 5], 18, 19, 20, [21, 22, 25, 26, 27, 30], []  # Bow, arrow and both hands stay as one.
 ALL = [*UNITS, 'elephant', *MOUNTED]
 
@@ -146,7 +147,7 @@ def yaw(J, a, b):
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
 
 
-def standing(poses, feet, sway, held, worn, belted=()):
+def standing(poses, feet, sway, held, worn, belted=(), swung=()):
     """The clip's rows for a pack's bones. `feet` is where each thing held stands, and `sway` how far the hips shift."""
     J, (turns, shifts) = joints(poses), library()
     hips, chest = yaw(J, 'thigh_l', 'thigh_r'), yaw(J, 'upperarm_l', 'upperarm_r')
@@ -197,6 +198,10 @@ def standing(poses, feet, sway, held, worn, belted=()):
         out[i, worn], out[i, list(belted)] = m['spine_03'], m['pelvis']
         for b, row in m.items():
             out[i, BONES.index(b)] = row
+        if swung:  # It hangs from a hand and swings ahead and back, so many degrees each way.
+            bones, s, far = swung
+            t = i / ROWS
+            out[i, bones] = about(turned(np.radians([far * wave(t, 2), .4 * far * wave(t, 1, .1), 0])), J[f'hand_{s}'], at(m[f'hand_{s}'], J[f'hand_{s}']))
     return out
 
 
@@ -237,8 +242,8 @@ def elephant():
 
 
 def toss(t):
-    """One throw of the head in the clip, in degrees, no faster than the rows can follow: it sinks, goes up twice, the second time less, and settles."""
-    return np.interp(t, (.31, .42, .55, .66, .77, .86, .94), (0, -7, 11, -4, 5, -1, 0))
+    """One throw of the head late in the clip, in degrees: it sinks, goes up twice, the second time less, and settles."""
+    return np.interp(t, np.arange(11, 23) / ROWS, (0, -3, -5, 1, 7, 3, -2, 1, 3, 1, -.5, 0))
 
 
 def mounted(poses, grip, chin, tail, hips, chest, head, upper, held, throws=False):
@@ -334,7 +339,7 @@ def made(folder, unit):
     else:
         feet = [lowest(folder, bones) if on == 'end' else None for _, bones, _, on in UNITS[unit][0]]
         rows = standing(moving, feet, 0 * SHIFT if unit in KNEELS else SHIFT, *UNITS[unit])
-    clips['idle'] = {'first': len(poses), 'count': ROWS, 'loop': True, 'seconds': SECONDS}
+    clips['idle'] = {'first': len(poses), 'count': len(rows), 'loop': True, 'seconds': SECONDS}
     data = np.concatenate([poses, rows.astype('<f4')])
     listed['poses'] = len(data)
     listed['sha256']['poses.f32'] = hashlib.sha256(data.tobytes()).hexdigest()
