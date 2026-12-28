@@ -884,9 +884,10 @@ fn painted(p: vec2f, scale: f32) -> Painted {
     if (n.hex.x&BURNT) != 0u { base = burnt(base,p,p-middle(hex),n.hex.w,scale); }
     // A large town in a hex beside this one goes on into it.
     var gates = from_walls(p-middle(hex),n.hex);
-    let row = i32(floor(p.y/DOWN));
-    for (var k = 0; k < 4; k++) {
-        let r = row+(k>>1u);
+    // It may reach further than from one row to the next.
+    let row = i32(round(p.y/DOWN));
+    for (var k = 0; k < 6; k++) {
+        let r = row-1+(k>>1u);
         let beside = vec2(i32(floor(p.x/ACROSS-.5*f32(r&1)))+(k&1),r);
         let town = hex_at(beside);
         let yard = town.w>>8u;

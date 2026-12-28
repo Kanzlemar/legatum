@@ -103,7 +103,8 @@ const WORN: [(&str, u8); 16] = [
 /// The side of a yard's map, over so many units of ground round the hex's middle: [`ROUND`] for a work, [`TOWN`] for a town.
 pub const YARD: u32 = 72;
 const ROUND: f32 = 72.;
-pub const TOWN: f32 = 112.;
+/// A town's trodden edge goes a little past its last house.
+pub const TOWN: f32 = 2. * (super::towns::MOST + 5.);
 
 /// How many of the maps are the works'. A town's own come after them.
 pub const YARDS: usize = WORN.len();
@@ -269,6 +270,15 @@ mod tests {
     }
 
     const NONE: (u8, [f32; 2]) = (0, [0.; 2]);
+
+    #[test]
+    fn the_shader_reads_a_towns_map_as_wide_as_it_is() {
+        let shader = include_str!("ground.wgsl");
+        assert!(
+            shader.contains(&format!("const ROUND = {TOWN}.;")),
+            "{TOWN}"
+        );
+    }
 
     #[test]
     fn a_work_turns_away_from_roads_and_rivers() {
