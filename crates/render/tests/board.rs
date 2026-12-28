@@ -1692,54 +1692,120 @@ fn farms_join_over_a_shared_edge() {
     assert!(farms(&mut grown, &[(dark, false, false), (here, false, false)]).is_err());
 }
 
-/// A pillaged Pasture burns through its pen and no further than its hex, and the land it lies on shows through.
+/// Whether two pictures differ at a place by more than `least` in any of its colours.
+fn differs(a: &image::RgbaImage, b: &image::RgbaImage, [x, y]: [u32; 2], least: u8) -> bool {
+    let [a, b] = [a, b].map(|p| p.get_pixel(x, y).0);
+    (0..3).any(|i| a[i].abs_diff(b[i]) > least)
+}
+
+/// A pillaged Pasture burns where its pen and byre stand, whichever way they are turned, and the open ground on the other side
+/// of its hex stays green. The land it lies on shows through.
 #[test]
 fn a_raided_work_burns_where_it_stands_and_the_land_shows_through() {
     let Some(gpu) = gpu() else {
         return eprintln!("skipped: no graphics here");
     };
     let count = (SIZE[0] * SIZE[1]) as usize;
-    let here = 4 * SIZE[0] + 5;
+    let pens = [3 * SIZE[0] + 3, 3 * SIZE[0] + 6, 5 * SIZE[0] + 4];
     let (size, _) = shores(&land(|_| true).1, 4., [0; 4]);
     let inland = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
-    let [x, y] = middle(here);
-    // Straight down, 8 pixels to a unit.
-    let look = |ground: &str, pillaged: bool| {
+    let start = |ground: &str| {
         let tiles = vec![(ground, true, 0); count];
         let land = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
-        let mut board = small_board(&gpu, &land.to_string(), (size, inland.clone()));
-        let pen = serde_json::json!([0, [{"tile": here, "kind": "Pasture", "upgraded": false, "pillaged": pillaged}]]);
-        board.update_improvements(&pen.to_string()).unwrap();
-        gpu.packs(&mut board);
-        see(&gpu, &mut board, [x, y, 4., 90., 0.])
+        small_board(&gpu, &land.to_string(), (size, inland.clone()))
     };
-    let burnt = |ground: &str| {
-        let [whole, raided] = [false, true].map(|pillaged| look(ground, pillaged));
-        let (mut within, mut black, mut spilt, mut color) = (0, 0, 0, [0; 3]);
-        for (px, py, a) in whole.enumerate_pixels() {
-            let b = raided.get_pixel(px, py).0;
-            let [u, v] = [(px as f32 - 720.) / 8., (py as f32 - 450.) / 8.].map(f32::abs);
-            let darker = (0..3).all(|i| a.0[i] > b[i].saturating_add(18));
-            // A hex with its corners to the north and south.
-            let out = u.max(0.5 * u + 0.866 * v);
-            if out < 30. {
-                within += 1;
-                if darker {
-                    black += 1;
-                    (0..3).for_each(|i| color[i] += u64::from(b[i]));
-                }
-            } else if out > 33. {
-                spilt += usize::from(darker);
-            }
+    // Straight down, 8 pixels to a unit.
+    let look = |board: &mut Board| {
+        pens.map(|t| {
+            let [x, y] = middle(t);
+            see(&gpu, board, [x, y, 4., 90., 0.])
+        })
+    };
+    let build = |board: &mut Board, pillaged: bool| {
+        let rows = pens.map(|t| serde_json::json!({"tile": t, "kind": "Pasture", "upgraded": false, "pillaged": pillaged}));
+        let rows = serde_json::json!([0, rows]).to_string();
+        board.update_improvements(&rows).unwrap();
+        gpu.packs(board);
+        look(board)
+    };
+    let darker = |a: &image::RgbaImage, b: &image::RgbaImage, [x, y]: [u32; 2]| {
+        let [a, b] = [a, b].map(|p| p.get_pixel(x, y).0);
+        (0..3).all(|i| a[i] > b[i].saturating_add(18))
+    };
+    // Squares two units across, by their middles, and the pixels of one.
+    let squares: Vec<[f32; 2]> = (-18..18)
+        .flat_map(|j| (-16..16).map(move |i| [i, j].map(|v| 2. * v as f32 + 1.)))
+        .collect();
+    let share = |[u, v]: [f32; 2], is: &dyn Fn([u32; 2]) -> bool| {
+        let [x, y] = [720. + 8. * u, 450. + 8. * v].map(|p| p as u32 - 8);
+        let all = (0..64).map(|k| [x + 2 * (k % 8), y + 2 * (k / 8)]);
+        all.filter(|&p| is(p)).count() > 32
+    };
+    // A hex with its corners to the north and south.
+    let out = |[u, v]: [f32; 2]| u.abs().max(0.5 * u.abs() + 0.866 * v.abs());
+    let mut board = start("Grassland");
+    let bare = look(&mut board);
+    let whole = build(&mut board, false);
+    let raided = build(&mut board, true);
+    let mut sides = Vec::new();
+    for (n, tile) in pens.into_iter().enumerate() {
+        let within = squares.iter().copied().filter(|&at| out(at) < 26.);
+        let work: Vec<_> = within
+            .clone()
+            .filter(|&at| share(at, &|p| differs(&bare[n], &whole[n], p, 14)))
+            .collect();
+        let away = |[u, v]: [f32; 2]| {
+            let far = work.iter().map(|[a, b]| (u - a).hypot(v - b));
+            far.fold(f32::MAX, f32::min)
+        };
+        let clear: Vec<_> = within.filter(|&at| away(at) > 10.).collect();
+        assert!(
+            work.len() > 100 && clear.len() > 60,
+            "{tile}: {} and {}",
+            work.len(),
+            clear.len()
+        );
+        let burnt = |places: &[[f32; 2]]| {
+            let burnt = places
+                .iter()
+                .filter(|&&at| share(at, &|p| darker(&whole[n], &raided[n], p)));
+            burnt.count() as f32 / places.len() as f32
+        };
+        let [on, off] = [&work, &clear].map(|p| burnt(p));
+        let spilt = (whole[n].enumerate_pixels())
+            .filter(|&(x, y, _)| {
+                out([(x as f32 - 720.) / 8., (y as f32 - 450.) / 8.]) > 33.
+                    && darker(&whole[n], &raided[n], [x, y])
+            })
+            .count();
+        let middle = [0, 1].map(|i| work.iter().map(|p| p[i]).sum::<f32>() / work.len() as f32);
+        println!(
+            "{tile}: the work lies about {middle:?}; {on} of it burnt, {off} of the clear ground, {spilt} pixels spilt"
+        );
+        assert!(on > 0.8, "{tile}: only {on} of the pen and byre is burnt");
+        assert!(off < 0.2, "{tile}: {off} of the clear ground is burnt");
+        assert_eq!(spilt, 0, "{tile}: the burn runs over the hex's side");
+        sides.push(middle);
+    }
+    let apart = |[a, b]: [f32; 2], [c, d]: [f32; 2]| (a - c).hypot(b - d);
+    assert!(
+        sides.iter().any(|&s| apart(s, sides[0]) > 8.),
+        "every pen lies on the same side: {sides:?}"
+    );
+    // The burnt ground's own colour: warm, and redder where sand lies under the char than where grass does.
+    let color = |whole: &image::RgbaImage, raided: &image::RgbaImage| {
+        let dark = (whole.enumerate_pixels()).filter(|&(x, y, _)| darker(whole, raided, [x, y]));
+        let (mut sum, mut n) = ([0.; 3], 0.);
+        for (x, y, _) in dark {
+            (0..3).for_each(|i| sum[i] += f32::from(raided.get_pixel(x, y).0[i]));
+            n += 1.;
         }
-        let share = black as f32 / within as f32;
-        println!("{ground}: {share} burnt, {spilt} spilt, {color:?} / {black}");
-        assert!((0.25..0.9).contains(&share), "{ground}: {share} is burnt");
-        assert_eq!(spilt, 0, "{ground}: the burn runs over the hex's side");
-        color.map(|c| c as f32 / black as f32)
+        sum.map(|c| c / n)
     };
-    let [grass, sand] = ["Grassland", "Desert"].map(burnt);
-    // Warm on both, and redder where sand lies under the char than where grass does.
+    let mut desert = start("Desert");
+    let [before, after] = [false, true].map(|pillaged| build(&mut desert, pillaged));
+    let [grass, sand] = [color(&whole[0], &raided[0]), color(&before[0], &after[0])];
+    println!("on grass {grass:?}, on sand {sand:?}");
     assert!(
         grass[0] > grass[2] && sand[0] > sand[2],
         "{grass:?} {sand:?}"
