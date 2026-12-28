@@ -303,9 +303,19 @@ mod tests {
     use super::*;
     use crate::board::{pack, towns};
 
+    const REACH: f32 = 47.;
+
+    fn room(reach: f32) -> Room<'static> {
+        Room {
+            reach,
+            shut: 0,
+            dry: &|_| f32::MAX,
+        }
+    }
+
     impl Walls {
         fn hexagon(scale: f32) -> Self {
-            let far = (0.5 * HEX_W - EDGE) / FRAC_PI_6.cos();
+            let far = REACH - EDGE;
             let corner = |k| along(FRAC_PI_6 + k as f32 * FRAC_PI_3).map(|v| v * far);
             Walls {
                 corners: std::array::from_fn(corner),
@@ -323,22 +333,22 @@ mod tests {
                 .collect()
         };
         [
-            Walls::hexagon(1.).round(&ring([21., 11.]), &|_| f32::MAX),
-            Walls::hexagon(1.32).round(&ring([24., 24.]), &|_| f32::MAX),
-            Walls::hexagon(0.9).round(&[], &|_| f32::MAX),
+            Walls::hexagon(1.).round(&ring([21., 11.]), &room(REACH)),
+            Walls::hexagon(1.32).round(&ring([24., 24.]), &room(REACH)),
+            Walls::hexagon(0.9).round(&[], &room(REACH)),
         ]
     }
 
-    /// Left to itself a large town takes its whole hex, and its Walls are one more tile.
+    /// Left to themselves all towns of one size would have the same line.
     #[test]
     fn no_two_walls_are_alike_and_few_are_regular() {
-        for scale in [0.9, 1.32] {
+        for reach in [22., REACH] {
             let all: Vec<_> = (0..40)
-                .map(|tile| Walls::mark_out(tile, scale, &|_| f32::MAX))
+                .map(|tile| Walls::mark_out(tile, towns::WALLS, &room(reach)))
                 .collect();
             assert!((1..40).all(|n| all[..n].iter().all(|w| *w != all[n])));
             let even = all.iter().map(Walls::evenness).sum::<f32>() / 40.;
-            assert!(even < 0.88, "{scale}: {even}");
+            assert!(even < 0.88, "{reach}: {even}");
         }
     }
 
@@ -353,8 +363,7 @@ mod tests {
                 let way = along((k as f32).to_radians());
                 let far = walls.reach(way);
                 assert!(walls.outside(way.map(|v| v * far)).abs() < 0.01);
-                let [x, y] = way.map(|v| (v * far).abs());
-                assert!(0.5 * HEX_W - x.max(0.5 * x + 0.866 * y) > EDGE - 0.01);
+                assert!(far < REACH - EDGE + 0.01);
             }
         }
     }
@@ -384,8 +393,7 @@ mod tests {
                                 let off = walls.outside([x, y]) - (r - ROUND) * walls.scale;
                                 assert!(off.abs() < 0.9 * walls.scale, "{kind} {off} {c:?}");
                                 assert!((z - c.position[2] * walls.scale).abs() < 1e-3);
-                                let [x, y] = [x.abs(), y.abs()];
-                                assert!(0.5 * HEX_W - x.max(0.5 * x + 0.866 * y) > 0., "{kind}");
+                                assert!(x.hypot(y) < REACH, "{kind}");
                                 let long = |n: [i8; 4]| f32::from(n[0]).hypot(f32::from(n[1]));
                                 assert!((long(c.normal) - long(b.normal)).abs() < 1.5);
                             }

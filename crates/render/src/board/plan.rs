@@ -778,13 +778,24 @@ mod tests {
             .max_by(|&a, &b| size(a).total_cmp(&size(b)))
     }
 
-    fn site<'a>(tile: usize, people: u32, roads: u8, dry: &'a dyn Fn([f32; 2]) -> f32) -> Site<'a> {
+    fn site<'a>(
+        lots: &[Lot],
+        tile: usize,
+        people: u32,
+        roads: u8,
+        dry: &'a dyn Fn([f32; 2]) -> f32,
+    ) -> Site<'a> {
         Site {
             tile,
-            scale: towns::scale(people),
+            scale: scale(lots),
             roads,
             walled: false,
-            dry,
+            room: Room {
+                reach: towns::reach(people),
+                // Some towns have a side or two that they may not pass.
+                shut: [0, 0b1, 0b11000][tile % 3],
+                dry,
+            },
         }
     }
 
@@ -794,10 +805,10 @@ mod tests {
         for look in LOOKS {
             let lots = town(look.0);
             for (tile, roads) in [(3, 0), (40, 0b1), (77, 0b1001), (512, 0b10110), (9, 63)] {
-                let site = site(tile, look.2, roads, &river);
+                let site = site(&lots, tile, look.2, roads, &river);
                 let plan = of(&lots, look, &site);
                 let houses = |p: &&Place| lots[p.lot].house;
-                let chosen = towns::chosen(&lots, look.1, look.2);
+                let chosen = filled(&lots, &towns::chosen(&lots, look.1, look.2), &site);
                 let all = chosen.iter().filter(|&&l| lots[l].house).count();
                 let stand = plan.places.iter().filter(houses).count();
                 assert!(
@@ -808,7 +819,7 @@ mod tests {
                     let others = &plan.places[..n];
                     assert!(!others.iter().any(|o| o.meets(p, 0.)), "{look:?} {tile}");
                     for c in p.corners(0.) {
-                        assert!(inside(c) > EDGE - 0.01 && river(c) > BANK);
+                        assert!(site.room.inside(c) > EDGE - 0.01 && river(c) > BANK);
                         if n > 0 && lots[p.lot].house {
                             assert!(
                                 from_roads(c, square(tile), roads) > ROAD - 0.01,
@@ -881,7 +892,7 @@ mod tests {
         let look = LOOKS[2];
         let lots = town(look.0);
         let plans: Vec<_> = (0..20)
-            .map(|tile| of(&lots, look, &site(tile, look.2, 0b1001, &dry)))
+            .map(|tile| of(&lots, look, &site(&lots, tile, look.2, 0b1001, &dry)))
             .collect();
         let mut round = 0.;
         for (n, plan) in plans.iter().enumerate() {
@@ -898,6 +909,45 @@ mod tests {
             round += least / most;
         }
         assert!(round < 0.9 * plans.len() as f32, "{round}");
+    }
+
+    /// The whole point of a town's scale: a house is a house, in a hamlet and in a metropolis of any age.
+    #[test]
+    fn houses_are_one_size_in_every_town_and_a_larger_town_has_more_of_them() {
+        let dry = |_: [f32; 2]| f32::MAX;
+        for ages in 0..9 {
+            let mut before = (0, 0.);
+            for people in towns::SIZES {
+                let look = (towns::look(ages, people), ages, people);
+                let lots = town(look.0);
+                let site = Site {
+                    room: Room {
+                        shut: 0,
+                        ..site(&lots, 6, people, 0, &dry).room
+                    },
+                    ..site(&lots, 6, people, 0, &dry)
+                };
+                let plan = of(&lots, look, &site);
+                let houses: Vec<_> = plan.places.iter().filter(|p| lots[p.lot].house).collect();
+                let bulk = |p: &&Place| {
+                    (4. * p.half[0] * p.half[1] * lots[p.lot].high * site.scale).cbrt()
+                };
+                let mut all: Vec<f32> = houses.iter().map(bulk).collect();
+                all.sort_by(f32::total_cmp);
+                let middle = all[all.len() / 2];
+                assert!((middle / HOUSE - 1.).abs() < 0.2, "{look:?}: {middle}");
+                let far = houses.iter().flat_map(|p| p.corners(0.));
+                let far = far.map(|[x, y]| x.hypot(y)).fold(0., f32::max);
+                assert!(
+                    houses.len() > before.0 && far > before.1,
+                    "{look:?} {} {far}",
+                    houses.len()
+                );
+                before = (houses.len(), far);
+            }
+            // The largest goes well past its hex, and stops short of whatever stands in the next.
+            assert!(before.1 > 40. && before.1 < 47., "{ages}: {}", before.1);
+        }
     }
 
     /// Every corner of a model, near and far.
@@ -928,7 +978,7 @@ mod tests {
                         let mut own = own.flat_map(|c| p.stand(c, site.scale));
                         let inside = own.all(|c| {
                             let [x, y, _] = c.position;
-                            walls.outside([x, y]) < -site.scale
+                            walls.outside([x, y]) < -towns::WALLS
                         });
                         assert!(inside, "{look:?} {tile} {roads:b} {p:?}");
                     }
@@ -961,9 +1011,9 @@ mod tests {
         }
     }
 
-    /// Every ring there is, bent round real towns: in its own hex, and out of the water.
+    /// Every ring there is, bent round real towns: in the room it has, and out of the water.
     #[test]
-    fn a_ring_stays_in_its_hex_and_dry() {
+    fn a_ring_stays_in_its_room_and_dry() {
         let works = Pack::read(&pack::files(towns::WORKS)).unwrap();
         let lake = |[x, y]: [f32; 2]| 30.8 - x.hypot(y);
         let river = |[_, y]: [f32; 2]| 26. - y;
@@ -991,7 +1041,7 @@ mod tests {
                             {
                                 for c in walls.bend(e, own) {
                                     let [x, y, _] = c.position;
-                                    let open = inside([x, y]).min(dry([x, y]));
+                                    let open = site.room.open([x, y]);
                                     assert!(open > 0., "{look:?} {tile} {n} {name}: {open} {c:?}");
                                 }
                             }
@@ -1028,12 +1078,12 @@ mod tests {
             for made in corners(pack, name) {
                 let before = walls.bend(side, made);
                 let mut after = before.clone();
-                reach_down(&mut after, site.scale, &ground);
+                reach_down(&mut after, towns::WALLS, &ground, &|at| ground(at).max(0.));
                 for (a, b) in before.iter().zip(after) {
                     let [x, y, z] = b.position;
-                    if a.position[2] < 0.12 * site.scale {
+                    if a.position[2] < 0.12 * towns::WALLS {
                         feet += 1;
-                        assert!(z - ground([x, y]) < 0.12 * site.scale, "{name}: {z}");
+                        assert!(z - ground([x, y]) < 0.12 * towns::WALLS, "{name}: {z}");
                         deepest = deepest.min(z);
                     } else {
                         assert_eq!(*a, b);
@@ -1042,5 +1092,56 @@ mod tests {
             }
         }
         assert!(feet > 300 && deepest < -1., "{feet} feet, {deepest}");
+    }
+
+    #[test]
+    #[ignore = "TEMPORARY"]
+    fn dump() {
+        let dry = |_: [f32; 2]| f32::MAX;
+        for look in LOOKS {
+            let lots = town(look.0);
+            for people in towns::SIZES
+                .into_iter()
+                .filter(|&p| towns::look(look.1, p) == look.0)
+            {
+                for (walled, roads, tile) in [(false, 9u8, 6), (true, 0b10011, 6), (true, 9, 1)] {
+                    let site = Site {
+                        walled,
+                        ..site(&lots, tile, people, roads, &dry)
+                    };
+                    let start = std::time::Instant::now();
+                    let plan = of(&lots, (look.0, look.1, people), &site);
+                    let ms = start.elapsed().as_millis();
+                    let c: usize = plan.places.iter().map(|p| lots[p.lot].corners).sum();
+                    let n = plan.places.iter().filter(|p| lots[p.lot].house).count();
+                    let polys: Vec<_> = plan
+                        .places
+                        .iter()
+                        .map(|p| (p.corners(0.), lots[p.lot].house))
+                        .collect();
+                    let ring: Vec<_> = (0..72)
+                        .filter_map(|k| {
+                            let a = k as f32 * TAU / 72.;
+                            let r = plan.walls.as_ref()?.reach([a.cos(), a.sin()]);
+                            Some([r * a.cos(), r * a.sin()])
+                        })
+                        .collect();
+                    println!(
+                        "PLAN {}",
+                        serde_json::json!([
+                            look.0,
+                            people,
+                            walled,
+                            roads,
+                            polys,
+                            plan.lanes,
+                            ring,
+                            square(tile),
+                            [ms as usize, c, n]
+                        ])
+                    );
+                }
+            }
+        }
     }
 }

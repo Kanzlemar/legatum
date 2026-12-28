@@ -220,7 +220,7 @@ mod tests {
     fn a_city_changes_size_where_the_2d_map_does() {
         let sizes = [0, 3, 4, 7, 8, 12, 13, 30].map(size);
         assert_eq!(sizes, [0, 0, 1, 1, 2, 2, 3, 3]);
-        assert!(SIZES.map(scale).is_sorted_by(|a, b| a < b));
+        assert!(SIZES.map(reach).is_sorted_by(|a, b| a < b));
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn every_town_has_a_pack_that_stays_inside_its_hex() {
+    fn every_town_has_a_pack() {
         for (age, look) in (0..9).flat_map(|age| LOOKS[age].map(|look| (age, look))) {
             let pack = read(&pack(look));
             // The Ancient hamlet and town have a pack each.
@@ -283,10 +283,6 @@ mod tests {
             let lots = crate::board::plan::lots(&pack).unwrap();
             for edge in ["less", "more"] {
                 assert_eq!(lots.iter().any(|l| l.part == edge), grows, "{look} {edge}");
-            }
-            for name in ["wall", "gate"] {
-                let reach = scale(SIZES[3]) * pack.models[name].radius;
-                assert!(reach < 36. * 0.866, "{look} {name}");
             }
             for (roads, population) in (0..64).flat_map(|roads| SIZES.map(|size| (roads, size))) {
                 let triangles = |walls: u8, level: usize| -> usize {
@@ -308,11 +304,8 @@ mod tests {
     /// Few cities build Walls at once, and one city in a game can have the Walls of Constantinople, so these rings may
     /// cost a little more than a town's own.
     #[test]
-    fn a_ring_being_built_is_low_and_stays_inside_its_hex() {
+    fn a_ring_being_built_is_low() {
         let pack = read(WORKS);
-        for (name, model) in &pack.models {
-            assert!(scale(SIZES[3]) * model.radius < 36. * 0.866, "{name}");
-        }
         for (age, walls, roads) in (0..9)
             .flat_map(|age| (0..=12).flat_map(move |walls| (0..64).map(move |r| (age, walls, r))))
         {
