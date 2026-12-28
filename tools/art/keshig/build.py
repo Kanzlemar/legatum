@@ -244,18 +244,25 @@ def rider(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, hand=None, look=0,
     arm = about((0, 0, 1), -spread, S_L) @ about(SIDE, lift, S_L)
     # The forearm and bow tilt about the arrow, so the string keeps clear of the chest.
     bow = chest @ arm @ about(ALONG, -cant, G)
+    s = at(chest, S_R)
+    a, b = np.linalg.norm(E_R - S_R), np.linalg.norm(N - E_R)
+    longest = (a + b) * 0.995
+    if let == 0:
+        # A string that stands straight is out of his reach: the hand that holds it keeps it back.
+        from_s, run = at(bow, N) - s, bow[:3, :3] @ ALONG
+        most = np.sqrt((from_s @ run) ** 2 - from_s @ from_s + longest**2) - from_s @ run
+        slack -= hold * max(slack - most, 0)
     nock = bow @ shift(slack * ALONG)
     target = at(nock, N - let * ALONG)
     if hand is not None:
         target = hold * target + (1 - hold) * at(chest, hand)
-    s = at(chest, S_R)
-    a, b = np.linalg.norm(E_R - S_R), np.linalg.norm(N - E_R)
     reach = target - s
     far = np.linalg.norm(reach)
-    d = min(far, (a + b) * 0.995)
+    d = min(far, longest)
+    target = s + reach * d / far  # as far as the arm goes, and what the hand holds goes no farther
     along = (a * a - b * b + d * d) / (2 * d)
-    pole = chest[:3, :3] @ (E_R - S_R)
-    pole = pole + np.array([0, 0, -2.5]) * (1 - hold) - (pole @ reach) * reach / far**2
+    pole = chest[:3, :3] @ (E_R - S_R) + np.array([0, 0, -2.5]) * (1 - hold)
+    pole = pole - (pole @ reach) * reach / far**2  # square to the reach, or the two halves of the arm come apart
     elbow = s + along * reach / far + np.sqrt(max(a * a - along**2, 0)) * pole / np.linalg.norm(pole)
     upper = swing(chest[:3, :3] @ (E_R - S_R), elbow - s) @ chest[:3, :3]
     lower = swing(upper @ (N - E_R), target - elbow) @ upper
