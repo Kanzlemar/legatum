@@ -125,7 +125,7 @@ pub struct Board {
     trodden: Vec<[u8; 4]>,
     works: BTreeMap<u32, Work>,
     /// Which way a model faces on a hex with these roads. The rivers by it count too, so new ones empty its place.
-    turns: BTreeMap<u32, (&'static str, Way, f32)>,
+    turns: BTreeMap<u32, (&'static str, Way, Vec<u32>, f32)>,
     /// The lots of each town pack that is here.
     lots: BTreeMap<String, Vec<plan::Lot>>,
     /// How each town is laid out. New water by it empties its place, as with `turns`.
@@ -154,7 +154,7 @@ struct Work {
 
 /// One town as it is laid out: what that follows from, the plan, and the map of its ground (`works::yard`).
 struct Town {
-    of: (String, usize, u8, u8, u8),
+    of: (String, usize, u8, u8, u8, u8),
     plan: plan::Plan,
     yard: Vec<[u8; 4]>,
 }
@@ -440,15 +440,15 @@ impl Board {
     /// The shores of a part of the map are new.
     fn shored(&mut self, part: land::Rect) {
         self.pages.change(seen_from(part));
-        // A work stands clear of the water. None reaches out of its hex.
+        // A work stands clear of the water and never reaches out of its hex. A large town does.
         let width = self.size()[0];
-        let away = |tile: u32| {
-            let [x0, y0, x1, y1] = land::around(tile, width, geom::HEX_SIZE);
+        let away = |tile: u32, reach: f32| {
+            let [x0, y0, x1, y1] = land::around(tile, width, reach);
             x0 > part[2] || x1 < part[0] || y0 > part[3] || y1 < part[1]
         };
-        self.turns.retain(|&tile, _| away(tile));
+        self.turns.retain(|&tile, _| away(tile, geom::HEX_SIZE));
         for (&tile, town) in &mut self.towns {
-            if !away(tile) {
+            if !away(tile, TOWN) {
                 town.of.0.clear();
             }
         }
@@ -461,7 +461,7 @@ impl Board {
             let one = |c: &City| (c.tile, c.tier, c.walls > 0);
             let shown = |c: &[City]| c.iter().map(one).collect::<Vec<_>>();
             for tile in changed(&shown(&self.cities), &shown(&cities), |c| c.0) {
-                self.pages.change(land::around(tile, self.size()[0], 40.));
+                self.pages.change(land::around(tile, self.size()[0], TOWN));
                 self.replant(tile, 1);
                 (self.hexes_changed, self.bridges_changed) = (true, true);
             }
@@ -513,12 +513,24 @@ impl Board {
             let [x, y] = geom::center(tile as i32 % w, tile as i32 / w);
             // New land moves the road's bend too.
             let way = (self.roads[tile as usize], self.strays(tile as usize));
+            let beside: Vec<u32> = (0..6).filter_map(|e| self.beside(tile, e)).collect();
+            let towns: Vec<u32> = (self.cities.iter().map(|c| c.tile))
+                .filter(|t| beside.contains(t))
+                .collect();
             let turn = match self.turns.get(&tile) {
-                Some(&(of, by, turn)) if (of, by) == (model, way) => turn,
+                Some((of, by, near, turn)) if (*of, *by) == (model, way) && *near == towns => *turn,
                 _ => {
-                    let river = |[a, b]: [f32; 2]| self.land.river_from(x + a, y + b);
-                    let turn = feet.turn(model, tile as usize, way, river);
-                    self.turns.insert(tile, (model, way, turn));
+                    // It leaves room for a town beside it, as large as that may ever grow.
+                    let most = towns::reach(u32::MAX);
+                    let taken = |[a, b]: [f32; 2]| {
+                        let far = towns.iter().map(|&t| {
+                            let [c, d] = geom::center(t as i32 % w, t as i32 / w);
+                            (x + a - c).hypot(y + b - d) - most
+                        });
+                        far.fold(self.land.river_from(x + a, y + b), f32::min)
+                    };
+                    let turn = feet.turn(model, tile as usize, way, taken);
+                    self.turns.insert(tile, (model, way, towns, turn));
                     turn
                 }
             };
@@ -543,7 +555,8 @@ impl Board {
                 );
             }
         }
-        for part in self.land.settle(yards) {
+        let parts = self.land.settle(yards);
+        for part in parts {
             self.pages.change(seen_from(part));
         }
         let either = before.keys().chain(self.works.keys());
@@ -570,7 +583,8 @@ impl Board {
                 continue;
             };
             let roads = self.roads[city.tile as usize];
-            let of = (look, age(city), city.tier.min(3), city.walls, roads);
+            let shut = self.shut(city);
+            let of = (look, age(city), city.tier.min(3), city.walls, roads, shut);
             let old = before.remove(&city.tile);
             let new = match old {
                 Some(old) if old.of == of => old,
@@ -578,10 +592,14 @@ impl Board {
                     let [x, y] = geom::center(city.tile as i32 % w, city.tile as i32 / w);
                     let site = plan::Site {
                         tile: city.tile as usize,
-                        scale: size(city),
+                        scale: plan::scale(lots),
                         roads,
                         walled: city.walls > 0,
-                        dry: &|[a, b]| self.land.dry(x + a, y + b),
+                        room: plan::Room {
+                            reach: reach(city),
+                            shut,
+                            dry: &|[a, b]| self.land.dry(x + a, y + b),
+                        },
                     };
                     let chosen = towns::chosen(lots, age(city), population(city));
                     let plan = plan::plan(lots, &chosen, &site);
@@ -596,6 +614,7 @@ impl Board {
                             anew.insert(city.tile);
                             let walls = plan.walls.as_ref();
                             let yard = works::yard(
+                                works::TOWN,
                                 towns::ground(age(city)),
                                 |at| plan.distance(at),
                                 |at| walls.map_or(f32::MAX, |w| w.outside(at)),
@@ -609,12 +628,74 @@ impl Board {
         }
         anew.extend(before.into_keys());
         for &tile in &anew {
-            self.pages.change(land::around(tile, w, 40.));
+            self.pages.change(land::around(tile, w, TOWN));
             self.bare.insert(tile);
+            // What grows beside it makes room.
+            let beside: Vec<u32> = (0..6).filter_map(|e| self.beside(tile, e)).collect();
+            self.bare.extend(beside);
             self.hexes_changed = true;
         }
         self.worn_anew |= !anew.is_empty();
         self.unbuilt.extend(anew);
+    }
+
+    /// The hex across a side, if the map goes on there.
+    fn beside(&self, tile: u32, side: usize) -> Option<u32> {
+        let [w, h] = self.size();
+        noise::neighbor_index(tile as usize, side, w, h).map(|t| t as u32)
+    }
+
+    /// The sides of its hex that a town may not pass, a bit for each: to land the seat does not know, to mountains, water or
+    /// another town, and to a hex with a wonder, a camp, a ruin or a tomb, which wants its own ground.
+    fn shut(&self, city: &City) -> u8 {
+        let w = self.size()[0];
+        let [x, y] = geom::center(city.tile as i32 % w, city.tile as i32 / w);
+        let shut = |e: &usize| {
+            let Some(next) = self.beside(city.tile, *e) else {
+                return true;
+            };
+            let Some((terrain, ..)) = self.land.sight.as_ref().and_then(|s| s.tile(next)) else {
+                return true;
+            };
+            let wet = || {
+                // All along the side, a little before it and past it.
+                let (sin, cos) = (*e as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                (0..15).any(|k| {
+                    let (out, along) = (28. + 3. * (k % 3) as f32, 7. * (k / 3) as f32 - 14.);
+                    let at = [x + out * cos - along * sin, y + out * sin + along * cos];
+                    self.land.dry(at[0], at[1]) < 1.5
+                })
+            };
+            matches!(
+                terrain,
+                Terrain::Ocean | Terrain::Coast | Terrain::Mountains
+            ) || self.land.mountainous(next)
+                || self.land.wonder(next).is_some()
+                || self.landmarks.iter().any(|l| l.0 == next)
+                || self.sites.iter().any(|s| s.tile == next)
+                || self.cities.iter().any(|c| c.tile == next)
+                || wet()
+        };
+        (0..6).filter(shut).fold(0, |bits, e| bits | 1 << e)
+    }
+
+    /// How far a place lies from the houses and Walls of every town that may reach the hex it is on, 0 or less on them.
+    fn from_towns(&self, tile: u32) -> impl Fn([f32; 2]) -> f32 + '_ {
+        let w = self.size()[0];
+        let near = (0..6).filter_map(|e| self.towns.get_key_value(&self.beside(tile, e)?));
+        let near: Vec<_> = near
+            .map(|(&t, town)| (geom::center(t as i32 % w, t as i32 / w), &town.plan))
+            .collect();
+        move |[x, y]| {
+            let far = near.iter().map(|([a, b], plan)| {
+                let at = [x - a, y - b];
+                match at[0].hypot(at[1]) - towns::reach(u32::MAX) {
+                    out if out > 6. => out,
+                    _ => plan.distance(at),
+                }
+            });
+            far.fold(f32::MAX, f32::min)
+        }
     }
 
     /// Make a town's meshes, or let go of them if it is gone.
@@ -633,7 +714,8 @@ impl Board {
             let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
             let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
             let ring = walls(towns::ring(city.walls, roads).collect());
-            (self.models).build(d, &name, &from, &houses, ring, size(city), &ground);
+            let scale = plan::scale(lots);
+            (self.models).build(d, &name, &from, &houses, ring, scale, &ground);
             let more: Vec<_> = towns::works(age(city), city.walls, roads).collect();
             if more.is_empty() {
                 self.models.raze(d, &rings);
@@ -644,7 +726,7 @@ impl Board {
                     towns::WORKS,
                     &[],
                     walls(more),
-                    size(city),
+                    towns::WALLS,
                     &ground,
                 );
             }
@@ -1047,7 +1129,8 @@ impl Board {
     }
 
     /// Where a piece posed at a place stands. A garrison steps out to the side of its town that faces the viewer, so
-    /// neither hides the other, and walks back as it leaves. The page hangs its badge and ring there.
+    /// neither hides the other, and walks back as it leaves. A town that goes past its own hex keeps its square open for one
+    /// instead, or the garrison would stand in the next hex. The page hangs its badge and ring there.
     pub fn stand(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let Some(view) = &self.view else {
             return [x, y];
@@ -1057,11 +1140,19 @@ impl Board {
         let out = |c: &City| {
             let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
             let walls = self.towns.get(&c.tile).and_then(|t| t.plan.walls.as_ref());
-            let far = walls.map_or(WALL * size(c), |w| w.reach([-east, north]));
+            let far = walls.map_or(0.95 * reach(c), |w| w.reach([-east, north]));
             (3. + far) * (1. - relief::smooth(0., 31., (a - x).hypot(b - y)))
         };
-        let out = self.cities.iter().map(out).fold(0., f32::max);
+        let wide = |c: &&City| reach(c) > 0.5 * geom::HEX_W;
+        let out = (self.cities.iter().filter(|c| !wide(c))).map(out);
+        let out = out.fold(0., f32::max);
         let [mut dx, mut dy] = [-east * out, north * out];
+        for c in self.cities.iter().filter(wide) {
+            let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
+            let near = 1. - relief::smooth(0., 31., (a - x).hypot(b - y));
+            let [e, s] = plan::square(c.tile as usize);
+            (dx, dy) = (dx + e * near, dy + s * near);
+        }
         // On a wonder there is one place to stand, and a piece walks to it and from it.
         for (tile, Place([e, s], _)) in self.places() {
             let [a, b] = geom::center(tile as i32 % width, tile as i32 / width);
@@ -1136,7 +1227,7 @@ impl Board {
             let w = self.size()[0];
             self.fish.moved(near, w);
             let on = |tile: &&u32| {
-                let [a, b, c, d] = land::around(**tile, w, geom::HEX_SIZE);
+                let [a, b, c, d] = land::around(**tile, w, TOWN);
                 a < x1 && c > x0 && b < y1 && d > y0
             };
             self.unbuilt.extend(self.towns.keys().filter(on));
@@ -1172,18 +1263,16 @@ impl Board {
             return;
         };
         if std::mem::take(&mut self.hexes_changed) {
-            // `TOWN` and `WALLED` in ground.wgsl with the place of its yard among the towns', from 1, and how large it
-            // stands in hundredths.
+            // `TOWN` and `WALLED` in ground.wgsl with the place of its yard among the towns', from 1.
             let bits = |c: &City| if c.walls > 0 { 192 } else { 64 };
-            let large = |c: &City| (100. * size(c)).round() as u16;
             let yard = |c: &City| {
                 let place = self.towns.keys().position(|&t| t == c.tile);
                 place
                     .filter(|&k| k < MOST_YARDS)
                     .map_or(0, |k| k as u16 + 1)
             };
-            let town = |c: &City| (c.tile as usize, [bits(c) | yard(c) << 8, large(c) << 8]);
-            let towns: BTreeMap<usize, [u16; 2]> = self.cities.iter().map(town).collect();
+            let town = |c: &City| (c.tile as usize, bits(c) | yard(c) << 8);
+            let towns: BTreeMap<usize, u16> = self.cities.iter().map(town).collect();
             let built: BTreeSet<u32> = self.landmarks().into_iter().collect();
             let worked: BTreeSet<u32> = self.improvements.iter().map(|w| w.tile).collect();
             let hex = |i: usize| match sight.tiles[i] {
@@ -1203,7 +1292,7 @@ impl Board {
                         None => 0,
                     };
                     let kind = kind + 4 * u16::from(self.fields[i]) + 16 * wonder;
-                    let [town, large] = towns.get(&i).copied().unwrap_or([0; 2]);
+                    let town = towns.get(&i).copied().unwrap_or(0);
                     // `BURNT` in ground.wgsl.
                     let burnt = 4 * u16::from(self.burnt.contains(&(i as u32)));
                     // `EDGE` there.
@@ -1212,7 +1301,7 @@ impl Board {
                     // `BARE_SEA` there.
                     let sea = matches!(terrain, Terrain::Coast | Terrain::Ocean);
                     let bare = 16 * u16::from(sea && wonder == 0 && !worked.contains(&(i as u32)));
-                    let seen = 1 + u16::from(live) + burnt + edge + bare + large;
+                    let seen = 1 + u16::from(live) + burnt + edge + bare;
                     let yard = work.map_or(0, |w| works::worn(w.model, w.turn));
                     let roads = u16::from(self.roads[i] & 63);
                     let square = match town {
@@ -1251,8 +1340,8 @@ impl Board {
         let courts = fronts.chain(wonders.map(|w| w.0)).map(|t| (t, COURT));
         let built = self.landmarks().into_iter().map(|t| (t, LANDMARK));
         let ring = |c: &City| match c.walls {
-            0 => RING * size(c),
-            _ => WALLED,
+            0 => reach(c),
+            _ => reach(c) + 2.,
         };
         let towns = self.cities.iter().map(|c| (c.tile, ring(c)));
         courts
@@ -1276,15 +1365,22 @@ impl Board {
             .iter()
             .map(|i| (i.tile as usize, i.kind))
             .collect();
-        let from_work = |i: usize, at| {
-            let work = self.works.get(&(i as u32)).zip(self.feet.as_ref());
-            work.map_or(f32::MAX, |(w, feet)| feet.distance(w.model, w.turn, at))
-        };
         let known: Vec<usize> = tiles
             .iter()
             .map(|&t| t as usize)
             .filter(|&i| sight.tiles[i].is_some())
             .collect();
+        let near: BTreeMap<usize, _> = (known.iter())
+            .map(|&i| (i, self.from_towns(i as u32)))
+            .collect();
+        // From the land work on a hex, or a town that comes over from the next.
+        let from_work = |i: usize, at: [f32; 2]| {
+            let work = self.works.get(&(i as u32)).zip(self.feet.as_ref());
+            let own = work.map_or(f32::MAX, |(w, feet)| feet.distance(w.model, w.turn, at));
+            let [x, y] = geom::center(i as i32 % sight.size[0], i as i32 / sight.size[0]);
+            near.get(&i)
+                .map_or(own, |far| own.min(far([x + at[0], y + at[1]])))
+        };
         let river = |[x, y]: [f32; 2]| self.land.river_from(x, y);
         let tile_outcrops: BTreeMap<usize, Vec<deposits::Outcrop>> = known
             .iter()
@@ -2040,11 +2136,8 @@ fn changed<T: PartialEq>(before: &[T], after: &[T], tile: impl Fn(&T) -> u32) ->
     [rows(before, after), rows(after, before)].concat()
 }
 
-/// How far a town without Walls reaches from its middle, and how far off the woods stay from it, before [`size`].
-const WALL: f32 = 21.;
-const RING: f32 = 23.;
-/// How far off they stay from one with Walls, of any size.
-const WALLED: f32 = 30.;
+/// How far from its middle a town of any size changes the ground.
+const TOWN: f32 = 56.;
 /// How far a tomb's court reaches from the middle, or a ruin's, or a natural wonder.
 const COURT: f32 = 26.;
 /// The same for a wonder an empire built.
@@ -2124,8 +2217,8 @@ fn population(city: &City) -> u32 {
     towns::SIZES[usize::from(city.tier).min(3)]
 }
 
-fn size(city: &City) -> f32 {
-    towns::scale(population(city))
+fn reach(city: &City) -> f32 {
+    towns::reach(population(city))
 }
 
 fn age(city: &City) -> usize {

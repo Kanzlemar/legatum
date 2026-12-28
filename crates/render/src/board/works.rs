@@ -78,9 +78,10 @@ const WORN: [(&str, u8); 16] = [
     ("deep-quartz-mine", 15),
     ("camp", 105),
 ];
-/// The side of a yard's map, over [`ROUND`] units of ground round the hex's middle.
-pub const YARD: u32 = 48;
+/// The side of a yard's map, over so many units of ground round the hex's middle: [`ROUND`] for a work, [`TOWN`] for a town.
+pub const YARD: u32 = 72;
 const ROUND: f32 = 72.;
+pub const TOWN: f32 = 112.;
 
 /// How many of the maps are the works'. A town's own come after them.
 pub const YARDS: usize = WORN.len();
@@ -88,11 +89,12 @@ pub const YARDS: usize = WORN.len();
 /// The map of one yard: how far off each place lies from what stands there, how dark its earth is, and how far off the line of
 /// a town's Walls lies.
 pub fn yard(
+    round: f32,
     dark: u8,
     far: impl Fn([f32; 2]) -> f32,
     walls: impl Fn([f32; 2]) -> f32,
 ) -> Vec<[u8; 4]> {
-    let at = |k: u32| ((k as f32 + 0.5) / YARD as f32 - 0.5) * ROUND;
+    let at = |k: u32| ((k as f32 + 0.5) / YARD as f32 - 0.5) * round;
     (0..YARD * YARD)
         .map(|k| {
             let place = [at(k % YARD), at(k / YARD)];
@@ -193,7 +195,7 @@ impl Feet {
                     _ => self.distance(model, 0., [x, y]),
                 }
             };
-            yard(dark, far, |_| f32::MAX)
+            yard(ROUND, dark, far, |_| f32::MAX)
         };
         WORN.into_iter().flat_map(map).collect()
     }

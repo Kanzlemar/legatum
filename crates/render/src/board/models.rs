@@ -3,6 +3,7 @@ use super::gpu::{self, Draw, Halver, Into, Picture, Rows};
 use super::idle::{self, Idle};
 use super::pack::{Corner, Hold, Level, Model, Pack, Pictures};
 use super::plan::Place;
+use super::towns::WALLS;
 use super::walls::Walls;
 use std::collections::BTreeMap;
 use wgpu::{
@@ -379,7 +380,7 @@ impl Models {
 
     /// Put a town together as one model named `town` in a pack `name` of its own, so that it draws at one stroke however many
     /// houses it has. It keeps the sheet of `from`, the pack its lots and the pieces of its Walls come from. Its measures are
-    /// the map's. `ground` is how high the land lies at a place from the middle, against the middle itself.
+    /// the map's, and its houses stand `scale` times as large as their models. `ground` is how high the land lies at a place from the middle, against the middle itself.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
@@ -399,7 +400,10 @@ impl Models {
         let mut levels = vec![];
         for level in 0..2 {
             let first = [corners.len(), indices.len()];
-            let mut put = |model: &str, stand: &dyn Fn(&[Corner]) -> Vec<Corner>| {
+            let mut put = |model: &str,
+                           large: f32,
+                           stand: &dyn Fn(&[Corner]) -> Vec<Corner>,
+                           foot: &dyn Fn([f32; 2]) -> f32| {
                 let Some(model) = pack.models.get(model) else {
                     return;
                 };
@@ -407,16 +411,20 @@ impl Models {
                 let part = |r: &std::ops::Range<u32>| r.start as usize..r.end as usize;
                 let base = (corners.len() - first[0]) as u16;
                 let mut stood = stand(&pack.corners[part(&own.corners)]);
-                reach_down(&mut stood, scale, ground);
+                reach_down(&mut stood, large, ground, foot);
                 corners.extend(stood);
                 indices.extend(pack.indices[part(&own.indices)].iter().map(|&i| i + base));
             };
             for (model, place) in houses {
-                put(model, &|own| place.stand(own, scale));
+                // It stands level, as high as the land in its middle where that rises.
+                let foot = ground(place.at).max(0.);
+                put(model, scale, &|own| place.stand(own, scale), &|_| foot);
             }
             if let Some((walls, pieces)) = &walls {
                 for &(model, side) in pieces {
-                    put(model, &|own| walls.bend(side, own));
+                    put(model, WALLS, &|own| walls.bend(side, own), &|at| {
+                        ground(at).max(0.)
+                    });
                 }
             }
             levels.push(Level {
@@ -505,13 +513,21 @@ fn apart(clips: &BTreeMap<String, Clip>, rows: u32) -> bool {
     spans.iter().all(|s| s.0 < s.1 && s.1 <= rows) && spans.windows(2).all(|s| s[0].1 <= s[1].0)
 }
 
-/// A town stands as high as its middle, and the land falls away to a river or down the side of a hill. There the feet of its
-/// houses and Walls go down to it, so that none hangs in the air.
-pub(super) fn reach_down(stood: &mut [Corner], scale: f32, ground: &dyn Fn([f32; 2]) -> f32) {
+/// A town stands as high as its middle, or higher where the land round it rises: `stands` says how much. Where the land falls
+/// away, to a river or down the side of a hill, the feet of its houses and Walls go down to it, so that none hangs in the air.
+pub(super) fn reach_down(
+    stood: &mut [Corner],
+    scale: f32,
+    ground: &dyn Fn([f32; 2]) -> f32,
+    stands: &dyn Fn([f32; 2]) -> f32,
+) {
     for c in stood {
         let [x, y, z] = &mut c.position;
-        if *z < FOOT * scale {
-            *z += ground([*x, *y]).min(0.);
+        let up = stands([*x, *y]);
+        let foot = *z < FOOT * scale;
+        *z += up;
+        if foot {
+            *z += (ground([*x, *y]) - up).min(0.);
         }
     }
 }
@@ -527,8 +543,13 @@ mod tests {
             ..bytemuck::Zeroable::zeroed()
         };
         let mut wall = [at(5., 0.04), at(5., 2.), at(-5., 0.04), at(-5., 2.)];
-        reach_down(&mut wall, 1.32, &|[x, _]| -0.3 * x);
+        let slope = |[x, _]: [f32; 2]| -0.3 * x;
+        reach_down(&mut wall, 1.1, &slope, &|_| 0.);
         assert_eq!(wall.map(|c| c.position[2]), [0.04 - 1.5, 2., 0.04, 2.]);
+        // A wall climbs with the land.
+        let mut wall = [at(5., 0.04), at(5., 2.), at(-5., 0.04), at(-5., 2.)];
+        reach_down(&mut wall, 1.1, &slope, &|at| slope(at).max(0.));
+        assert_eq!(wall.map(|c| c.position[2]), [0.04 - 1.5, 2., 1.54, 3.5]);
     }
 
     /// A town built anew keeps its number and its first index, but not how many follow.

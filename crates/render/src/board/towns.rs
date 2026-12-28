@@ -58,11 +58,14 @@ fn size(population: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// How large a city stands: the smallest about as its models are made, the largest close to the sides of its hex. Its
-/// Walls grow with its houses.
-pub fn scale(population: u32) -> f32 {
-    [0.9, 1.05, 1.19, 1.32][size(population)]
+/// How far a city goes from the middle of its hex: the smallest stays well inside, the largest is about one and a half hexes
+/// wide. Past that it would meet the roads and the pieces of the hexes round it.
+pub fn reach(population: u32) -> f32 {
+    [22., 28., 38., 47.][size(population)]
 }
+
+/// How large the Walls of every city stand, against their models.
+pub const WALLS: f32 = 1.1;
 
 /// Where that pack lies, under the board's own folder.
 pub fn pack(look: &str) -> String {
