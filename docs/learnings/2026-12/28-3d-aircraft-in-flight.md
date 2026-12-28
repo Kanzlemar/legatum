@@ -9,3 +9,4 @@
 - **The view after the turn has lost what died with its owner's sight.** A rival's strike that destroys our only unit there plays over land this seat no longer sees, so a plain sight test hid the bomber that killed it. `sighted` counts the hex around whoever it attacks among ours as seen.
 - **Name plates lie over the 3D picture.** An aircraft at a height that clears every peak still flew behind the plate of the town it struck. Films from the real game showed it, the bench could not.
 - **A pull request in a stack that conflicts with `master` gets no CI**, even when its own base merges cleanly. Merge `master` in.
+- **Two branches that each teach the shader a turn both teach the discs.** The merge with the leaning pieces was clean in `Flight::discs` and would have tipped a leaning aircraft's propeller discs twice. `Stand::tint`'s third byte says which of the two applies, and the discs have to ask it as the shader does (`discs_go_with_a_bank_and_with_a_lean`).

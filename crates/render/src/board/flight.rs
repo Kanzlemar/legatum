@@ -427,6 +427,8 @@ impl Air {
         stand.at[2] = self.height + HELD * stand.scale * (1. - roll.cos());
         stand.scale *= roll.cos();
         stand.tip = [c, s].map(|k| (roll.tan() * k * f32::from(i16::MAX)).round() as i16);
+        // It turns whole (`leant` in models.wgsl).
+        stand.tint[2] = 128;
         stand.tint[3] = 128 + (127. * self.shown.clamp(0., 1.)).round() as u8;
     }
 }
@@ -476,6 +478,8 @@ impl Flight {
         // `tipped` in models.wgsl.
         let grown = (1. + east * east + south * south).sqrt();
         let [a, b, both] = [south * south, east * east, -east * south].map(|v| v / (1. + grown));
+        // What stands leans over its rod instead (`leant`).
+        let stands = s.tint[2] == super::lean::FLIES;
         let tipped = Mat4::from_cols(
             vec3(1. + a, both, east).extend(0.),
             vec3(both, 1. + b, south).extend(0.),
@@ -484,7 +488,7 @@ impl Flight {
         );
         let there = f32::from(s.tint[3].saturating_sub(128)) / 127.;
         let place = Mat4::from_translation(s.at.into())
-            * tipped
+            * if stands { Mat4::IDENTITY } else { tipped }
             * Mat4::from_rotation_z(s.turn)
             * Mat4::from_scale(Vec3::splat(s.scale));
         let reach = self.craft.reach;
@@ -498,16 +502,29 @@ impl Flight {
                 let left = blades.x_axis.length() / body.x_axis.length().max(1e-3);
                 let shown = there * smooth(0., 1., 1. - left);
                 let m = place * body;
+                let hub = m.transform_point3(hub);
+                let lean = |v: Vec3| {
+                    if stands {
+                        super::lean::flown(v, s)
+                    } else {
+                        Vec3::ZERO
+                    }
+                };
+                let foot: Vec3 = s.at.into();
+                let turned = |v: Vec3| {
+                    let v = m.transform_vector3(v * reach);
+                    (v + lean(v)).into()
+                };
                 let other = if self.craft.lifts { Vec3::Y } else { Vec3::Z };
                 // Neighbours turn against each other, as they do on a real drone.
                 let way = if n % 2 == 0 { 1. } else { -1. };
                 let luck = hash3(id as i32, n as i32, 3645) as f32;
                 (shown > 0.01).then(|| Disc {
-                    hub: m.transform_point3(hub).into(),
+                    hub: (hub + lean(hub - foot - Vec3::Z * super::lean::ROD)).into(),
                     shown,
-                    spoke: m.transform_vector3(Vec3::X * reach).into(),
+                    spoke: turned(Vec3::X),
                     turned: TAU * (luck + way * seconds / 9.).fract(),
-                    other: m.transform_vector3(other * reach).into(),
+                    other: turned(other),
                     tips: f32::from(!self.craft.lifts),
                 })
             })
@@ -878,6 +895,51 @@ mod tests {
     }
 
     /// It keeps its shape and its middle keeps its place however far it banks, and its right wing goes down.
+    /// A bank in the air turns a disc whole, a lean on the stand turns it about the end of the rod, and neither does both.
+    #[test]
+    fn discs_go_with_a_bank_and_with_a_lean() {
+        let (_, _, flight) = loaded("bomber").unwrap();
+        let level = |mut s: Stand| {
+            s.rows = [flight.clip.first; 2];
+            s
+        };
+        let hubs = |s: &Stand| -> Vec<Vec3> {
+            (flight.discs(1, s, 0.).map(|d| Vec3::from(d.hub))).collect()
+        };
+        let ground = level(Stand::new([100., 40., 0.], 0.7, true));
+        let mut leans = ground;
+        super::super::lean::give(&mut leans, [0.2, -0.1], super::super::lean::FLIES);
+        let (still, leant) = (hubs(&ground), hubs(&leans));
+        assert!(!still.is_empty() && still.len() == leant.len());
+        for (a, b) in still.iter().zip(&leant) {
+            let arm = *a - vec3(100., 40., super::super::lean::ROD);
+            // `leant` in models.wgsl.
+            let tip = leans.tip.map(|t| f32::from(t) / f32::from(i16::MAX));
+            let by = vec3(
+                -tip[0] * arm.z,
+                -tip[1] * arm.z,
+                tip[0] * arm.x + tip[1] * arm.y,
+            );
+            assert!(b.distance(*a + by) < 0.01, "{a} {b}");
+        }
+        let air = |roll| {
+            let mut s = ground;
+            let shown = 1.;
+            Air {
+                height: 62.,
+                roll,
+                shown,
+            }
+            .put(&mut s);
+            hubs(&s)
+        };
+        let middle = vec3(100., 40., 62. + HELD);
+        for (a, b) in air(0.).iter().zip(&air(0.5)) {
+            assert!((a.distance(middle) - b.distance(middle)).abs() < 0.05);
+            assert!(a.distance(*b) > 1.);
+        }
+    }
+
     #[test]
     fn an_aircraft_banks_about_itself() {
         for turn in [0., 1.1, -2.6] {
