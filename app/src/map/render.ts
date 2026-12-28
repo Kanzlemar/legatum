@@ -1048,6 +1048,20 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     }
   }
 
+  // Painted camps stay centred under the unit counter; their clear middle is counter-sized. Drawn before
+  // the route, so a move into a camp shows its arrival marker.
+  for (const camp of view.barbarian_camps ?? []) {
+    if (solidWorks?.has(tileIndex(camp.pos, W, view.height))) continue;
+    const p = S2(camp.pos);
+    if (p.x < -80 || p.x > w + 80 || p.y < -80 || p.y > h + 80) continue;
+    const far = isFar(hexPx);
+    const image = mapFeatureImage('camp', far, camp.visible, hexPx);
+    if (image) {
+      const r = far ? Math.max(4, hexPx * 0.3) : Math.max(9, hexPx * 0.88);
+      ctx.drawImage(image, p.x - r, p.y - r, r * 2, r * 2);
+    }
+  }
+
   // Path preview with turn markers.
   const routeBox = inp.path && selUnit ? drawRoute(ctx, inp, S, look, S2, selUnit) : null;
   if (inp.path && inp.pathRisk) drawRouteRisk(ctx, S, S2(inp.pathRisk), hexPx);
@@ -1111,20 +1125,6 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     drawSelection(ctx, p.x, p.y, hexPx, pulse, orbit, burst);
     ringAt(p.x, p.y);
   }
-
-  // Painted camps stay centred under the unit counter; their clear middle is counter-sized.
-  for (const camp of view.barbarian_camps ?? []) {
-    if (solidWorks?.has(tileIndex(camp.pos, W, view.height))) continue;
-    const p = S2(camp.pos);
-    if (p.x < -80 || p.x > w + 80 || p.y < -80 || p.y > h + 80) continue;
-    const far = isFar(hexPx);
-    const image = mapFeatureImage('camp', far, camp.visible, hexPx);
-    if (image) {
-      const r = far ? Math.max(4, hexPx * 0.3) : Math.max(9, hexPx * 0.88);
-      ctx.drawImage(image, p.x - r, p.y - r, r * 2, r * 2);
-    }
-  }
-
 
   // A damaged city burns for the whole turn: smoke and fires over its art, under banners and units.
   // Each box is what a clipped ambient frame repaints (MapCanvas: smoke and siege rings move without a full redraw).
