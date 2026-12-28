@@ -26,3 +26,6 @@ and his strike and fall from key poses. `pikes.py` uses it for four units. Faces
   hips or a body leaning back, that side turns over: legs bent backwards in all four walks and falls, and two reviews and many film sheets
   missed it. The key `ahead` bends knees the way the toes point. `app/src/map/tableStrike.test.ts` (no bone turns over 70 degrees in one row)
   found it, so run that test for every changed pack, not only `tableMarks.test.ts`.
+- **Do the same count for every unit and every clip.** Only the crossbow's strike had been counted. The pikes went through a leg in the walk, the
+  fall and on the way down, and the crossbow and shield through his legs in the walk. A shift of one unit cured each walk. A dropped shaft
+  has to go out past the leg before the knee comes up. A bow has to be on the ground before a foot slides over it.
