@@ -5,15 +5,18 @@
 
 use crate::city::{bearing, planned_yields, yield_lines};
 use crate::pickers::{item_name, unit_name};
-use crate::plan::{Decision, Plan, pending_unit_order};
+use crate::plan::{
+    Decision, Plan, is_unannexed_outpost, pending_disposition, pending_unit_order,
+    province_will_schedule_build,
+};
 use crate::purchase::city_automated;
-use legatum_core::data::{FOOD_PER_POP, building_family};
+use legatum_core::data::{FOOD_PER_POP, building_family, is_aircraft};
 use legatum_core::economy::CityYields;
 use legatum_core::orders::Action;
 use legatum_core::view::{CityDetail, CityView, PlayerView, UnitView};
 use legatum_core::{
     BuildingKind, CityId, Faction, Hex, IndustryProject, Order, ProductionItem, StandingOrder,
-    UnitId,
+    UnitId, UnitKind,
 };
 use serde::Serialize;
 
@@ -25,6 +28,8 @@ pub struct CityRow {
     pub capital: bool,
     /// What it is doing: "Granary", "Granary · No output", "Idle", "Automated".
     pub doing: String,
+    /// The build it names, for its picture; None when it makes nothing.
+    pub item: Option<ProductionItem>,
     /// Turns until the build is done, when it has a count.
     pub turns: Option<i32>,
     /// It needs you: idle, stalled, with no output, or waiting on something only you can fix.
@@ -39,6 +44,8 @@ pub struct CityRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ArmyRow {
     pub id: UnitId,
+    /// For its picture: a veteran's own name says nothing of its kind.
+    pub kind: UnitKind,
     pub name: String,
     /// A veteran's own name.
     pub named: Option<String>,
@@ -57,7 +64,7 @@ fn turns_words(n: i32) -> String {
 }
 
 /// TS `tombOnAfterOrders`: whether Egypt's Royal Tomb work stops every city at this turn's end.
-fn tomb_on(view: &PlayerView, orders: &[Order]) -> bool {
+pub fn tomb_on(view: &PlayerView, orders: &[Order]) -> bool {
     orders
         .iter()
         .rev()
@@ -179,12 +186,20 @@ fn wait_reason(d: &CityDetail, item: ProductionItem) -> Option<String> {
     }
     match (option, item) {
         (None, _) => Some("can't be built here".into()),
-        (_, ProductionItem::Unit { .. }) => Some("needs room nearby".into()),
+        (Some(o), ProductionItem::Unit { unit }) if o.no_room => Some(
+            if is_aircraft(unit) {
+                "hangar full"
+            } else {
+                "needs room nearby"
+            }
+            .into(),
+        ),
         _ => None,
     }
 }
 
 struct Doing {
+    item: Option<ProductionItem>,
     text: String,
     turns: Option<i32>,
     bad: bool,
@@ -199,14 +214,34 @@ fn doing(
     faction: Faction,
 ) -> Doing {
     let simple = |text: &str, bad| Doing {
+        item: None,
         text: text.into(),
         turns: None,
         bad,
     };
+    let disp_choice = |c: legatum_core::CityDispositionChoice| match c {
+        legatum_core::CityDispositionChoice::Annex => "Annex",
+        legatum_core::CityDispositionChoice::Occupy => "Occupy",
+        legatum_core::CityDispositionChoice::Raze => "Raze",
+    };
+    if d.disposition == legatum_core::CityDisposition::Pending {
+        return match pending_disposition(&plan.orders, city.id) {
+            Some(choice) => simple(disp_choice(choice), false),
+            None => simple("Choose disposition", true),
+        };
+    }
+    if d.disposition == legatum_core::CityDisposition::Occupied {
+        return match pending_disposition(&plan.orders, city.id) {
+            Some(choice) => simple(disp_choice(choice), false),
+            None => simple("Outpost", false),
+        };
+    }
     let queue = plan.production_queue(view, city.id);
     let Some(item) = queue.first().copied() else {
         return if tomb_on(view, &plan.orders) {
             simple("Royal Tomb", false)
+        } else if province_will_schedule_build(view, city, &plan.orders) {
+            simple("Province", false)
         } else if city_automated(view, &plan.orders, city.id) {
             simple("Automated", false)
         } else {
@@ -215,6 +250,7 @@ fn doing(
     };
     let name = item_name(&item, Some(faction));
     let with = |status: &str, bad| Doing {
+        item: Some(item),
         text: format!("{name} · {status}"),
         turns: None,
         bad,
@@ -222,6 +258,7 @@ fn doing(
     let edited = plan.production_edited(city.id);
     let changed = edited && d.producing != Some(item);
     if tomb_working(view) {
+        // The one-line Cities row cuts the full name off on a phone.
         return with("Waits for the tomb", false);
     }
     let waiting = !edited && d.producing.is_none();
@@ -255,6 +292,7 @@ fn doing(
     };
     match turns.filter(|n| *n > 0) {
         Some(n) => Doing {
+            item: Some(item),
             text: name,
             turns: Some(n),
             bad: false,
@@ -284,7 +322,6 @@ fn by_name(name: &str) -> String {
 /// Every city of yours: those that need you first, then the soonest done, then by name.
 pub fn city_list(view: &PlayerView, plan: &Plan, decisions: &[Decision]) -> Vec<CityRow> {
     let faction = view.faction_of(view.me);
-    let tomb = tomb_on(view, &plan.orders);
     let mut rows: Vec<CityRow> = view
         .cities
         .iter()
@@ -299,17 +336,22 @@ pub fn city_list(view: &PlayerView, plan: &Plan, decisions: &[Decision]) -> Vec<
                 name: c.name.clone(),
                 capital: c.is_capital,
                 doing: now.text,
+                item: now.item,
                 turns: now.turns,
                 bad: now.bad,
-                production: yield_lines(view, c, yields, head)
-                    .iter()
-                    .find(|y| y.key == "production")
-                    .map_or(0, |y| y.value),
-                // A city the Royal Tomb stops has nothing to choose.
-                waits: !tomb
-                    && decisions
+                production: if is_unannexed_outpost(d) {
+                    0
+                } else {
+                    yield_lines(view, c, yields, head)
                         .iter()
-                        .any(|x| matches!(x, Decision::City { id, .. } if *id == c.id)),
+                        .find(|y| y.key == "production")
+                        .map_or(0, |y| y.value)
+                },
+                // `pending_decisions` already excludes idle production during Royal Tomb while
+                // keeping unanswered conquest dispositions (e.g. Pending Smyrna).
+                waits: decisions
+                    .iter()
+                    .any(|x| matches!(x, Decision::City { id, .. } if *id == c.id)),
             })
         })
         .collect();
@@ -362,6 +404,7 @@ pub fn army_list(view: &PlayerView, orders: &[Order], decisions: &[Decision]) ->
         .filter(|u| u.owner == view.me)
         .map(|u| ArmyRow {
             id: u.id,
+            kind: u.kind,
             name: unit_name(view, u.owner, u.kind).into(),
             named: u.name.clone(),
             hp: u.hp,

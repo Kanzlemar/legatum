@@ -8,12 +8,15 @@ import SwiftUI
 struct AirWingPage: Decodable {
     let plane: UInt32
     let name: String
+    let picture: PictureInfo
     let city: UInt32
     let cityName: String
     let hp: Int
     let fighter: Bool
+    let healAmount: Int?
+    let healing: Bool
     let status: String
-    /// A Fighter's guard and reach; nil for other aircraft.
+    /// A Fighter's Air Superiority range; nil for other aircraft.
     let reach: String?
     let unsupplied: String?
     let ordered: Bool
@@ -55,6 +58,7 @@ struct AirDisband: Decodable {
 struct AirHangarRow: Decodable {
     let id: UInt32
     let name: String
+    let picture: PictureInfo
     let hp: Int
     let status: String
     let free: Bool
@@ -93,6 +97,7 @@ struct AirUpgradeRow: Decodable {
 /// Aiming on the map (`air_aim`): the line to show, and the tapped strike's forecast.
 struct AirAimState: Decodable {
     let plane: UInt32
+    let picture: PictureInfo
     let aim: String
     let title: String
     let sub: String
@@ -117,6 +122,7 @@ struct AirLine: Decodable {
     let id: UInt32
     let city: UInt32
     let name: String
+    let picture: PictureInfo
     let hp: Int
     let status: String
 }
@@ -135,12 +141,13 @@ extension NativeGame {
     func upgradeAircraft(_ plane: UInt32, to via: String) {
         send(["m": "upgrade_aircraft", "plane": Int(plane), "to": via])
     }
-    func holdAir(_ plane: UInt32) { send(["m": "hold_air", "plane": Int(plane)]) }
+    func airHeal(_ plane: UInt32) { send(["m": "air_heal", "plane": Int(plane)]) }
+    func holdAir(_ plane: UInt32, on: Bool) { send(["m": "hold_air", "plane": Int(plane), "on": on]) }
     func cancelAirOrder(_ plane: UInt32) { send(["m": "cancel_air_order", "plane": Int(plane)]) }
     func promoteAircraft(_ plane: UInt32, _ perk: String) {
         send(["m": "promote_aircraft", "plane": Int(plane), "perk": perk])
     }
-    func disbandAircraft(_ plane: UInt32) { send(["m": "disband_aircraft", "plane": Int(plane)]) }
+    func disbandAircraft(_ plane: UInt32) { send(["m": "disband_aircraft", "plane": Int(plane), "on": true]) }
 }
 
 /// What the player picked on the page, waiting for the button bottom right.
@@ -180,6 +187,32 @@ struct AirWingPageView: View {
             onBack: { game.closePage() }
         ) {
             status
+            if page.fighter && !page.ordered {
+                Text("Air Superiority lasts until damaged. Fighters duel one on one over Bomber targets. Each free defender can stop one Bomber without taking damage.")
+                    .font(Atlas.body(13))
+                    .foregroundColor(Atlas.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let amount = page.healAmount {
+                Button {
+                    game.airHeal(page.plane)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Heal +\(amount) health")
+                            .font(Atlas.strong(16))
+                            .foregroundColor(Atlas.ink)
+                        Text(page.fighter ? "Pause Air Superiority until fully healed." : "Rest in the hangar until fully healed.")
+                            .font(Atlas.body(13))
+                            .foregroundColor(Atlas.muted)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowStyle())
+                .disabled(over)
+                .rowGroup()
+            }
             // A waiting promotion first: it is free and never takes its order.
             if let promotion = page.promotion { promotionCard(promotion) }
             if page.hangar.count > 1 { hangar }
@@ -238,17 +271,18 @@ struct AirWingPageView: View {
         if draft != nil || perkPicked != nil {
             EmptyView()
         } else if page.ordered {
-            Button("Cancel order") { game.cancelAirOrder(page.plane) }
+            Button(page.healing && page.fighter ? "Resume" : "Cancel order") { game.cancelAirOrder(page.plane) }
+                .accessibilityLabel(page.healing && page.fighter ? "Resume Air Superiority" : "Cancel order")
                 .buttonStyle(AtlasButtonStyle())
                 .disabled(over)
         } else if page.held, choice == nil, let hold = page.holdLabel {
             // "Undo" fits beside "Back to the map" at 320 pt; VoiceOver hears what it undoes.
-            Button("Undo") { game.holdAir(page.plane) }
+            Button("Undo") { game.holdAir(page.plane, on: !page.held) }
                 .accessibilityLabel("Undo \(hold)")
                 .buttonStyle(AtlasButtonStyle())
                 .disabled(over)
         } else if chosen != nil, !page.held, let hold = page.holdLabel {
-            Button(hold) { game.holdAir(page.plane) }
+            Button(hold) { game.holdAir(page.plane, on: !page.held) }
                 .buttonStyle(AtlasButtonStyle())
                 .disabled(over)
         }
@@ -289,7 +323,7 @@ struct AirWingPageView: View {
             .disabled(over)
         } else if let hold = page.holdLabel {
             Button {
-                game.holdAir(page.plane)
+                game.holdAir(page.plane, on: !page.held)
             } label: {
                 Text(hold).lineLimit(1).frame(minWidth: hasQuiet ? nil : 132)
             }
@@ -320,30 +354,33 @@ struct AirWingPageView: View {
     // MARK: Sections
 
     private var status: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(page.status)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(Atlas.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Meter(value: page.hp, max: 100, colour: Atlas.health(Double(page.hp) / 100))
-                    .frame(width: 80)
-                Text("Health \(page.hp)")
-                    .font(Atlas.number(13))
-                    .foregroundColor(Atlas.muted)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Health \(page.hp)")
-            if let reach = page.reach {
-                Text(reach)
-                    .font(Atlas.body(13))
-                    .foregroundColor(Atlas.muted)
+        HStack(alignment: .top, spacing: 12) {
+            GamePicture(page.picture, size: 60, frame: .plain)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(page.status)
+                    .font(Atlas.strong(16))
+                    .foregroundColor(Atlas.ink)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            if let unsupplied = page.unsupplied {
-                Text(unsupplied)
-                    .font(Atlas.body(13))
-                    .foregroundColor(Atlas.bad)
+                HStack(spacing: 8) {
+                    Meter(value: page.hp, max: 100, colour: Atlas.health(Double(page.hp) / 100))
+                        .frame(width: 80)
+                    Text("Health \(page.hp)")
+                        .font(Atlas.number(13))
+                        .foregroundColor(Atlas.muted)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Health \(page.hp)")
+                if let reach = page.reach {
+                    Text(reach)
+                        .font(Atlas.body(13))
+                        .foregroundColor(Atlas.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let unsupplied = page.unsupplied {
+                    Text(unsupplied)
+                        .font(Atlas.body(13))
+                        .foregroundColor(Atlas.bad)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -353,7 +390,7 @@ struct AirWingPageView: View {
     private func promotionCard(_ promotion: AirPromotion) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Ready for a promotion")
-                .font(.system(size: 16, weight: .semibold))
+                .font(Atlas.strong(16))
                 .foregroundColor(Atlas.ink)
             PerkCards(choices: promotion.choices, picked: Binding(
                 get: { perkPicked },
@@ -430,14 +467,14 @@ struct AirWingPageView: View {
                     if index > 0 { RowSeparator() }
                     if row.id == page.plane {
                         // The aircraft this page is about: a plain row, not a button.
-                        AirRowLabel(title: row.name, mark: " · this aircraft", sub: row.status,
+                        AirRowLabel(picture: row.picture, title: row.name, mark: " · this aircraft", sub: row.status,
                                     trailing: "Health \(row.hp)", chosen: false, dim: false)
                             .accessibilityElement(children: .combine)
                     } else {
                         Button {
                             game.openAir(row.id)
                         } label: {
-                            AirRowLabel(title: row.name, sub: row.status, trailing: "Health \(row.hp)",
+                            AirRowLabel(picture: row.picture, title: row.name, sub: row.status, trailing: "Health \(row.hp)",
                                         chosen: false, dim: false)
                         }
                         .buttonStyle(RowStyle())
@@ -464,6 +501,10 @@ struct AirWingPageView: View {
                     .foregroundColor(Atlas.muted)
             }
             if !page.targets.isEmpty {
+                Text("Damage assumes the strike gets through. Enemy Fighters may intercept.")
+                    .font(Atlas.body(13))
+                    .foregroundColor(Atlas.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 0) {
                     ForEach(Array(page.targets.enumerated()), id: \.offset) { index, row in
                         if index > 0 { RowSeparator() }
@@ -580,6 +621,8 @@ struct AirWingPageView: View {
 
 /// A row on the air wing page: what, a line under it, a figure on the right; the chosen row is outlined in ink.
 private struct AirRowLabel: View {
+    /// An aircraft's painting, drawn whole (a round crop cuts its wings); nil on a row about anything else.
+    var picture: PictureInfo? = nil
     let title: String
     /// A muted note after the title (" · this aircraft").
     var mark: String? = nil
@@ -592,6 +635,7 @@ private struct AirRowLabel: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
+            if let picture { GamePicture(picture, size: 40, frame: .plain) }
             VStack(alignment: .leading, spacing: 2) {
                 (Text(title).foregroundColor(dim ? Atlas.muted : Atlas.ink)
                     + Text(mark ?? "").foregroundColor(Atlas.muted))
@@ -626,7 +670,8 @@ struct AirAimBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 8) {
+                GamePicture(aim.picture, size: 40, frame: .plain)
                 Text(aim.title)
                     .font(Atlas.title(22))
                     .foregroundColor(Atlas.ink)
@@ -650,7 +695,7 @@ struct AirAimBar: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Health \(t.defenderHp) to \(t.defenderHpAfter)")
                 }
-                Text(t.intercept ?? (t.safe ? "\(t.note ?? "It can't hit back") · tap the target again" : "Tap the target again to strike"))
+                Text(t.intercept ?? (t.safe ? "\(t.note ?? "Enemy Fighters may intercept") · tap the target again" : "Tap the target again to strike"))
                     .font(Atlas.body(13))
                     .foregroundColor(t.intercept == nil ? Atlas.muted : Atlas.bad)
                     .fixedSize(horizontal: false, vertical: true)
@@ -697,7 +742,7 @@ struct AirCitySection: View {
                             game.openAir(plane.id)
                         } label: {
                             HStack(spacing: 8) {
-                                AirRowLabel(title: plane.name, sub: plane.status, trailing: "Health \(plane.hp)",
+                                AirRowLabel(picture: plane.picture, title: plane.name, sub: plane.status, trailing: "Health \(plane.hp)",
                                             chosen: false, dim: false)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .semibold))

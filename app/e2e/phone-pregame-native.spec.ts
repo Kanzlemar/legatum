@@ -181,7 +181,9 @@ for (const size of SIZES) test.describe(`phone before the map at ${size.width}×
     await roster.locator('[data-testid="roster-tile"][data-faction="Russia"]').tap();
     const pager = page.getByTestId('faction-pager');
     await expect(pager).toBeVisible();
-    await expect(pager.locator('.m-pager-seat')).toHaveText('Choose an opponent');
+    await expect(pager).toHaveAccessibleName('Choose an opponent');
+    // Only Back lies over the painting: a chip beside it covered a face on most cards.
+    await expect(pager.locator('.m-pager-top > *')).toHaveCount(1);
     await expect(pager.getByTestId('pager-play')).toHaveText('Choose Russia');
     await expect(pager.getByRole('tablist')).toHaveCount(0);
     await pager.getByRole('button', { name: 'Back' }).tap();
@@ -206,6 +208,16 @@ for (const size of SIZES) test.describe(`phone before the map at ${size.width}×
     await expect(rules.locator('h1')).not.toHaveText('How to Play');
     await rules.getByRole('button', { name: 'Back' }).tap();
     await expect(rules).toHaveCount(0);
+    await expect(pager).toHaveAttribute('data-faction', 'Switzerland');
+    // Every people's card shows all its words above the button: nothing is left to scroll (India ran 16 px over at 320x568).
+    for (let seen = new Set<string>(); ;) {
+      const f = (await pager.getAttribute('data-faction'))!;
+      if (seen.has(f)) break;
+      seen.add(f);
+      expect(await pager.locator('.m-pager-read').evaluate((el) => el.scrollHeight - el.clientHeight), `${f}'s card scrolls`).toBeLessThanOrEqual(0);
+      await pager.getByRole('button', { name: 'Back' }).press('ArrowRight');
+      await expect(pager).not.toHaveAttribute('data-faction', f);
+    }
     await expect(pager).toHaveAttribute('data-faction', 'Switzerland');
     await pager.getByTestId('pager-play').tap();
     await expect(oppPage).toBeVisible();
@@ -304,6 +316,14 @@ for (const size of SIZES) test.describe(`phone before the map at ${size.width}×
     await settings.getByTestId('settings-sound').tap();
     await settings.getByRole('button', { name: 'Close settings' }).tap();
     await expect(settings).toHaveCount(0);
+    // It gives the focus back to the gear, and Escape closes it too.
+    const gear = page.getByRole('button', { name: 'Settings' });
+    await expect(gear).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(settings).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settings).toHaveCount(0);
+    await expect(gear).toBeFocused();
 
     // How to Play: the contents as rows, each chapter a page of the Guide's own text.
     await page.getByRole('button', { name: 'How to Play' }).tap();
@@ -418,6 +438,16 @@ for (const size of SIZES) test.describe(`phone before the map at ${size.width}×
     await show(1, true);
     await expect(roomPage.getByTestId('room-ready')).toHaveClass(/quiet/);
     expect(await filled(page)).toBe(0);
+
+    // A player who dropped out keeps the seat, and the row says so whole, in the seat list's words.
+    await page.evaluate(() => {
+      const g = (window as unknown as GameWindow).legatum, room = g.getState().staging!;
+      const away = { name: 'Bartholomew of the Hills', faction: 'India', ready: false, connected: false, is_host: false };
+      g.setState({ staging: { ...room, occupants: room.occupants.map((o, i) => (i === 2 ? away : o)) as never } });
+    });
+    await expect(roomPage.getByTestId('room-seat').nth(2)).toContainText('Bartholomew of the Hills · not connected');
+    await fits(page);
+    await snap(page, 'room-away');
 
     // The host's room before it opens online: every seat a row, the settings a row that opens a sheet.
     // The guest's room client goes first, or its retries would clear the room staged below.

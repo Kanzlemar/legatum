@@ -4,6 +4,7 @@
 
 use crate::geom::{self, HEX_SIZE};
 use crate::palette::{self, Rgba};
+use legatum_client::diplomacy::people_hidden;
 use legatum_core::hex::Hex;
 use legatum_core::types::{Faction, PlayerId};
 use legatum_core::view::PlayerView;
@@ -60,13 +61,28 @@ impl Mesh {
 
     /// A regular polygon of `sides` around `c`, first corner at `start` radians.
     pub fn regular(&mut self, c: [f32; 2], radius: f32, sides: usize, start: f32, color: Rgba) {
-        let pts: Vec<[f32; 2]> = (0..sides)
-            .map(|i| {
-                let a = start + i as f32 * std::f32::consts::TAU / sides as f32;
-                [c[0] + radius * a.cos(), c[1] + radius * a.sin()]
-            })
-            .collect();
-        self.polygon(&pts, color);
+        if sides == 0 {
+            return;
+        }
+        let b = self.base();
+        let style = self.style;
+        let sides_f = sides as f32;
+        self.vertices.reserve(sides);
+        for i in 0..sides {
+            let a = start + i as f32 * std::f32::consts::TAU / sides_f;
+            let (s, co) = a.sin_cos();
+            self.vertices.push(Vertex {
+                pos: [c[0] + radius * co, c[1] + radius * s],
+                color,
+                uv: [0.0; 2],
+                style,
+            });
+        }
+        let tris = sides.saturating_sub(2);
+        self.indices.reserve(tris * 3);
+        for i in 1..sides.saturating_sub(1) as u32 {
+            self.indices.extend([b, b + i, b + i + 1]);
+        }
     }
 
     pub fn circle(&mut self, c: [f32; 2], radius: f32, color: Rgba) {
@@ -146,6 +162,9 @@ impl Owners {
         let mut by_id = vec![palette::UNKNOWN_OWNER; 256];
         for (&(id, _), c) in players.iter().zip(colors) {
             by_id[id as usize] = c;
+        }
+        for p in view.players.iter().filter(|p| people_hidden(view, p)) {
+            by_id[p.id.0 as usize] = palette::UNKNOWN_OWNER;
         }
         by_id[PlayerId::BARBARIAN.0 as usize] = palette::BARBARIAN;
         Owners(by_id)

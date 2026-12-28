@@ -51,6 +51,7 @@ struct DealKindChip: Decodable {
 
 struct DealSide: Decodable {
     let title: String
+    let factions: [String]
     let terms: [DealTerm]
     let note: String?
     let add: [DealAddChip]
@@ -182,21 +183,31 @@ private func toneColour(_ tone: String) -> Color {
 
 // MARK: Shared parts
 
-/// A queued order's trace: a check, what is happening in the present tense (short), its terms under it, and × to
-/// cancel it, labelled. `spoken` is the whole sentence for VoiceOver when the line is shortened.
+/// A queued order's trace: a check (an alert mark when it `lapses`), what is happening in the present tense (short),
+/// its terms under it, and × to cancel it, labelled. `spoken` is the whole sentence for VoiceOver when the line is
+/// shortened.
 struct QueuedTrace: View {
     let text: String
     var detail: String? = nil
     var spoken: String? = nil
+    /// The ×'s VoiceOver label when "Cancel: " and the text would not name what it cancels.
+    var cancelSpoken: String? = nil
+    /// The order will do nothing: an alert mark instead of the check.
+    var lapses = false
     let cancel: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "checkmark")
-                    .font(Atlas.title(13))
-                    .foregroundColor(Atlas.good)
-                    .accessibilityHidden(true)
+                if lapses {
+                    GameIcon(name: "ui-alert", size: 16)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "checkmark")
+                        .font(Atlas.title(13))
+                        .foregroundColor(Atlas.good)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)
                         .font(Atlas.title(14))
@@ -220,7 +231,7 @@ struct QueuedTrace: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Cancel: \(text)")
+            .accessibilityLabel(cancelSpoken ?? "Cancel: \(text)")
         }
     }
 }
@@ -239,7 +250,7 @@ struct DealNote: View {
     }
 }
 
-/// A filled dock button's label: the same minimum width on every page.
+/// A filled dock button's label: the same minimum width on every page where it stands alone.
 private struct DealDockLabel: View {
     let text: String
 
@@ -329,7 +340,11 @@ struct DealPageView: View {
 
     private func sideView(_ side: DealSide, mine: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeading(title: side.title)
+            HStack(spacing: 8) {
+                // By place: two empires of a team can be the same people.
+                ForEach(Array(side.factions.enumerated()), id: \.offset) { PeoplePortrait(faction: $0.element, size: 28) }
+                SectionHeading(title: side.title)
+            }
             VStack(spacing: 0) {
                 if side.terms.isEmpty {
                     Text("Nothing yet.")
@@ -432,7 +447,7 @@ struct DealPageView: View {
                 DealNote(text: notice, colour: Atlas.bad)
             }
             if let verdict = page.verdict {
-                (Text(verdict.strong.map { "\($0) " } ?? "").bold() + Text(verdict.text))
+                (Text(verdict.strong.map { "\($0) " } ?? "").font(Atlas.strong(14)) + Text(verdict.text))
                     .font(Atlas.body(14))
                     .foregroundColor(toneColour(verdict.tone))
                     .lineLimit(3)
@@ -475,7 +490,8 @@ struct DealPageView: View {
             guard Date().timeIntervalSince(takenAt) > 0.4 else { return }
             game.offerDeal()
         } label: {
-            if filled { DealDockLabel(text: "Offer deal") } else { Text("Offer deal") }
+            // Beside Use their price the minimum width would not fit a 320 pt screen.
+            if filled && !page.usePrice { DealDockLabel(text: "Offer deal") } else { Text("Offer deal") }
         }
         .buttonStyle(AtlasButtonStyle(filled: filled))
         .disabled(!page.offerEnabled)
@@ -615,15 +631,21 @@ struct LedgerPageView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 0) {
                 if count > 1 { pager("chevron.left", label: "Previous empire", by: -1) }
-                Text(page.name)
-                    .font(Atlas.title(19))
-                    .foregroundColor(Atlas.ink)
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
+                PeoplePortrait(faction: page.faction)
+                    .padding(.trailing, 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(page.name)
+                        .font(Atlas.title(19))
+                        .foregroundColor(Atlas.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                    // Under the name, which needs the row's width beside the portrait at 320 pt.
+                    Text("\(page.vp)/\(page.target) VP")
+                        .font(Atlas.number(16))
+                        .foregroundColor(Atlas.ink)
+                }
                 Spacer(minLength: 8)
-                Text("\(page.vp)/\(page.target) VP")
-                    .font(Atlas.number(16))
-                    .foregroundColor(Atlas.ink)
                 if count > 1 { pager("chevron.right", label: "Next empire", by: 1) }
             }
             Meter(value: page.vp, max: page.target, colour: Atlas.ink)
@@ -671,7 +693,8 @@ struct LedgerPageView: View {
                     .foregroundColor(line.vp > 0 ? Atlas.ink : Atlas.muted)
             }
             if let p = line.progress {
-                Meter(value: p.value, max: p.target, colour: Atlas.accent)
+                // A goal of one step has nothing to measure: its line says it all.
+                if p.target > 1 { Meter(value: p.value, max: p.target, colour: Atlas.accent) }
                 Text(p.label).font(Atlas.body(12)).foregroundColor(Atlas.muted)
             }
         }

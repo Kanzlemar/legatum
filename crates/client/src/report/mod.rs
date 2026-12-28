@@ -1,6 +1,6 @@
 //! The turn report's lines: what the turn's events say to one player, in the web's words. Mirrors
 //! `app/src/format.ts` (`formatEvents`, `contextFromViews`) line for line: text, category, weight, tone, place and
-//! players. A line's expandable details, icons and colour marks are the web's own and are not ported.
+//! players, and the icon beside it. A line's expandable details and colour marks are the web's own and are not ported.
 //!
 //! An empire the player has not met is "an unknown empire" in every line, and a move the player saw only part of
 //! arrives with that end missing (`VisibleEvent`), so a line says no more than the web's.
@@ -9,15 +9,17 @@
 
 mod battle;
 mod event;
+mod icon;
 mod names;
 mod reasons;
 
+use crate::diplomacy::plural_people;
 use battle::{Battle, Target};
 use legatum_core::event_visibility::{SpatialEvent, VisibleEvent};
 use legatum_core::rules::movement::MOVE_STOPPED_PREFIX;
 use legatum_core::view::PlayerView;
 use legatum_core::{CityId, Event, Faction, Hex, PlayerId, TeamId, UnitId, UnitKind};
-pub use names::cap;
+pub use names::{UNKNOWN_EMPIRE, age_name, cap, with_the};
 use serde::Serialize;
 
 /// TS `EventCategory`.
@@ -58,6 +60,8 @@ pub struct ReportLine {
     /// 0 routine, 1 notable, 2 major.
     pub weight: u8,
     pub tone: Tone,
+    /// The icon beside it, by its web name (`icon.rs`).
+    pub icon: String,
     /// The event it tells, by its place in the turn's events; none for a city's "was attacked" line.
     #[serde(skip)]
     pub event: Option<usize>,
@@ -66,12 +70,7 @@ pub struct ReportLine {
     whole: bool,
 }
 
-fn line(category: Category, text: impl Into<String>) -> ReportLine {
-    let mut text = text.into();
-    // A line that opens with an empire not met starts with a capital, like every other.
-    if let Some(rest) = text.strip_prefix(names::UNKNOWN_EMPIRE) {
-        text = format!("An unknown empire{rest}");
-    }
+fn raw_line(category: Category, text: String) -> ReportLine {
     ReportLine {
         category,
         text,
@@ -79,9 +78,27 @@ fn line(category: Category, text: impl Into<String>) -> ReportLine {
         players: Vec::new(),
         weight: 0,
         tone: Tone::Neutral,
+        icon: icon::category_icon(category).into(),
         event: None,
         whole: false,
     }
+}
+
+fn line(category: Category, text: impl Into<String>) -> ReportLine {
+    let mut text = text.into();
+    // A line that opens with an empire's name starts with a capital: "The Celts", "An unknown empire".
+    if text.starts_with(names::UNKNOWN_EMPIRE)
+        || text.strip_prefix("the ").is_some_and(plural_people)
+    {
+        text = names::cap(&text);
+    }
+    raw_line(category, text)
+}
+
+/// Same as `line`, but preserves a player-authored literal prefix (e.g. a veteran unit name) as
+/// written without applying empire capitalization (TS `format.ts` `opts.literalPrefix`).
+fn literal_line(category: Category, text: impl Into<String>) -> ReportLine {
+    raw_line(category, text.into())
 }
 
 impl ReportLine {
@@ -115,6 +132,10 @@ impl ReportLine {
     }
     fn whole(mut self, whole: bool) -> Self {
         self.whole = whole;
+        self
+    }
+    fn icon(mut self, icon: &str) -> Self {
+        self.icon = icon.into();
         self
     }
     fn tone(mut self, tone: Tone) -> Self {
@@ -206,6 +227,9 @@ struct Ctx<'a> {
     after: &'a PlayerView,
     events: &'a [VisibleEvent],
     battles: Vec<Battle<'a>>,
+    /// True when formatting for a spectator (`observer_view` / `observer_view_for`, explicit
+    /// `format_events_watching(..., true)`, or an unseated view whose `me` is not in `players`).
+    watching: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -222,12 +246,22 @@ impl<'a> Ctx<'a> {
         std::iter::once(self.after).chain(self.before)
     }
 
-    fn me(&self) -> PlayerId {
-        self.after.me
+    /// The seated viewer's player id, or `None` when watching as a spectator.
+    fn me(&self) -> Option<PlayerId> {
+        (!self.watching).then_some(self.after.me)
     }
 
-    fn own_team(&self) -> TeamId {
-        self.after.team
+    fn is_me(&self, p: PlayerId) -> bool {
+        self.me() == Some(p)
+    }
+
+    /// The seated viewer's team id, or `None` when watching as a spectator.
+    fn own_team(&self) -> Option<TeamId> {
+        (!self.watching).then_some(self.after.team)
+    }
+
+    fn is_own_team(&self, team: TeamId) -> bool {
+        self.own_team() == Some(team)
     }
 
     fn team_players(&self, team: TeamId) -> Vec<PlayerId> {
@@ -239,14 +273,15 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
-    /// The player or a teammate.
+    /// The player or a teammate (always false while watching).
     fn mine(&self, p: PlayerId) -> bool {
-        p == self.me()
-            || self
-                .after
-                .players
-                .iter()
-                .any(|q| q.id == p && q.team == self.own_team())
+        self.is_me(p)
+            || self.own_team().is_some_and(|team| {
+                self.after
+                    .players
+                    .iter()
+                    .any(|q| q.id == p && q.team == team)
+            })
     }
 
     /// Good (or bad) news when it is the player's side's, neutral otherwise.
@@ -265,6 +300,17 @@ impl<'a> Ctx<'a> {
             .iter()
             .find(|q| q.id == p && !crate::diplomacy::unmet_team(self.after, q.team))
             .map(|q| q.faction)
+    }
+
+    /// Whether the seat has met no empire of this people, though one plays.
+    fn unmet_faction(&self, faction: Faction) -> bool {
+        let mut theirs = self
+            .after
+            .players
+            .iter()
+            .filter(|q| q.faction == faction)
+            .peekable();
+        theirs.peek().is_some() && theirs.all(|q| crate::diplomacy::unmet_team(self.after, q.team))
     }
 
     fn unit_kind(&self, id: UnitId) -> Option<UnitKind> {
@@ -315,10 +361,11 @@ impl<'a> Ctx<'a> {
 
     /// The player's own city on this tile: a move into it was support.
     fn own_city_at(&self, h: Hex) -> Option<&'a str> {
+        let me = self.me()?;
         self.after
             .cities
             .iter()
-            .find(|c| c.owner == self.me() && c.pos == h)
+            .find(|c| c.owner == me && c.pos == h)
             .map(|c| c.name.as_str())
     }
 
@@ -329,10 +376,12 @@ impl<'a> Ctx<'a> {
 
     /// Whether the player's team had or has an Alliance with `team`.
     fn allied(&self, team: TeamId) -> bool {
+        let Some(own) = self.own_team() else {
+            return false;
+        };
         self.views().any(|v| {
             v.diplomacy.relations.iter().any(|r| {
-                r.state == legatum_core::diplomacy::RelationState::Alliance
-                    && r.between(self.own_team(), team)
+                r.state == legatum_core::diplomacy::RelationState::Alliance && r.between(own, team)
             })
         })
     }
@@ -353,16 +402,37 @@ fn kind_in(view: &PlayerView, id: UnitId) -> Option<UnitKind> {
 
 /// TS `formatEvents`: the turn's lines, in the order it happened, own cities attacked first. `before` is the
 /// player's view as the turn was planned, when there is one; `after` the view now.
+///
+/// Real observer views (`observer_view` / `observer_view_for`, where `after.observer` is true) and
+/// unseated views automatically enable watching mode (`format_events_watching`).
 pub fn format_events(
     before: Option<&PlayerView>,
     after: &PlayerView,
     events: &[VisibleEvent],
 ) -> Vec<ReportLine> {
+    format_events_watching(before, after, events, after.observer)
+}
+
+/// Same as [`format_events`], with explicit `watching` intent.
+/// When `watching` is true (or `after.observer` is true, or `after.me` is not a seat in
+/// `after.players`), seated-viewer identity is suppressed so player-relative lines (including
+/// `WonderRaceLost` refunds) name every empire — including the anchor seat — instead of `"You"`,
+/// and every line has [`Tone::Neutral`]. Full TS `watcherLine` rewrites for inherently
+/// second-person lines such as `SupplyShortage` are not ported here yet.
+pub fn format_events_watching(
+    before: Option<&PlayerView>,
+    after: &PlayerView,
+    events: &[VisibleEvent],
+    watching: bool,
+) -> Vec<ReportLine> {
+    let seated = after.players.iter().any(|p| p.id == after.me);
+    let watching = watching || after.observer || !seated;
     let ctx = Ctx {
         before,
         after,
         events,
         battles: battle::battles(events),
+        watching,
     };
     let mut out = battle::siege_lines(&ctx);
     let assaults = battle::combined_assaults(&ctx);
@@ -385,7 +455,12 @@ pub fn format_events(
                 let taken = matches!(target, Target::City(c) if ctx.captured(c));
                 (g[0].i == i && !taken).then(|| battle::assault_line(&ctx, g))
             } else {
-                Some(battle::battle_line(&ctx, b))
+                let l = battle::battle_line(&ctx, b);
+                Some(l.icon(if b.ranged {
+                    "unit-archer"
+                } else {
+                    "unit-spearman"
+                }))
             }
         } else if let Some(s) = step(e) {
             let known = moved.iter().position(|(unit, ..)| *unit == s.unit);
@@ -410,12 +485,16 @@ pub fn format_events(
         } else if let Some(b) = block(e) {
             Some(event::blocked_line(&ctx, &b))
         } else if let VisibleEvent::Complete(e) = e {
-            event::event_line(&ctx, i, e)
+            event::event_line(&ctx, i, e).map(|l| match icon::event_icon(&ctx, e) {
+                Some(icon) => ReportLine { icon, ..l },
+                None => l,
+            })
         } else {
             None
         };
         out.extend(l.map(|l| ReportLine {
             event: Some(i),
+            tone: if watching { Tone::Neutral } else { l.tone },
             ..l
         }));
     }
@@ -510,4 +589,43 @@ fn folded(
         }
         _ => false,
     }
+}
+
+/// The supply tip's words (`crate::supply`).
+pub use names::{plural_unit, thousands, with_article};
+
+/// TS `wonderRace.ts::wonderLostRefund`: what a lost wonder race gave back, none when nothing had been put into it.
+/// `faction` is the city owner's: Egypt builds with Food.
+pub fn wonder_lost_refund(
+    production: i32,
+    gold: i32,
+    city: &str,
+    faction: Option<Faction>,
+) -> Option<String> {
+    wonder_lost_refund_for(production, gold, city, faction, None)
+}
+
+/// Same as `wonder_lost_refund`, naming `recipient` (capitalized, e.g. `"The Mongols"`) instead of
+/// `"You"`: a teammate's city, or any city in a watcher's view (TS `wonderRace.ts::wonderLostRefund`).
+pub(crate) fn wonder_lost_refund_for(
+    production: i32,
+    gold: i32,
+    city: &str,
+    faction: Option<Faction>,
+    recipient: Option<&str>,
+) -> Option<String> {
+    if production <= 0 {
+        return None;
+    }
+    let spent = format!(
+        "{} {} {city} had put into it",
+        thousands(production),
+        crate::city::cost_yield(faction)
+    );
+    Some(if gold > 0 {
+        let who = recipient.map_or_else(|| "You".into(), names::cap);
+        format!("{who} got {} Gold back, half the {spent}.", thousands(gold))
+    } else {
+        format!("The {spent} is lost.")
+    })
 }

@@ -1,14 +1,26 @@
 // The unit action panel's five common states, served from the real build and core view.
+import { mkdir } from 'node:fs/promises';
+import type { Locator } from '@playwright/test';
 import { test, expect } from '../fixtures';
+import { openGame } from '../autosave';
 import { showMapOptions } from '../overlayHelpers';
 import { coreFixture } from '../../src/test/coreFixture';
+import { citiesFixture } from '../../src/test/citiesFixture';
 import { improvementCity } from '../../src/test/improvementsFixture';
+import { wallsFixture } from '../../src/test/wallsFixture';
 import { spawnUnit, refreshVision } from '../../src/test/fixtureEngine';
 import { ring, tileIndex } from '../../src/hex';
 import { callToArmsCoreSave } from '../../src/test/allianceFixture';
+import type { VeteranPerk } from '../../src/types';
 import { SIZES, loadFixture, selectThing, shot, expectReasonsFit, type GameWindow } from './helpers';
 
 const cases = ['fresh', 'upgrade-available', 'resource-blocked', 'siege-available', 'aircraft', 'aircraft-upgrade'] as const;
+/** The perks each kind has taken by its second and third promotion (core `promotion::tier_choices`). */
+const LADDERS: Record<string, VeteranPerk[]> = {
+  Spearman: ['Bulwark', 'HoldTheLine'], Archer: ['Volley', 'Overwatch'], Horseman: ['Charge', 'HeavyArmour'], Fighter: ['Dogfighter', 'PrecisionBombing'],
+};
+const TIER_XP = [16, 46, 90];
+const overflow = (panel: Locator) => panel.locator('.unit-panel-body').evaluate((body) => body.scrollHeight - body.clientHeight);
 const baseline = process.env.UNIT_PANEL_BASELINE === '1';
 for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
   test.use({ viewport: { width: size.width, height: size.height } });
@@ -170,6 +182,84 @@ for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
       await expect.poll(() => page.evaluate(() => (window as unknown as GameWindow).legatum.getState().orders[0].some((o) => o.type === 'SkipUnit'))).toBe(true);
     }
   });
+  // A promotion waiting is the panel's tallest state: the picker stands above the orders, and all Iron is in use.
+  for (const [kind, ladder] of Object.entries(LADDERS)) test(`promotion waiting: ${kind}`, async ({ page }) => {
+    for (const tier of [1, 2, 3]) {
+      const s = improvementCity({ techs: ['Mathematics', 'IronWorking'] });
+      s.players[0].faction = 'Sparta';
+      s.units = s.units.filter((u) => u.owner !== 0);
+      const at = ring(s.cities[0].pos, 1);
+      const promoted = { xp: TIER_XP[tier - 1], promotions: ladder.slice(0, tier - 1) };
+      const unit = kind === 'Fighter' ? null : Object.assign(spawnUnit(s, 0, kind as 'Spearman', at[1], false), promoted);
+      for (const pos of [at[2], at[4]]) spawnUnit(s, 0, 'Phalangite', pos, false);
+      refreshVision(s);
+      let save = coreFixture(s);
+      if (!unit) save = save.replace(/"next_unit_id":\d+/, '"next_unit_id":901')
+        .replace(/^\{/, `{"aircraft":[${JSON.stringify({ id: 900, kind, city: s.cities[0].id, hp: 100, ...promoted })}],`);
+      await loadFixture(page, save, s.turn);
+      if (unit) await selectThing(page, 'unit', unit.id);
+      else await page.evaluate(() => {
+        const st = (window as unknown as GameWindow).legatum.getState();
+        st.set({ techOpen: false }); st.select({ kind: 'air', id: 900 }, true);
+      });
+      const panel = page.locator('.unit-panel');
+      await expect(panel.getByTestId('veteran-promotion-picker')).toContainText(`Tier ${tier}`);
+      await expectReasonsFit(page);
+      await page.mouse.move(20, 25);
+      await shot(page, size, `promotion-${kind.toLowerCase()}-${tier}`);
+      const fit = await panel.evaluate((el) => {
+        const body = el.querySelector('.unit-panel-body')!, head = el.querySelector('.up-head')!;
+        return { body: body.scrollHeight - body.clientHeight, head: head.scrollHeight - head.clientHeight, width: el.scrollWidth - el.clientWidth,
+          parts: [...el.querySelectorAll('.up-head, .up-stats, .actions > *, .up-hints')].map((e) => `${e.className} ${Math.round(e.getBoundingClientRect().height)}`) };
+      });
+      // Move, Auto-explore and Ranged Attack share a row while their labels fit. With a longer label none is cut, runs past
+      // the body or under its neighbour: the last button takes a row of its own.
+      const crowded = () => panel.evaluate((el) => {
+        const body = el.querySelector('.unit-panel-body')!;
+        const row = [...el.querySelectorAll('.unit-movement-actions .act')].map((b) => ({ text: b.textContent, box: b.getBoundingClientRect(), cut: b.scrollWidth > b.clientWidth + 1 }));
+        const bad = row.filter((b, i) => b.cut || b.box.right > body.getBoundingClientRect().right - 11 || (i > 0 && b.box.left < row[i - 1].box.right - 0.5 && b.box.top < row[i - 1].box.bottom - 0.5)).map((b) => b.text);
+        return body.scrollWidth > body.clientWidth + 1 ? [...bad, 'the body scrolls sideways'] : bad;
+      });
+      expect.soft(await crowded(), `${kind} tier ${tier}: the Move row at rest`).toEqual([]);
+      if (kind === 'Archer' && tier === 1) for (const label of ['Move', 'Ranged Attack', 'Auto-explore']) {
+        await panel.locator('.unit-movement-actions .act', { hasText: label }).click();
+        await page.mouse.move(20, 25);
+        expect.soft(await crowded(), `the Move row after ${label}`).toEqual([]);
+        expect.soft(await overflow(panel), `the panel fits after ${label}`).toBeLessThanOrEqual(1);
+        await shot(page, size, `promotion-archer-1-${label.split(' ')[0].toLowerCase()}`);
+        if (label !== 'Auto-explore') await page.keyboard.press('Escape');
+      }
+      for (const over of ['body', 'head', 'width'] as const) expect.soft(fit[over], `${kind} tier ${tier} ${over} fits (${JSON.stringify(fit)})`).toBeLessThanOrEqual(1);
+    }
+  });
+  // A damaged unit adds Heal: in a short window its three idle orders share one row.
+  for (const [kind, short] of [['Spearman', 'Iron'], ['Archer', 'Iron'], ['Spearman', 'Gold']] as const) test(`promotion waiting: damaged ${kind}, short of ${short}`, async ({ page }) => {
+    const s = improvementCity({ techs: ['Mathematics', 'IronWorking'] });
+    s.players[0].faction = 'Sparta';
+    s.units = s.units.filter((u) => u.owner !== 0);
+    const at = ring(s.cities[0].pos, 1);
+    const unit = Object.assign(spawnUnit(s, 0, kind, at[1], false), { hp: 60, xp: TIER_XP[0] });
+    if (short === 'Gold') s.players[0].gold = 0;
+    else for (const pos of [at[2], at[4]]) spawnUnit(s, 0, 'Phalangite', pos, false);
+    refreshVision(s);
+    await loadFixture(page, coreFixture(s), s.turn);
+    await selectThing(page, 'unit', unit.id);
+    const panel = page.locator('.unit-panel');
+    await expect(panel.getByTestId('veteran-promotion-picker')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Heal' })).toBeVisible();
+    await expectReasonsFit(page);
+    await page.mouse.move(20, 25);
+    await shot(page, size, `promotion-damaged-${kind.toLowerCase()}${short === 'Gold' ? '-gold' : ''}`);
+    const fit = await panel.evaluate((el) => {
+      const body = el.querySelector('.unit-panel-body')!;
+      const orders = [...el.querySelectorAll<HTMLElement>('.unit-orders .act-pair .act')];
+      return { body: body.scrollHeight - body.clientHeight, rows: new Set(orders.map((b) => Math.round(b.getBoundingClientRect().top))).size,
+        clipped: orders.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent) };
+    });
+    expect(fit.clipped).toEqual([]);
+    if (size.height === 600) expect(fit.rows, 'Fortify, Heal and Skip share a row').toBe(1);
+    expect(fit.body, `a damaged unit fits (${JSON.stringify(fit)})`).toBeLessThanOrEqual(1);
+  });
   test('queued Siege and aircraft upgrades reduce the next land upgrade treasury', async ({ page }) => {
     const s = improvementCity({ techs: ['Mathematics', 'IronWorking', 'Feudalism', 'Electricity', 'AutonomousSystems', 'JetEngines', 'StealthTechnology'] });
     s.units = s.units.filter((u) => u.owner !== 0);
@@ -198,10 +288,10 @@ for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
     });
     expect(amounts.errors).toEqual([]);
     expect(amounts.orders.map((o) => o.type)).toEqual(['UpgradeSiege', 'UpgradeAircraft']);
-    await expect(page.locator('.gold-stat [data-celebration-counter="gold"]')).toContainText(String(amounts.reduced));
+    await expect(page.locator('.gold-stat [data-celebration-counter="gold"]')).toContainText(amounts.reduced.toLocaleString('en-US'));
     const row = page.locator('.unit-panel .improve-row').filter({ hasText: 'Upgrade to' });
     await row.getByRole('button', { name: 'Show explanation' }).click();
-    await expect(page.locator('.tip-bubble.tip-pinned')).toContainText(`Treasury: ${amounts.reduced} Gold`);
+    await expect(page.locator('.tip-bubble.tip-pinned')).toContainText(`Treasury: ${amounts.reduced.toLocaleString('en-US')} Gold`);
     await page.mouse.move(5, size.height / 2);
     await shot(page, size, 'queued-siege-air-next-upgrade');
   });
@@ -238,9 +328,136 @@ for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
     await page.mouse.move(size.width / 2, 5);
     await shot(page, size, 'call-to-arms-unit');
     await answer.click();
-    await expect(page.locator('.call-card')).toBeVisible();
-    await page.locator('.call-card').getByRole('button', { name: 'Decline', exact: true }).click();
-    await expect(page.locator('.call-card')).toHaveCount(0);
+    await page.getByTestId('answer-call').getByTestId('answer-decline').click();
+    await expect(page.getByTestId('answer-call')).toHaveCount(0);
+  });
+
+  test('sorts, upgrades, centers and prevents observer edits', async ({ page }) => {
+    const f = citiesFixture('India');
+    f.players[0].techs.push('Mathematics', 'IronWorking');
+    f.players[0].gold = 150;
+    const city = f.cities.find((c) => c.owner === 0)!;
+    f.resource![tileIndex(city.pos, f.width, f.height)] = 'Iron';
+    spawnUnit(f, 0, 'Spearman', city.pos, false);
+    const second = f.cities.filter((c) => c.owner === 0)[1];
+    spawnUnit(f, 0, 'Archer', second.pos, false);
+    f.units.at(-1)!.hp = 60;
+    refreshVision(f);
+    await openGame(page, coreFixture(f), { turn: 2 });
+    await page.getByTestId('cities-button').click();
+    await page.getByRole('button', { name: 'Army', exact: true }).click();
+    const sheet = page.getByTestId('cities-overview');
+    await expect(page.getByTestId('army-row')).toHaveCount(3);
+    await sheet.getByRole('button', { name: /^Health/ }).click();
+    await expect(page.getByTestId('army-row').first()).toContainText('60/100');
+    const box = (await sheet.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+    expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.mouse.move(size.width - 2, size.height - 2);
+    await page.evaluate(() => document.fonts.ready);
+    await mkdir('test-results/army-overview', { recursive: true });
+    await page.screenshot({ path: `test-results/army-overview/${size.width}.png`, animations: 'disabled' });
+    const upgrade = sheet.getByRole('button', { name: 'Upgrade to Phalangite', exact: true });
+    await expect(upgrade).toBeEnabled();
+    await upgrade.click();
+    await expect(sheet).toContainText('Upgrade queued');
+    const pending = await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().orders[0]);
+    expect(pending.some((o) => o.type === 'UpgradeUnit')).toBe(true);
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.setState({ humans: [] }));
+    await expect(sheet).toContainText('Observation only');
+    for (const button of await sheet.locator('.army-upgrades button').all()) await expect(button).toBeDisabled();
+    await page.evaluate(() => {
+      const store = (window as unknown as GameWindow).legatum;
+      const v = structuredClone(store.getState().views![0]);
+      const scout = v.units.find((u) => u.kind === 'Scout')!;
+      for (let i = 0; i < 24; i++) v.units.push({ ...scout, id: 800 + i });
+      store.setState({ views: [v] });
+    });
+    await expect(page.getByTestId('army-row')).toHaveCount(27);
+    const scroller = sheet.locator('.co-scroll');
+    expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await page.screenshot({ path: `test-results/army-overview/${size.width}-many.png`, animations: 'disabled' });
+    await sheet.getByRole('button', { name: /^Show Archer/ }).focus();
+    await page.keyboard.press('Enter');
+    await expect(sheet).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().selection?.kind)).toBe('unit');
+  });
+
+  test('representative held cards fit and remain keyboard dismissible with reduced motion', async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const { fixture } = wallsFixture();
+    await loadFixture(page, coreFixture(fixture), fixture.turn);
+    await page.evaluate(() => {
+      const store = (window as unknown as GameWindow).legatum;
+      const view = store.getState().views![0];
+      store.setState({ reportOpen: false, report: { turn: view.turn, lines: [[]], events: [[]], hash: 'unit-tour', moments: [[
+        { id: 'keshig-tour', eventIndex: 0, tier: 'major', owner: view.me, faction: 'Mongols', partner: false, at: null, title: 'Keshig', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'keshig', kind: 'Cataphract', faction: 'Mongols' } },
+        { id: 'gaesatae-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Celts', partner: false, at: null, title: 'Gaesatae', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'gaesatae', kind: 'Phalangite', faction: 'Celts' } },
+        { id: 'musket-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Mongols', partner: false, at: null, title: 'Musketman', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'musketman', kind: 'Musketman', faction: 'Mongols' } },
+        { id: 'settler-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Mongols', partner: false, at: null, title: 'Settler', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'settler', kind: 'Settler', faction: 'Mongols' } },
+        { id: 'archer-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Rome', partner: false, at: null, title: 'Archer', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'archer', kind: 'Archer', faction: 'Rome' } },
+        { id: 'bomber-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Mongols', partner: false, at: null, title: 'Bomber', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'bomber', kind: 'Bomber', faction: 'Mongols' } },
+        { id: 'infantry-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Rome', partner: false, at: null, title: 'Infantry', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'infantry', kind: 'Infantry', faction: 'Rome' } },
+        { id: 'autonomous-armour-tour', eventIndex: 1, tier: 'major', owner: view.me, faction: 'Rome', partner: false, at: null, title: 'Autonomous Armour', effect: '', lore: '', details: [], deltas: [], unitIntro: { id: 'autonomous-armour', kind: 'AutonomousArmour', faction: 'Rome' } },
+      ]] } });
+    });
+    for (const name of ['Keshig', 'Gaesatae', 'Musketman', 'Settler', 'Archer', 'Bomber', 'Infantry', 'Autonomous Armour']) {
+      const card = page.getByTestId('unit-intro');
+      await expect(card.getByRole('heading', { name, exact: true })).toBeVisible();
+      await expect(card.locator('video')).toHaveCount(0);
+      if (name === 'Gaesatae') {
+        await expect(card).toContainText(/\+\d+ strength attacking, −\d+ defending/);
+        await expect(card).not.toContainText(/Holds ground|pike phalanx/i);
+      }
+      if (name === 'Bomber') await expect(card).not.toContainText(/moves|Movement/);
+      if (name === 'Infantry') await expect(card).toContainText('Stronger than Trench Infantry. No class bonuses for or against it.');
+      if (name === 'Autonomous Armour') await expect(card).toContainText('Armour of the Future era, stronger than the Main Battle Tank. No class bonuses for or against it.');
+      if (name === 'Archer') expect((await card.textContent())!.match(/can't hit back/g)).toHaveLength(1);
+      if (name === 'Keshig') {
+        await card.getByRole('button', { name: 'How to Play', exact: true }).click();
+        await expect(page.locator('dialog.guide[open]')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(card).toBeVisible();
+      }
+      const continueButton = card.getByRole('button', { name: /^Continue(?: Return)?$/ });
+      await expect(continueButton).toBeFocused();
+      await continueButton.scrollIntoViewIfNeeded();
+      for (const element of await card.locator('h2, p, dl, button').all()) {
+        const box = (await element.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+        expect(await element.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        expect(await element.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return [r.left + 2, r.right - 2].every(x => el.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+        })).toBe(true);
+      }
+      expect(await card.locator('h2').evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })).toBe(true);
+      const note = (await card.locator('.unit-intro-note').boundingBox())!;
+      const button = (await continueButton.boundingBox())!;
+      expect(button.y - (note.y + note.height)).toBeGreaterThanOrEqual(8);
+      expect(button.y).toBeGreaterThanOrEqual(0); expect(button.y + button.height).toBeLessThanOrEqual(size.height);
+      const help = card.getByRole('button', { name: 'How to Play', exact: true });
+      await help.hover();
+      expect(await help.evaluate(el => {
+        const luminance = (color: string) => {
+          const channels = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(n => {
+            const s = n / 255; return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+          });
+          return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+        };
+        const text = luminance(getComputedStyle(el).color);
+        const background = luminance(getComputedStyle(el.closest('.unit-intro-card')!).backgroundColor);
+        return (Math.max(text, background) + .05) / (Math.min(text, background) + .05);
+      })).toBeGreaterThanOrEqual(4.5);
+      await page.screenshot({ path: info.outputPath(`${name.toLowerCase().replace(' ', '-')}.png`), animations: 'disabled' });
+      await page.keyboard.press('Enter');
+    }
+    await expect(page.getByTestId('unit-intro')).toHaveCount(0);
   });
 
 });

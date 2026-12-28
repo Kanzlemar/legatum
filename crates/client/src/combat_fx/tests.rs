@@ -38,6 +38,7 @@ fn field(units: &[(PlayerId, UnitKind, Hex)]) -> (PlayerView, Vec<UnitId>) {
         rule_experiments: Default::default(),
         deals: false,
         blitz: false,
+        industry: false,
     };
     let mut state = game::blank_game(&setup, Map::new(40, 40, Terrain::Grassland));
     let ids = units
@@ -184,12 +185,13 @@ fn damage_cues_wait_for_their_blow_and_fade() {
     );
     let delay = |hex| plan.cue_delay.get(&hex).copied().unwrap_or(0.0);
     let at = delay(h(5, 3));
-    let shown = |t| cues_at(&cues, t, false, Some(&delay));
-    assert!(shown(at - 1.0).is_empty());
+    let shown = |t| cues_at(&cues, t, false, Some(&delay), None);
+    // Not showing: still there, unseen, so that it holds its place.
+    assert_eq!(shown(at - 1.0)[0].alpha, 0.0);
     assert_eq!(shown(at + 500.0)[0].alpha, 1.0);
-    assert!(shown(at + CUE_HOLD_MS + CUE_FADE_MS + 1.0).is_empty());
+    assert_eq!(shown(at + CUE_HOLD_MS + CUE_FADE_MS + 1.0)[0].alpha, 0.0);
     // Reduce Motion: at once, and it does not drift.
-    let still = cues_at(&cues, 0.0, true, None);
+    let still = cues_at(&cues, 0.0, true, None, None);
     assert_eq!((still[0].alpha, still[0].rise), (1.0, 0.0));
 }
 
@@ -236,7 +238,37 @@ fn our_fights_queue_with_losses_first_and_others_play_behind_them() {
 }
 
 #[test]
-fn skipping_starts_every_waiting_fight_and_frees_the_camera() {
+fn a_damage_figure_goes_when_the_next_fight_takes_the_stage() {
+    let (events, view, _) = three_fights();
+    let plan = build_combat_plan(&events, Some(&view), &view, true).unwrap();
+    let q = plan.queue.as_ref().unwrap();
+    let (first, second) = (&q.beats[0], &q.beats[1]);
+    let cues = battle_cues(&events, &view);
+    let delay = |hex| plan.cue_delay.get(&hex).copied().unwrap_or(0.0);
+    let lost = cues.iter().position(|c| c.hex == first.at).unwrap();
+    assert_eq!(plan.cue_leave(first.at), Some(second.start));
+    assert_eq!(plan.cue_leave(second.at), None, "the last fight stays");
+    let shown = |t, leave: bool| {
+        let l = |h| plan.cue_leave(h);
+        cues_at(&cues, t, false, Some(&delay), leave.then_some(&l as _))[lost].alpha
+    };
+    let landed = delay(first.at);
+    let out = second.start.max(landed + CUE_MIN_MS);
+    // However late its blow landed, it shows long enough to read.
+    assert_eq!(shown(landed + CUE_MIN_MS - 1.0, true), 1.0);
+    assert!((shown(out + CUE_LEAVE_FADE_MS / 2.0, true) - 0.5).abs() < 1e-9);
+    assert_eq!(shown(out + CUE_LEAVE_FADE_MS + 1.0, true), 0.0);
+    assert_eq!(shown(out + CUE_LEAVE_FADE_MS + 1.0, false), 1.0);
+    // Skipped: what is left plays together, so nothing goes early.
+    let skipped = plan.skipped_at(first.start + 10.0).unwrap();
+    assert_eq!(skipped.cue_leave(first.at), None);
+    // Skipped after it went: it does not come back.
+    let late = plan.skipped_at(second.start + 10.0).unwrap();
+    assert_eq!(late.cue_leave(first.at), Some(second.start));
+}
+
+#[test]
+fn skipping_starts_every_waiting_fight_and_frees_the_camera_after_them() {
     let (events, view, ids) = three_fights();
     let plan = build_combat_plan(&events, Some(&view), &view, true).unwrap();
     let first = &plan.queue.as_ref().unwrap().beats[0];
@@ -258,6 +290,15 @@ fn skipping_starts_every_waiting_fight_and_frees_the_camera() {
     assert!(launch(&skipped) < launch(&plan));
     assert_eq!(skipped.shots.len(), plan.shots.len(), "no fight is dropped");
     assert_eq!((skipped.beat(t + 1.0), skipped.queue_end()), (None, t));
+    assert_eq!(plan.camera_free(), plan.queue_end());
+    let blows = skipped.shots.iter().map(|s| s.launch + s.flight);
+    let last = blows
+        .chain(skipped.clashes.iter().map(|c| c.t))
+        .fold(t, f64::max);
+    assert!(
+        last > t && skipped.camera_free() >= last,
+        "the map stays until they have played"
+    );
     assert!(skipped.skipped_at(t).is_none());
 }
 
@@ -265,12 +306,24 @@ fn skipping_starts_every_waiting_fight_and_frees_the_camera() {
 fn many_beats_shorten_to_fit_but_never_below_the_floor() {
     let floor = BEAT_LEAD_MS + BEAT_FLOOR_MS;
     assert_eq!(
-        beat_gaps(&[3000.0, 100.0]),
+        beat_gaps(&[(3000.0, 0.0), (100.0, 0.0)]),
         [BEAT_LEAD_MS + BEAT_MAX_MS, floor]
     );
-    let many: f64 = beat_gaps(&[2500.0; 6]).iter().sum();
+    let many: f64 = beat_gaps(&[(2500.0, 3000.0); 6]).iter().sum();
     assert!((many - QUEUE_BUDGET_MS).abs() < 1e-6);
-    assert_eq!(beat_gaps(&[2500.0; 20]), [floor; 20]);
+    assert_eq!(beat_gaps(&[(2500.0, 3000.0); 20]), [floor; 20]);
+}
+
+#[test]
+fn a_fight_stays_until_its_last_figure_is_seen_while_the_budget_has_room() {
+    // Two fights: each waits for its figure.
+    let two = beat_gaps(&[(1000.0, 1500.0); 2]);
+    assert_eq!(two, [BEAT_LEAD_MS + 1500.0; 2]);
+    // Five fights of 1.0 s leave 1.0 s of the budget, shared by waits of 0.5 s each.
+    let five = beat_gaps(&[(1000.0, 1500.0); 5]);
+    assert_eq!(five, [BEAT_LEAD_MS + 1200.0; 5]);
+    // A figure seen before the fight is over adds nothing.
+    assert_eq!(beat_gaps(&[(1000.0, 900.0)]), [BEAT_LEAD_MS + 1000.0]);
 }
 
 #[test]

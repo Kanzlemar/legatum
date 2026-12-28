@@ -43,6 +43,7 @@ fn bought_plane(owner: legatum_core::PlayerId, city: CityId, kind: UnitKind) -> 
         upgrade_cost: None,
         upgrade_options: Vec::new(),
         unsupplied: None,
+        unsupplied_steel: false,
         resting_heal: Default::default(),
     }
 }
@@ -224,8 +225,7 @@ impl Planner<'_> {
             1
         };
         city.pos
-            .within(reach)
-            .into_iter()
+            .within_iter(reach)
             .filter(|h| *h != city.pos)
             .filter(|h| view.tile(*h).and_then(|t| t.move_cost()).is_some())
             .filter(|h| !view.units.iter().any(|u| u.pos == *h))
@@ -361,7 +361,7 @@ impl Planner<'_> {
                         continue;
                     }
                     let risk = if data::is_bomber(kind) {
-                        Self::interception_risk(v, city, kind, self.decisions.air_stage_read)
+                        Self::interception_risk(v, city, kind, 1)
                     } else {
                         0
                     };
@@ -475,7 +475,7 @@ impl Planner<'_> {
             .chain(cities)
             .filter(|(pos, _)| pos.distance(home.pos) <= range)
             .filter_map(|(pos, worth)| {
-                legatum_core::forecast_attack_mode(
+                legatum_core::forecast_attack_mode_quiet(
                     &sim,
                     BOUGHT_PLANE,
                     pos,
@@ -519,9 +519,7 @@ impl Planner<'_> {
         let mut best = passing
             .iter()
             .max_by_key(|c| {
-                let combat = if self.decisions.hard_purchase_scorer > 0
-                    && let ProductionItem::Unit { unit } = c.item
-                {
+                let combat = if let ProductionItem::Unit { unit } = c.item {
                     self.ctx
                         .own_cities
                         .iter()
@@ -553,7 +551,7 @@ impl Planner<'_> {
                     c.gain - c.price,
                     self.decisions.decisive_buy_min
                 ));
-                row.score = Some(c.gain - c.price);
+                row.score = Some(i64::from(c.gain - c.price));
                 self.note_option(row);
             }
         }
@@ -582,7 +580,10 @@ impl Planner<'_> {
                 .clone();
         }
         if self.decision_trace.is_some() {
-            let mut ranking: Vec<i32> = passing.iter().map(|c| c.gain - c.price).collect();
+            let mut ranking: Vec<i64> = passing
+                .iter()
+                .map(|c| i64::from(c.gain - c.price))
+                .collect();
             ranking.sort_unstable_by(|a, b| b.cmp(a));
             for c in &candidates {
                 let qualifies = c.gain - c.price >= self.decisions.decisive_buy_min;
@@ -599,7 +600,7 @@ impl Planner<'_> {
                         "considered_rejected"
                     },
                 );
-                row.score = Some(c.gain - c.price);
+                row.score = Some(i64::from(c.gain - c.price));
                 row.winner_score = ranking.first().copied();
                 row.runner_up_score = ranking.get(1).copied();
                 if !qualifies {

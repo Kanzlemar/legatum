@@ -1,5 +1,5 @@
 // Parity of the shared Rust turn report (`crates/client/src/report`, through `Game.client_call`) with `format.ts`:
-// every line's words, section, tone, weight, place and players, and the phone row's short form. Real turns come from the fixture saves; every event
+// every line's words, section, tone, weight, place, players and icon, and the phone row's short form. Real turns come from the fixture saves; every event
 // type is also constructed, alone and among others, since some never happen in a save. A `case` added to `format.ts`
 // without a builder here, or without a line in Rust, fails.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -7,9 +7,10 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { BUILDING_NAME, FACTIONS, IMPROVEMENT_KINDS, TECH_NAME, UNIT_NAME } from './data';
-import { contextFromViews, formatEvents, type ReportLine } from './format';
+import { contextFromViews, formatEvents, turnLines, type ReportLine } from './format';
 import { distance, hexAt } from './hex';
 import { short } from './mobile/sheets/turnRows';
+import { CATEGORY_ICON } from './reportIcons';
 import { RESOURCE_INFO } from './resources';
 import type { BuildingKind, Event, Faction, Hex, PlayerId, PlayerView, ProductionItem, Resource, TechId, UnitKind, Wonder } from './types';
 import { WasmClient } from './wasmClient';
@@ -29,7 +30,7 @@ let client: WasmClient;
 type Type = Event['type'];
 // Not Extract: some members of Event name several types.
 type Of<T extends Type, E = Event> = E extends { type: infer U } ? (T extends U ? E : never) : never;
-type Line = Pick<ReportLine, 'category' | 'text' | 'at' | 'players' | 'weight' | 'tone'>;
+type Line = Pick<ReportLine, 'category' | 'text' | 'at' | 'players' | 'weight' | 'tone' | 'icon'>;
 interface Turn { before: PlayerView | null; after: PlayerView; turns: Event[][] }
 
 /** Compares both reports for every turn; the number of lines read. */
@@ -41,7 +42,7 @@ function compare({ before, after, turns }: Turn, label: string, seen?: Set<Type>
     const ts = formatEvents(events, ctx).map((l) => {
       const row = short(l);
       return {
-        line: { category: l.category, text: l.text, at: l.at ?? null, players: l.players, weight: l.weight, tone: l.tone } satisfies Line,
+        line: { category: l.category, text: l.text, at: l.at ?? null, players: l.players, weight: l.weight, tone: l.tone, icon: l.icon ?? CATEGORY_ICON[l.category] } satisfies Line,
         // The phone's one-sentence row, and what opens under it.
         short: [row.text, row.details.length > l.details.length ? row.details[0] : null],
       };
@@ -171,9 +172,10 @@ const breakdown = { total: 10, parts: [] };
 const MOVE_REASONS = (p: Chooser): string[] => {
   const seat = p.seat();
   return [
-    `blocked by ${seat}'s Scout`, `blocked by ${seat}'s Archer, which stayed put`, 'blocked by your Scout, which is fortified',
+    `blocked by ${seat}'s Scout`, 'Ranged units can\'t capture cities; move a melee unit in', `blocked by ${seat}'s Archer, which stayed put`, 'blocked by your Scout, which is fortified',
     `move stopped after 2 blocked turns: blocked by ${seat}'s Scout`, 'move stopped after 2 blocked turns: no route',
-    'another of your units holds the city', 'enemies block the way to its target', `at Peace: ${seat}'s Pikeman`,
+    'move stopped after 2 blocked turns: blocked at 32,18', `move stopped after 2 blocked turns: blocked by ${seat}'s Scout at 7,0`,
+    'another of your units holds the city', 'enemies block the way to its target', `at Peace: ${seat}'s Pikeman`, 'at Peace: foreign city occupied',
     `outmatched: ${seat}'s Knight took the tile (27 against your -3, -2 wounded)`, `${seat}'s Horseman rode away before your Spearman reached it.`,
     `${seat}'s Scout took shelter in a city before your Archer reached it.`, 'hidden movement', '',
   ];
@@ -195,6 +197,9 @@ const ORDER_REASONS = (p: Chooser): string[] => {
 
 /** One builder per event type: a type the app learns does not compile until it has one. */
 const BUILD: { [T in Type]: (p: Chooser) => Omit<Of<T>, 'type'> } = {
+  MissionBegun: (p) => ({ player: p.player(), chapter: p.of([1, 2, 3, 4]), route: p.of([1, 2, 3]), city: p.city(), name: 'Tver' }),
+  MissionCompleted: (p) => ({ player: p.player(), chapter: p.of([1, 2, 3, 4]), route: p.of([1, 2, 3]), city: p.city(), name: p.chance() ? 'Tver' : '', vp: p.of([1, 2, 3]), ...(p.chance() ? { again: true } : {}) }),
+  MissionLost: (p) => ({ player: p.player(), chapter: p.of([1, 2, 3, 4]), route: p.of([1, 2, 3]), name: p.chance() ? 'Tver' : '', vp: p.of([0, 2, 3]) }),
   WonderDiscovered: (p) => ({ owner: p.player(), at: p.tile(), wonder: p.of(WONDERS), ...(p.chance() ? { gold: 50, science: 0 } : { gold: 0, science: 40 }) }),
   TreatyActivated: (p) => ({ relation: p.relation('Alliance') }),
   TreatyEnded: (p) => {
@@ -259,7 +264,7 @@ const BUILD: { [T in Type]: (p: Chooser) => Omit<Of<T>, 'type'> } = {
     };
   },
   UnitDestroyed: (p) => ({ unit: p.unit(), owner: p.player(), unit_kind: p.kind(), at: p.tile(), ...(p.chance(0.3) ? { unit_name: 'Shield of Bern' } : {}) }),
-  UnitDisbanded: (p) => ({ unit: p.unit(), owner: p.player(), reason: 'no Gold for its upkeep' }),
+  UnitDisbanded: (p) => ({ unit: p.unit(), owner: p.player(), reason: p.of(['no Gold for its upkeep', 'Disbanded by order']) }),
   SettlerCaptured: (p) => ({ unit: p.unit(), from: p.player(), to: p.player(), at: p.tile() }),
   CityFounded: (p) => ({ city: p.city(), owner: p.player(false), name: 'Turin', at: p.tile() }),
   FlowerWars: (p) => ({ city: p.city(), owner: p.player(false), population: 5 }),
@@ -281,7 +286,7 @@ const BUILD: { [T in Type]: (p: Chooser) => Omit<Of<T>, 'type'> } = {
   CapitalFell: (p) => ({ player: p.player(false), captor: p.player(), capital: p.city(), cities: Array.from({ length: p.int(2) }, () => p.city()) }),
   ProductionCompleted: (p) => ({ city: p.city(), owner: p.player(false), item: p.item() }),
   MegaprojectStarted: (p) => ({ city: p.city(), owner: p.player(false), building: p.building() }),
-  WonderRaceLost: (p) => ({ city: p.city(), owner: p.player(false), winner: p.player(false), building: p.building(), production: p.of([0, 1240]), gold: 620, active: p.chance() }),
+  WonderRaceLost: (p) => ({ city: p.city(), owner: p.player(false), winner: p.player(false), building: p.building(), production: p.of([0, 1240]), gold: p.of([0, 620]), active: p.chance() }),
   TechResearched: (p) => ({ player: p.player(false), tech: p.tech() }),
   EraEntered: (p) => ({ player: p.player(false), era: 1 + p.int(9), first: p.chance() }),
   ResearchQueueAdvanced: (p) => ({ player: p.player(false), next: p.chance() ? p.tech() : null }),
@@ -331,6 +336,7 @@ const BUILD: { [T in Type]: (p: Chooser) => Omit<Of<T>, 'type'> } = {
   BarbarianCampCleared: (p) => ({ camp: 1, at: p.tile(), by: p.player(false), unit: p.chance(0.8) ? p.unit() : null, gold: p.of([0, 50]), ...(p.chance(0.2) ? { bombed: true } : {}), ...(p.chance(0.2) ? { food: p.food() } : {}) }),
   ResourcesRevealed: (p) => ({ player: p.player(false), resource: p.of(RESOURCES), city: p.chance() ? p.city() : null, sources: 1, supply: 2 }),
   SupplyShortage: (p) => ({ player: p.player(false), resource: p.of(['Iron', 'Coal'] as Resource[]), idle: p.int(4), supplied: p.int(2), used: p.int(3) }),
+  SteelShortage: (p) => ({ player: p.player(false), idle: p.int(3), supplied: p.int(2), used: p.int(3) }),
   UnitPromoted: (p) => ({ unit: p.unit(), owner: p.player(), unit_kind: p.kind(), level: 1 + p.int(3), healed: p.of([0, 20]), at: p.tile() }),
   UnitSpecialized: (p) => ({ unit: p.unit(), owner: p.player(), unit_kind: p.kind(), perk: p.of(['Vanguard', 'FieldBattery', 'Raider'] as const), at: p.tile() }),
   UnitNamed: (p) => ({ unit: p.unit(), owner: p.player(), unit_kind: p.kind(), name: 'Shield of Bern', deed: 'HeldGround', place: 'Bern', at: p.tile() }),
@@ -348,6 +354,9 @@ const BUILD: { [T in Type]: (p: Chooser) => Omit<Of<T>, 'type'> } = {
       `${p.seat()} holds the last capital: every rival's capital has fallen`, `${p.seat()} is the last team standing`, 'another way',
     ]),
   }),
+  CampaignReinforcement: (p) => ({ player: p.player(false), target: p.city(), unit: p.unit(), kind: p.kind(), from_city: p.city() }),
+  ProvinceFormed: (p) => ({ owner: p.player(false), seat: p.city(), name: 'Bern', at: p.tile() }),
+  CityDispositionSet: (p) => ({ owner: p.player(false), city: p.city(), disposition: p.of(['Annex', 'Occupy', 'Raze'] as const) }),
   GameDrawn: () => ({ reason: 'the top teams are tied' }),
 };
 const TYPES = Object.keys(BUILD) as Type[];
@@ -454,6 +463,24 @@ describe.skipIf(!available)('the Rust turn report says what format.ts says', () 
       }
     });
     expect(formatCases().filter((t) => !seen.has(t)), 'cases that never gave a line').toEqual([]);
+  }, 600_000);
+
+  it('says "you" to nobody who only watches, and takes no side', () => {
+    const you = new Map<string, string>();
+    views.forEach((real, n) => {
+      for (const { before, after } of variants(real.before, real.after)) {
+        const p = new Chooser(after, before ?? after, 5000 + n);
+        const turns: Event[][] = TYPES.flatMap((type) => Array.from({ length: 12 }, () => [build(type, p)]));
+        for (const pool of [LINKED, GOALS]) for (let i = 0; i < 60; i++) turns.push(Array.from({ length: 2 + p.int(6) }, () => build(p.of(pool), p)));
+        for (const events of turns) {
+          for (const l of turnLines(events, before, after, true)) {
+            expect([l.tone, ...(l.hp ?? []).map((m) => m.tone)].every((t) => t === 'neutral'), l.text).toBe(true);
+            for (const text of [l.text, ...l.details]) if (/\b(you(r|rs)?|teammate|needs orders|order it|choose next|move a|clear the camp|kill it|capture it|retake (it|its|the))\b|^at Peace: |foreign city occupied/i.test(text)) you.set(text.replace(/^.*?(?=\b(your?s?|teammate|needs orders|order it|choose next|move a|clear the camp)\b)/i, ''), `${events.map((e) => e.type)}: ${text}`);
+          }
+        }
+      }
+    });
+    expect([...you.values()].slice(0, 40)).toEqual([]);
   }, 600_000);
 
   it('names what every technology unlocks as every faction does', () => {

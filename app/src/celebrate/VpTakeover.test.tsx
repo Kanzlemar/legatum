@@ -11,7 +11,7 @@ import { CelebrationProvider, MomentLane } from './MomentLane';
 import { VpTakeover } from './VpTakeover';
 import { vpNext } from './vpCards';
 import { vpLostWith } from './alarms';
-import { ageEra, ageView } from './ageCardFixture';
+import { ageEra, ageView } from '../test/ageCardFixture';
 
 const paid = (extra: Partial<Extract<Event, { type: 'EraObjectiveScored' }>> = {}): Event =>
   ({ type: 'EraObjectiveScored', player: 0, era: 3, slot: 0, objective: 'Tribute: pay 450 Gold', vp: 1, how: 'Paid 450 Gold', ...extra });
@@ -30,9 +30,9 @@ describe('a victory point gained', () => {
   });
 
   it('a card worth 2 VP says +2', () => {
-    const view = ageView({ vp: [6, 5, 6], eras: [ageEra(6, 'Machine Age', 'Tribute', 'Tribute', 'Tribute: pay 1400 Gold', { price: 'Gold', amount: 1400 }, null)], paid: [6] });
-    const [m] = momentsForTurn([paid({ era: 6, vp: 2, how: 'Paid 1400 Gold' })], 0, null, view);
-    expect(m.vp).toMatchObject({ amount: 2, total: 6, name: 'Tribute', how: 'Machine Age card. You paid 1400 Gold.' });
+    const view = ageView({ vp: [6, 5, 6], eras: [ageEra(6, 'Machine Age', 'Tribute', 'Tribute', 'Tribute: pay 1,400 Gold', { price: 'Gold', amount: 1400 }, null)], paid: [6] });
+    const [m] = momentsForTurn([paid({ era: 6, vp: 2, how: 'Paid 1,400 Gold' })], 0, null, view);
+    expect(m.vp).toMatchObject({ amount: 2, total: 6, name: 'Tribute', how: 'Machine Age card. You paid 1,400 Gold.' });
     expect(m.effect).toBe('+2 VP, kept for good');
   });
 
@@ -43,7 +43,7 @@ describe('a victory point gained', () => {
     const moments = momentsForTurn([...noise, paid(), captured], 0, null, view);
     const { shown, collapsed } = planMoments(moments);
     expect(shown.slice(0, 2).map((m) => [m.vp?.name, m.vp?.total])).toEqual([['Tribute', 4], ['Athens', 5]]);
-    expect(shown[1].vp).toMatchObject({ amount: 1, keep: 'Held, not kept. Whoever takes Athens takes the points.' });
+    expect(shown[1].vp).toMatchObject({ amount: 1, keep: 'Held, not kept. Lose Athens and you lose the point.' });
     expect(shown[1].vp!.how).toBe('You took Athens, a rival’s original capital.');
     expect(collapsed.some((m) => m.vp)).toBe(false);
     expect(shown.filter((m) => !m.vp)).toHaveLength(3);

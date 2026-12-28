@@ -3,10 +3,11 @@
 // line with where or the one fact that matters. The rules are shared with desktop (goalActionModel.ts, onlineSeats.ts).
 import { leaderPortraitUrl } from '../../brand/ornaments';
 import { awayLine, awayPlayers, type AwayPlayer } from '../../awayPlayers';
-import { empireOfPlayer } from '../../empires';
+import { empireOfPlayer, unmetPlayer } from '../../empires';
 import { feel } from '../../feel';
 import { clearAction } from '../../goalActions';
 import { goalRow } from '../../goalActionModel';
+import { forMission, missionsOn } from '../../missions/model';
 import { seatRows, type SeatRow } from '../../onlineSeats';
 import { useGame } from '../../store';
 import type { PendingDecision } from '../../turnFlow';
@@ -29,7 +30,7 @@ export function GoalTurnRow({ view, decisions, onLeave }: { view: PlayerView; de
   const row = goalRow(view, orders ?? []);
   if (!row || decisions.some((d) => d.kind === 'goal' && d.action !== 'Colonia')) return null;
   const seen = () => ({ goalDecisionSeen: { ...useGame.getState().goalDecisionSeen, [view.me]: true } });
-  const vp = <span className="m-row-vp"> · +{row.vp} VP</span>;
+  const vp = row.vp > 0 && <span className="m-row-vp"> · +{row.vp} VP</span>;
   if (row.type === 'standing') {
     return <li data-testid="goal-row" data-goal-row="standing">
       <button type="button" className="m-row" onClick={() => { onLeave(); useGame.getState().jumpTo(row.at, true); feel.select(); }}>
@@ -73,7 +74,7 @@ export function GoalTurnRow({ view, decisions, onLeave }: { view: PlayerView; de
   return <li data-testid="goal-row" data-goal-row="action">
     <button type="button" className="m-row" disabled={busy} onClick={() => { onLeave(); useGame.getState().set({ ...seen(), goalDialog: row.dialog }); feel.select(); }}>
       <Emblem icon={row.icon} />
-      <span className="m-row-text"><span className="m-row-line"><b>{row.label}</b>{scores}</span><small>{goalProgress(view, row.kind) ?? row.progress ?? `${row.goalName}: your faction goal`}</small></span>
+      <span className="m-row-text"><span className="m-row-line"><b>{row.label}</b>{scores}</span><small>{goalProgress(view, row.kind) ?? row.progress ?? (missionsOn(view) ? forMission(view) : `${row.goalName}: your faction goal`)}</small></span>
       <Icon name="ui-chevron-down" size={14} className="m-chev" />
     </button>
   </li>;
@@ -88,19 +89,19 @@ function goalProgress(view: PlayerView, kind: string): string | null {
 
 /** A seat's second line: its empire, its connection and its orders this turn; your own row names only your empire. */
 export function seatLine(row: SeatRow, view: PlayerView): string {
-  const empire = view.players.some((p) => p.id === row.player) ? empireOfPlayer(view, row.player) : null;
+  const empire = !view.players.some((p) => p.id === row.player) ? null : unmetPlayer(view, row.player) ? 'Unknown empire' : empireOfPlayer(view, row.player);
   if (row.me) return empire ?? row.ownName ?? '';
   return [empire, row.conn, `${row.orders} ${row.orders === 1 ? 'order' : 'orders'}`].filter(Boolean).join(' · ');
 }
 
 /** What the second tap on a seat's action does, said on the row while it is armed. */
-const seatArmedLine = (row: SeatRow) => row.canOpen ? `Tap Open seat again: another device can take ${row.name}'s seat` : `Tap Remove again to take ${row.name} out of the game`;
+const seatArmedLine = (row: SeatRow) => row.canOpen ? `Tap Open seat again: another player can take ${row.name}'s seat` : `Tap Remove again to take ${row.name} out of the game`;
 
 /** One seat. The host's Open seat or Remove is asked by a second tap: the first arms it and the row says what the second does. */
 function Seat({ row, view, disabled, onDo }: { row: SeatRow; view: PlayerView; disabled: boolean; onDo: () => void }) {
   const two = useTwoTap();
   const armed = two.armed !== null;
-  const away = row.status.startsWith('Away');
+  const away = !!row.status?.startsWith('Away');
   const free = !row.me && !row.connected && row.conn === 'open';
   const status = free ? 'Free seat' : row.status;
   const open = row.canOpen;
@@ -108,7 +109,7 @@ function Seat({ row, view, disabled, onDo }: { row: SeatRow; view: PlayerView; d
     <div className={`m-row m-seat${row.me ? ' me' : ''}${armed ? ' armed' : ''}`}>
       <Portrait url={row.faction ? leaderPortraitUrl(row.faction) : null} size={40} className="m-row-art" />
       <span className="m-row-text">
-        <span className="m-row-line"><b>{row.name}</b> <span className={`m-seat-status${row.ready ? ' ready' : ''}${away && !free ? ' away' : ''}`}>{row.ready && <Icon name="ui-check" size={12} />}{status}</span></span>
+        <span className="m-row-line"><b>{row.name}</b> {status && <span className={`m-seat-status${row.ready ? ' ready' : ''}${away && !free ? ' away' : ''}`}>{row.ready && <Icon name="ui-check" size={12} />}{status}</span>}</span>
         <small>{armed ? seatArmedLine(row) : seatLine(row, view)}</small>
       </span>
       {(row.canOpen || row.canRemove) && <button type="button" className={`m-link m-seat-act${open ? '' : ' m-danger'}${armed ? ' armed' : ''}`} disabled={disabled}
@@ -142,9 +143,8 @@ export function AwayPlaque({ onOpen }: { onOpen: () => void }) {
   const key = useGame((s) => JSON.stringify(awayPlayers(s)));
   const away = JSON.parse(key) as AwayPlayer[];
   if (!away.length) return null;
-  const label = away.length === 1 ? `${away[0]!.name} away` : `${away.length} players away`;
   return <button type="button" className="m-fl m-plq m-readout m-away" data-testid="away-plaque" aria-label={`${awayLine(away, 'until')} Tap to see the players.`}
     onClick={() => { onOpen(); feel.select(); }}>
-    <i className="m-away-dot" aria-hidden="true" />{label}
+    <i className="m-away-dot" aria-hidden="true" />{away.length === 1 ? <><span className="m-away-name">{away[0]!.name}</span>{' away'}</> : `${away.length} players away`}
   </button>;
 }

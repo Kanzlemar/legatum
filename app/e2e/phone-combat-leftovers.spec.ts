@@ -4,12 +4,12 @@
 // unit page section and plates. No desktop card, tile card or campaign dialog shows in the shell.
 import type { Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures';
+import { seedSave, readSaveFile } from './autosave';
 import type { GameWindow } from './tour/helpers';
 import type { Hex } from '../src/types';
+import { assaultFixture } from '../src/test/assaultFixture';
 import { coreFixture } from '../src/test/coreFixture';
 import { refreshVision, spawnUnit } from '../src/test/fixtureEngine';
 import { wallsFixture } from '../src/test/wallsFixture';
@@ -17,18 +17,14 @@ import { airWarCoreSave, warPromptCoreSave } from '../src/test/warPromptFixture'
 import { fromOffset } from '../src/hex';
 
 const SIZES = [{ width: 390, height: 664 }, { width: 320, height: 568 }] as const;
-const load = (name: string) => gunzipSync(readFileSync(fileURLToPath(new URL(`./saves/${name}.current.legatum.gz`, import.meta.url)))).toString('utf8');
+const load = (name: string) => readSaveFile(`${name}.current.legatum.gz`);
 const out = fileURLToPath(new URL('../test-results/phone-combat-leftovers/', import.meta.url));
 type MapWindow = GameWindow & { legatumMap: { targetTags: { hex: Hex; text: string }[] | null; toScreen(h: Hex): { x: number; y: number }; camera: { x: number; y: number; zoom: number }; redraw(): void } };
 const S = (page: Page) => page.evaluate(() => { const s = (window as unknown as GameWindow).legatum.getState(); return { orders: s.orders[s.seat] ?? [] }; });
 
 async function boot(page: Page, save: string, turn: number) {
   await page.route(/cinematics\.playlegatum\.com/, (r) => r.fulfill({ status: 204, body: '' }));
-  await page.addInitScript((save) => {
-    if (!location.protocol.startsWith('http')) return;
-    localStorage.setItem('legatum.autosave.v1', save);
-    localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] }));
-  }, save);
+  await seedSave(page, save);
   await page.goto('/?client=wasm');
   await page.getByRole('button', { name: /^Continue/ }).tap();
   await expect(page.locator('.m-shell')).toBeAttached({ timeout: 90_000 });
@@ -119,6 +115,8 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await expect(why.getByTestId('why-assault')).toHaveCount(0);
     await expect(why.getByTestId('why-result')).toBeVisible();
     await phoneRules(page, '[data-testid="forecast-why"]');
+    // The sheet slides in for 200 ms: measure it where it stops.
+    await why.evaluate((el) => Promise.all((el.closest('.m-sheet') ?? el).getAnimations().map((a) => a.finished)));
     const box = (await why.boundingBox())!;
     expect(Math.abs(box.y + box.height - size.height)).toBeLessThanOrEqual(2);
     await page.waitForTimeout(300);
@@ -133,6 +131,53 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await why.getByTestId('forecast-why-close').tap();
     await expect(why).toHaveCount(0);
     await expect(strip).toBeVisible();
+  });
+
+  for (const fallen of [false, true]) test(`Why? with several attacks on a garrisoned ${fallen ? 'city on 0 health' : 'capital'}: no line covers another, and the numbers add up (#2682)`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const fx = assaultFixture(true), c = fallen ? fx.open : fx.walled;
+    const city = fx.fixture.cities.find((x) => x.id === c.city)!;
+    if (fallen) city.hp = 0;
+    else city.originalCapital = true;
+    await boot(page, fixtureSave(coreFixture(fx.fixture), 2), 2);
+    await page.evaluate(({ c, units }) => {
+      const s = (window as unknown as GameWindow).legatum.getState();
+      s.editOrders((o) => [...o, ...units.map((unit) => ({ type: 'MoveUnit' as const, unit, to: c.pos }))]);
+      s.select({ kind: 'unit', id: c.first }, true);
+    }, { c, units: fallen ? [c.second] : [c.second, ...fx.walled.more] });
+    const at = await reveal(page, c.pos);
+    await page.touchscreen.tap(at.x, at.y);
+    const strip = page.getByTestId('forecast-strip');
+    await expect(strip).toBeVisible();
+    await strip.getByTestId('strip-why').tap();
+    const why = page.getByTestId('forecast-why');
+    await expect(why.getByTestId('why-assault')).toContainText('attacks this turn');
+    if (!fallen) await expect(why.getByTestId('why-note-capital-vp')).toBeVisible();
+    // Every line sits in the flow below the one before it, inside the sheet.
+    const clash = await why.evaluate((el) => {
+      const lines = [...el.querySelectorAll<HTMLElement>('.m-why-notes > li, .m-why-sec, .m-why-rules > p, .m-why-detail')].filter((x) => x.getBoundingClientRect().height);
+      const sheet = el.getBoundingClientRect(), boxes = lines.map((x) => ({ text: x.textContent!.slice(0, 40), b: x.getBoundingClientRect() }));
+      return boxes.flatMap((p, i) => [
+        ...(p.b.left < sheet.left || p.b.right > sheet.right + 1 ? [`outside: ${p.text}`] : []),
+        ...boxes.slice(i + 1).filter((q) => p.b.left < q.b.right - 1 && q.b.left < p.b.right - 1 && p.b.top < q.b.bottom - 1 && q.b.top < p.b.bottom - 1).map((q) => `${p.text} / ${q.text}`)]);
+    });
+    expect(clash).toEqual([]);
+    const you = await why.getByTestId('why-health').first().innerText();
+    const [, hp, after] = you.match(/(\d+) → (\d+|lost)/)!;
+    const parts = [...you.matchAll(/(?:City fire|Counterattack) −(\d+)/g)].map((m) => Number(m[1]));
+    if (!fallen) expect(parts.length, you).toBeGreaterThan(0);
+    if (parts.length) expect(parts.reduce((a, b) => a + b, 0), you).toBe(Number(hp) - (after === 'lost' ? 0 : Number(after)));
+    if (fallen) {
+      // The garrison once, with both attacks in its figure.
+      await expect(why.getByTestId('why-health')).toHaveCount(2);
+      const left = (await why.getByTestId('why-health').last().innerText()).match(/→ (\d+)/)![1];
+      await expect(why.getByTestId('why-assault')).toContainText(`survives with ${left} health`);
+      await expect(why.getByTestId('why-assault').locator('li')).toHaveCount(0);
+    }
+    await phoneRules(page, '[data-testid="forecast-why"]');
+    await snap(page, size.width, `1b-why-${fallen ? 'fallen' : 'capital'}`);
+    await why.locator('.m-sheet-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await snap(page, size.width, `1c-why-${fallen ? 'fallen' : 'capital'}-end`);
   });
 
   test('A tap on an empire at Peace opens the war plate, never the tile card; Declare War queues the war and the shot', async ({ page }) => {
@@ -154,7 +199,7 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await expect(page.locator('.map-touch-card')).toHaveCount(0);
     await expect(plate.getByRole('heading', { level: 1 })).toHaveText(/^Declare War on .+\?$/);
     // What the attack does, as the strip would say it at War, then what it costs, as icon rows, and one filled answer.
-    await expect(plate.locator('.m-war-rows > li').first()).toContainText(/^War starts now\. Your Archer fires on their Harmonia: Harmonia.*(health|unhurt), (you lose \d+ health|your Archer is unhurt)\./);
+    await expect(plate.locator('.m-war-rows > li').first()).toContainText(/^War starts now\. Your Archer fires on their Harmonia: it (loses \d+ health|is unhurt), (you lose \d+ health|your Archer is unhurt)\./);
     expect(await plate.locator('.m-war-rows > li').count()).toBeGreaterThan(0);
     expect(await filled(page)).toBe(1);
     await snap(page, size.width, '2-war-plate');
@@ -179,26 +224,26 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     const tray = page.getByTestId('air-tray');
     await expect(tray).toBeVisible();
     // The hangar row says why it waits, whole (#2131): its pip already says it needs orders. Clamped text passes a
-    // scrollWidth check, so fit is scrollHeight; the longest real case (two empires at Peace) fits too.
+    // scrollWidth check, so fit is scrollHeight; the longest real cases (a long name, then empires not met) fit too.
     const status = tray.locator('[data-testid="air-row-900"] small');
     await expect(status).toHaveText(/^At Peace with \S/);
     const fits = () => status.evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
     expect(await fits()).toBe(true);
     // Measured on a copy in the same place, so React's own node is left alone.
-    expect(await status.evaluate((el) => {
+    for (const words of ['At Peace with Switzerland and an unknown empire', 'At Peace with Switzerland and 2 unknown empires', 'Not at War with Switzerland and an unknown empire']) expect(await status.evaluate((el, words) => {
       const copy = el.cloneNode() as HTMLElement;
-      copy.textContent = 'At Peace with Byzantium and Sparta';
+      copy.textContent = words;
       el.after(copy);
       const ok = copy.scrollHeight <= copy.clientHeight + 1;
       copy.remove();
       return ok;
-    }), 'two empires at Peace fit the row').toBe(true);
+    }, words), `${words} fits the row`).toBe(true);
     await tray.locator('.m-orb', { hasText: 'Strike' }).tap();
     await page.getByTestId('air-target-list').tap();
     const sheet = page.getByTestId('air-target-sheet');
     const peace = sheet.locator('[data-testid="air-target-row"][data-relation="Peace"]');
     await expect(peace).toHaveCount(1);
-    await expect(peace).toContainText('Declare War first');
+    await expect(peace).toContainText('Declare War and strike');
     await snap(page, size.width, '3-air-peace-list');
     await peace.tap();
     const plate = page.getByTestId('war-plate');

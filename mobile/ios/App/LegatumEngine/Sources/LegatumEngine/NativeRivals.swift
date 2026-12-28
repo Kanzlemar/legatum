@@ -1,27 +1,12 @@
 import SwiftUI
 
-// The victory race and diplomacy (plans/native-client.md, Phase 2b): the race strip always on the top bar, the
-// Rivals page it opens (living teams ranked, Peace or War in words, empires not met yet "Unknown"), and a met rival's
+// The victory race and diplomacy (plans/native-client.md, Phase 2b): the Rivals page, which the top bar's race plaque
+// opens (TopBar.swift; living teams ranked, Peace or War in words, empires not met yet "Unknown"), and a met rival's
 // page (where you stand, offers to answer, what it would agree to now with its price, Give Gold, a treaty's ending,
 // and Declare War last, armed by a first tap). The session works everything out (crates/native/src/rivals.rs); these
 // views draw its snapshot and send its requests. The page's one filled button is bottom right.
 
 // MARK: Snapshot
-
-/// The race in one line (`RaceStrip`).
-struct RaceStrip: Decodable {
-    let scoreGame: Bool
-    let you: RaceFigure
-    let rival: RaceFigure?
-    let leading: Bool
-}
-
-struct RaceFigure: Decodable {
-    let name: String
-    let vp: Int
-    let target: Int
-    let score: Int?
-}
 
 /// The Rivals page (`RivalsPage`).
 struct RivalsPage: Decodable {
@@ -31,6 +16,9 @@ struct RivalsPage: Decodable {
     let coalition: CoalitionCall?
     /// What your own row opens: "Score ledger".
     let ledger: String?
+    /// Your living teammates a gift can reach, and your Age card that can be paid now (NativeTeam.swift).
+    let team: [TeammateRowInfo]?
+    let ageCard: RaceAgeCard?
 }
 
 /// A team's row, or several empires not met yet folded into one (`RivalRow`, tagged by `kind`).
@@ -84,7 +72,7 @@ struct EmpirePage: Decodable {
     let dealQueued: QueuedDeal?
 
     /// The first offer or call still to answer: the page's foot answers it.
-    var waiting: AnswerCard? { answers.first { $0.answered == nil } }
+    var waiting: AnswerCard? { answers.first { $0.answered == nil && $0.ended != true } }
 }
 
 /// A queued deal's trace (`QueuedDeal`): short, with the whole sentence spoken.
@@ -109,10 +97,14 @@ struct AnswerCard: Decodable {
     let lines: [String]
     let accept: String
     let answered: Bool?
-    /// The queued answer in words ("Peace accepted when you end the turn").
+    /// The queued answer in words ("Accept Peace: when you end the turn").
     let answeredLine: String?
+    /// The queued Join will do nothing: its line says why, with an alert mark.
+    let lapses: Bool?
     /// Accepting replaces the order queued toward them ("Replaces your declaration of War.").
     let replaces: String?
+    /// Your queued War or exit already ends it: its line says so, and there is nothing to answer.
+    let ended: Bool?
 }
 
 struct OfferRow: Decodable {
@@ -136,6 +128,8 @@ struct OfferRow: Decodable {
 struct GiftState: Decodable {
     let free: Int
     let queued: Int
+    /// "Giving 80 Gold to the Mongols." (`team::gift_line`).
+    let line: String?
 }
 
 struct EndingRow: Decodable {
@@ -194,82 +188,6 @@ private func relationColour(_ relation: String) -> Color {
 /// "12/40 VP", or the score in a score game: one format everywhere.
 private func standing(vp: Int, target: Int, score: Int?, scoreGame: Bool) -> String {
     scoreGame ? "Score \(thousands(score ?? 0))" : "\(vp)/\(target) VP"
-}
-
-// MARK: Race strip
-
-/// The race on the top bar's research line, one short line: your VP of your target and the leader's ("12/40 VP ·
-/// Byzantium 14", or "You lead"). The spoken label carries the full words.
-/// A tap opens the Rivals page.
-struct RaceChip: View {
-    let race: RaceStrip
-    @ObservedObject var game: NativeGame
-
-    private func figure(_ f: RaceFigure) -> String {
-        race.scoreGame ? thousands(f.score ?? 0) : "\(f.vp)"
-    }
-
-    /// Your own figure: never shortened, so the race stays visible however long the technology name beside it.
-    private var you: String {
-        standing(vp: race.you.vp, target: race.you.target, score: race.you.score, scoreGame: race.scoreGame)
-    }
-
-    /// The leader's part, the only part that may truncate.
-    private var lead: String? {
-        guard let rival = race.rival else { return nil }
-        return race.leading ? "· You lead" : "· \(rival.name) \(figure(rival))"
-    }
-
-    /// What VoiceOver reads: the numbers, not just the chip's name.
-    private var spoken: String {
-        let unit = race.scoreGame ? "" : " of \(race.you.target) VP"
-        let you = "Victory race: you \(race.scoreGame ? thousands(race.you.score ?? 0) : "\(race.you.vp)")\(unit)"
-        guard let rival = race.rival else { return you }
-        if race.leading { return "\(you); you lead" }
-        return "\(you); \(rival.name) leads with \(race.scoreGame ? thousands(rival.score ?? 0) : "\(rival.vp)")"
-    }
-
-    var body: some View {
-        Button { game.openRivals() } label: {
-            HStack(spacing: 4) {
-                Text(you)
-                    .lineLimit(1)
-                    .fixedSize()
-                if let lead {
-                    Text(lead)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Image(systemName: "chevron.right")
-                    .font(Atlas.body(12))
-            }
-            .font(Atlas.body(12))
-            .foregroundColor(Atlas.ink)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(RowStyle())
-        .accessibilityLabel(spoken)
-        .accessibilityHint("Open the race and diplomacy")
-    }
-}
-
-/// Puts the race chip at the right of the line it modifies (the top bar's research line), so the turn, Gold and
-/// Science line above keeps its width.
-struct RaceBeside: ViewModifier {
-    let race: RaceStrip?
-    @ObservedObject var game: NativeGame
-
-    func body(content: Content) -> some View {
-        HStack(spacing: 8) {
-            content
-                .layoutPriority(1)
-            Spacer(minLength: 4)
-            if let race {
-                RaceChip(race: race, game: game)
-            }
-        }
-    }
 }
 
 // MARK: Page parts (the frame, headings and row groups are the shared kit, NativeKit.swift)
@@ -359,9 +277,17 @@ struct RivalsPageView: View {
                 ForEach(Array(page.rows.enumerated()), id: \.offset) { index, row in
                     if index > 0 { RowSeparator() }
                     rowView(row)
+                    // Your Age card that can be paid now, under your own row (NativeTeam.swift).
+                    if row.you == true, let card = page.ageCard {
+                        RaceAgeCardLine(card: card, game: game)
+                            .padding(.leading, 50)
+                    }
                 }
             }
             .rowGroup()
+            if let team = page.team, !team.isEmpty {
+                TeamSection(rows: team, game: game)
+            }
         } dock: {
             VStack(alignment: .trailing, spacing: 8) {
                 // Armed, Declare War says when the War starts, in red, above the button.
@@ -507,9 +433,7 @@ struct EmpirePageView: View {
         PageFrame(title: page.name, kicker: kicker, dismiss: .back, onBack: { game.openRivals() }) {
             PeopleBanner(faction: page.faction, fades: true)
                 .padding([.horizontal, .top], -16)
-                // With nothing to answer, the next line sits in the painting's fade, so that the first screen at
-                // 320 pt ends inside a card.
-                .padding(.bottom, page.answers.isEmpty ? -24 : -10)
+                .padding(.bottom, -6)
             if !page.answers.isEmpty { answers }
             standingView
             figures
@@ -593,26 +517,33 @@ struct EmpirePageView: View {
     private var answers: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(page.answers, id: \.id) { card in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(card.title)
-                        .font(Atlas.title(17))
-                        .foregroundColor(Atlas.ink)
-                    ForEach(card.lines, id: \.self) { line in
-                        Text(line).font(Atlas.body(14)).foregroundColor(Atlas.muted)
+                if let line = card.answeredLine {
+                    QueuedLine(text: line, lapses: card.lapses ?? false, cancelSpoken: cancelAnswerLabel(line)) {
+                        if card.call { game.cancelAnswer(card.id) } else { game.cancelDiplomacy(team: page.team) }
                     }
-                    if let line = card.answeredLine {
-                        QueuedLine(text: line) {
-                            if card.call { game.cancelAnswer(card.id) } else { game.cancelDiplomacy(team: page.team) }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.title)
+                            .font(Atlas.title(17))
+                            .foregroundColor(Atlas.ink)
+                        ForEach(card.lines, id: \.self) { line in
+                            Text(line).font(Atlas.body(14)).foregroundColor(Atlas.muted)
                         }
-                    } else if let replaces = card.replaces {
-                        RivalsNote(text: replaces)
+                        if let replaces = card.replaces {
+                            RivalsNote(text: replaces)
+                        }
                     }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(card.id == page.waiting?.id ? Atlas.accent : Atlas.rule, lineWidth: 1))
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(card.id == page.waiting?.id ? Atlas.accent : Atlas.rule, lineWidth: 1))
             }
         }
+    }
+
+    /// The ×'s VoiceOver label for a queued answer ("Cancel: Accept Alliance" rather than repeating "when you end the turn").
+    private func cancelAnswerLabel(_ line: String) -> String {
+        "Cancel: \(line.split(separator: ":", maxSplits: 1).first.map(String.init) ?? line)"
     }
 
     private var offers: some View {
@@ -671,7 +602,7 @@ struct EmpirePageView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeading(title: "Give Gold")
             if gift.queued > 0 {
-                QueuedLine(text: "\(thousands(gift.queued)) Gold to \(page.name) when you end the turn") {
+                QueuedLine(text: gift.line ?? "Giving \(thousands(gift.queued)) Gold") {
                     game.cancelGift(team: page.team)
                 }
             } else if gift.free < 1 {
@@ -748,13 +679,15 @@ struct EmpirePageView: View {
     }
 }
 
-/// A queued order's line: a check, what happens, and × to cancel it (`QueuedTrace`, NativeDeals.swift).
+/// A queued order's line: a check or an alert mark, what happens, and × to cancel it (`QueuedTrace`, NativeDeals.swift).
 private struct QueuedLine: View {
     let text: String
+    var lapses = false
+    var cancelSpoken: String? = nil
     let cancel: () -> Void
 
     var body: some View {
-        QueuedTrace(text: text, cancel: cancel)
+        QueuedTrace(text: text, cancelSpoken: cancelSpoken, lapses: lapses, cancel: cancel)
     }
 }
 

@@ -10,26 +10,32 @@ import type {
   PlayerView,
   ProductionItem,
   ResearchView,
+  TeamId,
   TechId,
   UnitId,
   UnitView,
   VeteranPerk,
 } from './types';
+import { sentOfferGold } from './deals';
 import { RULES, TECH_NAME, UNIT_NAME, itemName, sameItem } from './data';
 import { hexEq, tileIndex, toOffset } from './hex';
-import { atWar, diplomaticCost, offerLabel, teamName, treatyLabel } from './diplomacy';
+import { atWar, diplomaticCost, joinLapse, offerLabel, queuedWarTeams, teamName, treatyLabel, withQueuedWars } from './diplomacy';
 import { defenderAt } from './combat';
 import { ownerName } from './barbarians';
-import { empireOfPlayer, headNameIfMet, placeName } from './empires';
+import { empireOfPlayer, headNameIfMet, nameIfMet, placeName } from './empires';
+import { possessiveName } from './plural';
 import { withThe } from './resources';
 import { aircraftNeedingOrders, type Hold } from './airWing';
 import { cityFireIsLethal, upgradeSaves } from './cityFire';
+import { eligibleUpgradeTarget, pendingSpend } from './ui/productionPurchases';
 import { hasRangedShot } from './rangedTargets';
 import { isKnownOrderKind } from './orderDecoding';
 import { peaceScope, peaceScopeForAction } from './peaceScope';
 import { ageCards, paymentWords } from './ageCards';
 import { perkName } from './promotion';
 import { sweepNext } from './sweep';
+import { missionText } from './missions/catalog';
+import { missionsOn } from './missions/model';
 
 export const UNIT_ACTIONS = new Set<Order['type']>([
   'SetAutomation',
@@ -81,6 +87,7 @@ export function orderUnit(o: Order): UnitId | null {
 }
 
 export function orderCity(o: Order): CityId | null {
+  if (o.type === 'SetProvinceProgramme') return o.seat;
   return 'city' in o ? o.city : null;
 }
 
@@ -121,8 +128,19 @@ export function pendingRenameOrder(orders: Order[], unit: UnitId): RenameOrder |
   return orders.find((o): o is RenameOrder => o.type === 'RenameUnit' && o.unit === unit);
 }
 
-export function setProductionQueue(orders: Order[], city: CityId, queue: ProductionItem[]): Order[] {
+export function setProductionQueue(
+  orders: Order[],
+  city: CityId,
+  queue: ProductionItem[],
+  standing?: readonly ProductionItem[],
+): Order[] {
   const rest = orders.filter((o) => !((o.type === 'SetProduction' || o.type === 'SetProductionQueue') && o.city === city));
+  // Reverting an initially empty queue drops the redundant empty-queue order so core's provincial
+  // scheduler still runs; non-empty queues (such as Resume after a lost wonder race) always emit
+  // an explicit SetProductionQueue so the waiting head starts.
+  if (standing?.length === 0 && queue.length === 0) {
+    return rest;
+  }
   const buy = rest.findIndex((o) => isPurchase(o, city));
   const index = buy < 0 ? rest.length : buy;
   return [...rest.slice(0, index), { type: 'SetProductionQueue', city, queue }, ...rest.slice(index)];
@@ -147,7 +165,10 @@ export function queueAfterBuild(queue: ProductionItem[], producing: ProductionIt
     const first = sameItem(item, queue[0]) ? -1 : rest.findIndex((queued) => sameItem(item, queued));
     return [item, ...rest.filter((_, i) => i !== first)];
   }
-  return [item, ...rest.filter((queued) => (item.kind !== 'Building' && item.kind !== 'Improvement') || !sameItem(item, queued))];
+  // A wonder is one build on any of its tiles.
+  const copy = (queued: ProductionItem) => item.kind === 'Wonder' ? queued.kind === 'Wonder' && queued.building === item.building
+    : (item.kind === 'Building' || item.kind === 'Improvement') && sameItem(item, queued);
+  return [item, ...rest.filter((queued) => !copy(queued))];
 }
 
 /** Retained, blocked queue entries are not the active build. Pending choices override it. */
@@ -191,6 +212,24 @@ export function effectiveResearchQueue(orders: Order[], research: ResearchView):
   return pendingResearchQueue(orders) ?? (research.queue?.length ? research.queue : research.current ? [research.current] : []);
 }
 
+/** The research goal after this turn's edits, or null once it is known. */
+export function researchGoal(orders: Order[], research: ResearchView): TechId | null {
+  const o = orders.findLast((x) => x.type === 'SetResearchGoal');
+  const goal = o?.type === 'SetResearchGoal' ? o.tech : research.goal ?? null;
+  return goal && !research.known.includes(goal) ? goal : null;
+}
+
+/** Set the research goal, or clear it with null; back to the saved goal, no order is left. */
+export function setResearchGoal(orders: Order[], tech: TechId | null, research: ResearchView): Order[] {
+  const rest = orders.filter((o) => o.type !== 'SetResearchGoal');
+  return tech === (research.goal ?? null) ? rest : [...rest, { type: 'SetResearchGoal', tech }];
+}
+
+/** Nothing left to choose: a technology is queued, or a goal will fill the empty queue (core `follow_research_goal`). */
+export function researchChosen(orders: Order[], research: ResearchView): boolean {
+  return effectiveResearchQueue(orders, research).length > 0 || researchGoal(orders, research) !== null;
+}
+
 export function setResearchQueue(orders: Order[], techs: TechId[], research: ResearchView): Order[] {
   const rest = orders.filter((o) => o.type !== 'SetResearch' && o.type !== 'SetResearchQueue');
   const current = effectiveResearchQueue([], research);
@@ -203,6 +242,7 @@ export function removeOrderAt(orders: Order[], index: number): Order[] {
 
 /** Resting defence never suspends the cycle; only explicit standing orders do. A unit that city fire is sure to destroy this turn is never asked, unless it can still shoot. */
 export function unitsNeedingOrders(view: PlayerView, orders: Order[]): UnitView[] {
+  let spend: ReturnType<typeof pendingSpend> | null = null;
   return view.units
     .filter((u) => {
       if (u.owner !== view.me) return false;
@@ -214,7 +254,16 @@ export function unitsNeedingOrders(view: PlayerView, orders: Order[]): UnitView[
       // Walled-city fire destroys it before anyone moves: no order can save it, so it never asks (#1632).
       // A ranged unit with a target still asks: its shot lands together with the city's (core `resolve_ranged`).
       // So does one an upgrade saves (the upgrade lands before the shot, `cityFire.ts::upgradeSaves`).
-      if (cityFireIsLethal(view, u) && !hasRangedShot(view, u) && !upgradeSaves(view, u)) return false;
+      if (cityFireIsLethal(view, u) && !hasRangedShot(view, u)) {
+        if (orders.length > 0) {
+          spend ??= pendingSpend(view, orders, []);
+          const bal = spend.available({ type: 'UpgradeUnit', unit: u.id }, orders.length);
+          const liveTarget = eligibleUpgradeTarget(u, view, bal.gold, bal.supply, bal.machines);
+          if (!upgradeSaves(view, u, liveTarget)) return false;
+        } else if (!upgradeSaves(view, u)) {
+          return false;
+        }
+      }
       return u.standing_order === 'AutoFire' ? false : u.needs_orders || (!u.automation && !u.goto && !u.standing_order);
     })
     .sort((a, b) => a.id - b.id);
@@ -309,8 +358,17 @@ export function attackTargetName(view: PlayerView, mover: UnitId, to: Hex): stri
   return d.name;
 }
 
-/** A short human description of an order, for the pending orders list. */
-export function describeOrder(o: Order, view: PlayerView): string {
+/** Whether `o` is a Join that the team's plans in `view` settle first: its row carries the alert mark. */
+export function joinWontHappen(o: Order, view: PlayerView): boolean {
+  const call = o?.type === 'RespondToProposal' && o.accept && view.diplomacy.calls?.find((c) => c.id === o.proposal);
+  return !!call && !!joinLapse(view, call);
+}
+
+/** What a one-time act scores, after its order's line: in a missions game it is only a deed of a mission. */
+const actVp = (view: PlayerView): string => (missionsOn(view) ? '' : ' · +2 VP, permanent');
+
+/** A short human description of an order, for the pending orders list. `orders`: this turn's, so an attack on a War they declare reads as one (#2813). A Join is weighed against `view.diplomacy.queued`, so pass a view with the team's plans in it (`withLocalDiplomacy`). */
+export function describeOrder(o: Order, view: PlayerView, orders: readonly Order[] = []): string {
   // A corrupted or newer server order may reach a row before the next decoded snapshot.
   if (!o || !isKnownOrderKind(o.type)) return `Unknown order (${String(o?.type ?? 'missing kind')})`;
   const faction = (owner: number | undefined) => view.players.find((p) => p.id === owner)?.faction;
@@ -338,27 +396,30 @@ export function describeOrder(o: Order, view: PlayerView): string {
   const proposal = 'proposal' in o ? view.diplomacy?.proposals.find((p) => p.id === o.proposal) : undefined;
   const kind = 'proposal' in o ? (proposal ? offerLabel(proposal) : treatyLabel(undefined)) : '';
   // An offer is named by the other empire, not by its internal id.
-  const offer = (dir: 'from' | 'to') => (proposal ? `offer ${dir} ${teamName(view, dir === 'from' ? proposal.from : proposal.to)}` : 'offer');
+  const them = (team: TeamId) => withThe(teamName(view, team));
+  const offer = (dir: 'from' | 'to') => (proposal ? `offer ${dir} ${them(dir === 'from' ? proposal.from : proposal.to)}` : 'offer');
   switch (o.type) {
-    case 'BreakTreaty': if (o.agreement === 'OpenBorders') return `Close borders with ${teamName(view, o.with)} · ends turn ${view.turn + 1}`;
-      return `Leave the Alliance with ${teamName(view, o.with)}${cost} · ends turn ${view.turn + 1}`;
+    case 'BreakTreaty': if (o.agreement === 'OpenBorders') return `Close borders with ${them(o.with)} · ends turn ${view.turn + 1}`;
+      return `Leave the Alliance with ${them(o.with)}${cost} · ends turn ${view.turn + 1}`;
     case 'DeclareWar': {
       const allied = view.diplomacy?.relations.some((r) => r.state === 'Alliance' && [r.a, r.b].includes(view.team) && [r.a, r.b].includes(o.against));
       // A surprise war on a team at plain Peace starts the same turn; only breaking an Alliance waits a turn (core `diplomacy`).
-      return `Declare War on ${allied ? 'your ally ' : ''}${teamName(view, o.against)}${allied ? `${cost} · betrayal · begins turn ${view.turn + 1}` : ' · begins this turn'}`;
+      return `Declare War on ${allied ? 'your ally ' : ''}${withThe(nameIfMet(view, o.against))}${allied ? `${cost} · betrayal · begins turn ${view.turn + 1}` : ' · begins this turn'}`;
     }
     case 'ProposeTreaty': {
       const action = view.diplomacy.actions.find((a) => a.order.type === 'ProposeTreaty' && a.order.to === o.to && a.order.kind === o.kind);
       const scope = action && peaceScopeForAction(view, action);
       const label = scope ? [`Offer ${scope.title}.`, scope.reason].filter(Boolean).join(' ')
-        : `Offer ${treatyLabel(o.kind)} to ${teamName(view, o.to)}`;
-      // Deal Gold: positive we pay it, negative we ask for it, when they accept.
-      const deal = !o.gold ? '' : o.gold > 0 ? ` · you pay ${o.gold} Gold if accepted` : ` · asks ${-o.gold} Gold`;
-      return `${label}${deal}${cost} on activation · arrives turn ${view.turn + 1}`;
+        : `Offer ${treatyLabel(o.kind)} to ${them(o.to)}`;
+      const terms = sentOfferGold(o);
+      return `${label}${cost ? `${cost} on activation` : ''}${terms ? ` · ${terms}` : ''} · arrives turn ${view.turn + 1}`;
     }
     case 'RespondToProposal':
-      if (call) return o.accept ? `Join ${teamName(view, call.ally)}'s war on ${teamName(view, call.target)} · at War from turn ${view.turn + 1}`
-        : `Decline ${teamName(view, call.ally)}'s call to arms against ${teamName(view, call.target)} · the Alliance stands`;
+      if (call) {
+        const lapse = o.accept && joinLapse(view, call);
+        return o.accept ? `Join ${possessiveName(them(call.ally))} war on ${them(call.target)} · ${lapse ? `won’t happen, ${lapse}` : `at War from turn ${view.turn + 1}`}`
+          : `Decline ${possessiveName(them(call.ally))} call to arms against ${them(call.target)} · the Alliance stands`;
+      }
       if (proposal && (proposal.kind ?? 'Peace') === 'Peace') {
         const scope = peaceScope(view, proposal);
         const label = o.accept ? `Accept ${scope.subject}; when both teams agree, it ${scope.ending}.`
@@ -372,7 +433,7 @@ export function describeOrder(o: Order, view: PlayerView): string {
     case 'SetAutoFire': return `${unit(o.unit)}: ${o.enabled ? 'auto-fire from city' : 'stop auto-fire'}`;
     case 'MoveUnitPath': case 'MoveUnit': {
       const place = view.cities.find((c) => hexEq(c.pos, o.to))?.name ?? placeName(view, o.to) ?? coord(o.to);
-      const foe = attackTargetName(view, o.unit, o.to);
+      const foe = attackTargetName(withQueuedWars(view, queuedWarTeams(view, orders)), o.unit, o.to);
       // An attack names its target and keeps the place, so it never reads like a reposition (#1597).
       return foe ? `${unit(o.unit)}: attack ${foe}${foe === place ? '' : ` (${place})`}` : `${unit(o.unit)}: move to ${place}`;
     }
@@ -399,6 +460,8 @@ export function describeOrder(o: Order, view: PlayerView): string {
       return `${unit(o.unit)}: rename to ${o.name}`;
     case 'SetCampaign':
       return `${unit(o.unit)}: ${o.city === null ? 'leave its campaign' : `join the campaign of ${city(o.city)}`}`;
+    case 'SetCampaignMaintain':
+      return `Campaign of ${city(o.city)}: ${o.maintain ? (o.suppliers?.length ? `maintain force from ${o.suppliers.map(city).join(', ')}` : 'maintain force') : 'stop maintaining force'}`;
     case 'Raze':
       return o.razing === false ? `Stop razing ${city(o.city)}` : `Raze ${city(o.city)}`;
     case 'Pillage': {
@@ -408,6 +471,7 @@ export function describeOrder(o: Order, view: PlayerView): string {
       return `${unit(o.unit)}: pillage${gain}`;
     }
     case 'AirStrike': return `${plane(o.plane)}: air strike on ${target(o.target)}`;
+    case 'AirHeal': return `${plane(o.plane)}: healing in the hangar`;
     case 'AirRecon': return `${plane(o.plane)}: recon of ${target(o.target)}`;
     case 'Rebase': return `${plane(o.plane)}: rebase to ${city(o.to)}`;
     case 'UpgradeAircraft': {
@@ -419,6 +483,20 @@ export function describeOrder(o: Order, view: PlayerView): string {
       return `${city(o.city)}: build ${itemName(o.item, cityFaction(o.city))}`;
     case 'SetCityAutomation':
       return `${city(o.city)}: ${o.focus ? `automate${o.picked ? ` · chose ${itemName(o.picked, cityFaction(o.city))}` : ''}` : 'stop building automatically'}`;
+    case 'PursueMission': {
+      const name = missionText(view.players.find((p) => p.id === view.me)?.faction, o.chapter, o.route)?.name ?? 'a mission';
+      const now = view.missions?.find((m) => m.player === view.me && m.chapter === o.chapter && m.route === o.route && m.status === 'active');
+      if (o.city === null) return `${now?.city !== undefined ? `${city(now.city)}: ` : ''}stop the mission ${name}`;
+      return `${city(o.city)}: ${now ? 'move the mission' : 'begin the mission'} ${name}${now ? ' here' : ''}`;
+    }
+    case 'SetProvinceSeat':
+      return `${city(o.city)}: ${o.active ? 'designate provincial Seat' : 'retire provincial Seat'}`;
+    case 'SetProvinceProgramme':
+      return `${city(o.seat)}: set provincial programme to ${o.programme}`;
+    case 'SetCityProvinceOverride':
+      return `${city(o.city)}: ${o.manual ? 'manual build override' : 'return to provincial coordination'}`;
+    case 'SetCityDisposition':
+      return `${city(o.city)}: ${o.disposition.toLowerCase()}`;
     case 'SetProductionQueue':
       return `${city(o.city)}: ${o.queue.length ? o.queue.map((item, i) => `${i + 1}. ${itemName(item, cityFaction(o.city))}`).join(' → ') : 'clear production queue'}`;
     case 'BuyItem':
@@ -441,14 +519,14 @@ export function describeOrder(o: Order, view: PlayerView): string {
     }
     case 'Action':
       switch (o.action.action) {
-        case 'Swarm': return `Kindle the New Fire: offer ${view.actions?.swarm?.population ?? 50} population · +2 VP, permanent`;
+        case 'Swarm': return `Kindle the New Fire: offer ${view.actions?.swarm?.population ?? 50} population${actVp(view)}`;
         case 'Sakoku': return o.action.close
-          ? 'Close the country (Sakoku): no war, no Alliances, no tech diffusion · +2 VP after 30 turns closed'
-          : 'Reopen the country: the Sakoku count and its VP are lost';
+          ? 'Close the country (Sakoku): no war, no Alliances, no tech diffusion' + (missionsOn(view) ? '' : ' · +2 VP after 30 turns closed')
+          : (missionsOn(view) ? 'Reopen the country: the Sakoku count is lost' : 'Reopen the country: the Sakoku count and its VP are lost');
         case 'Tomb': return o.action.build
           ? `Build the Royal Tomb: no city builds or grows while the work is on · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns done`
           : `Pause the Royal Tomb: cities build and grow again · ${view.actions?.tomb?.turns ?? 0} of ${view.actions?.tomb?.target ?? RULES.tombTurns} turns kept`;
-        case 'Broadcast': return `Share the Learning: every rival gains ${view.actions?.broadcast?.techs_each ?? 3} free technologies of its choice · +2 VP, permanent`;
+        case 'Broadcast': return `Share the Learning: every rival gains ${view.actions?.broadcast?.techs_each ?? 3} free technologies of its choice${actVp(view)}`;
         case 'RetireVeteran': return `${unit(o.action.unit)}: retire with honour · ${(view.actions?.retire?.retired ?? 0) + 1} of ${view.actions?.retire?.target ?? 3} toward Honour the Veterans`;
         case 'PayAgeCard': {
           const era = o.action.era;

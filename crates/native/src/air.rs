@@ -8,6 +8,7 @@
 //! and `NativeCampaign.swift`.
 
 use super::*;
+use crate::art::{Picture, unit_picture};
 use legatum_client::air::{
     AirState, Spot, air_headline, air_rings, air_state, air_upgrades, aircraft_needing_orders,
     rebase_options, recon_blocker, recon_targets, set_air_order, spots_in, strike_outcome,
@@ -17,6 +18,7 @@ use legatum_client::campaigns::{
     army_words, campaign_of, campaigns_of, choice_for, leavers, set_campaign,
 };
 use legatum_client::city::bearing;
+use legatum_client::fight::walls_name;
 use legatum_client::unit_orders::pending_promotion;
 use legatum_core::UnitKind;
 use legatum_core::data::{fighter_guard_radius, has_unlimited_air_range, is_fighter};
@@ -44,8 +46,10 @@ pub(super) struct AirUi {
     aim: Option<Aim>,
     /// The strike target tapped while aiming: its forecast shows until Strike or a second tap.
     target: Option<Hex>,
-    /// Aircraft kept as they are this turn ("Stay on guard", "Wait"), and the turn.
-    held: (u32, Vec<UnitId>),
+    /// Fighters patrol until damaged. A Bomber waits for this turn only.
+    held: Vec<UnitId>,
+    /// Patrols that took damage and aircraft that finished repairs ask even without a target.
+    woken: Vec<UnitId>,
     /// Campaign offers answered Not now: the city and the units it named.
     declined: Vec<(CityId, Vec<UnitId>)>,
 }
@@ -55,19 +59,23 @@ pub(super) struct AirUi {
 pub struct AirPage {
     pub plane: UnitId,
     pub name: String,
+    pub picture: Picture,
     pub city: CityId,
     pub city_name: String,
     pub hp: i32,
     pub fighter: bool,
+    /// Health restored by Heal, only for a damaged aircraft with no order.
+    pub heal_amount: Option<i32>,
+    pub healing: bool,
     /// What it is doing, in a line ("2 targets within 8 tiles").
     pub status: String,
-    /// A ready Fighter's guard radius in a line; None otherwise (its status says it).
+    /// A ready Fighter's Air Superiority range; None otherwise (its status says it).
     pub reach: Option<String>,
-    /// "No Oil: half strength".
+    /// "Short of Oil. Strength reduced by 25%." (or Steel, or both).
     pub unsupplied: Option<String>,
     /// Its order this turn, as the status says it; Cancel order takes it back.
     pub ordered: bool,
-    /// Held this turn (Stay on guard or Wait answered).
+    /// Held this turn (Air Superiority or Wait answered).
     pub held: bool,
     /// The aircraft in the same hangar, this one included.
     pub hangar: Vec<HangarRow>,
@@ -89,7 +97,7 @@ pub struct AirPage {
     pub scouts: Vec<TargetRow>,
     pub rebases: Vec<legatum_client::air::RebaseOption>,
     pub upgrades: Vec<legatum_client::air::UpgradeRow>,
-    /// "Stay on guard" for a Fighter, "Wait" for a Bomber; None when it has an order.
+    /// "Air Superiority" for a Fighter, "Wait" for a Bomber; None when it has an order.
     pub hold_label: Option<String>,
     /// The air perks it holds, and the one chosen this turn.
     pub perks: Vec<crate::session::unit_orders::unit_page::HeldPerk>,
@@ -122,6 +130,7 @@ pub struct AirDisband {
 pub struct HangarRow {
     pub id: UnitId,
     pub name: String,
+    pub picture: Picture,
     pub hp: i32,
     pub status: String,
     /// Its one order this turn is still free.
@@ -148,6 +157,7 @@ pub struct TargetRow {
 #[derive(Debug, Serialize)]
 pub struct AirAimSnapshot {
     pub plane: UnitId,
+    pub picture: Picture,
     pub aim: Aim,
     pub title: String,
     pub sub: String,
@@ -236,6 +246,7 @@ pub struct AircraftLine {
     pub id: UnitId,
     pub city: CityId,
     pub name: String,
+    pub picture: Picture,
     pub hp: i32,
     pub status: String,
 }
@@ -248,10 +259,7 @@ fn walls_stand(c: &CityView) -> bool {
 /// The one defence line of a campaign's city: "Surat: 280 of 300, health and Walls", "Surat: 180 of 200, health ·
 /// Walls broken", "Surat: 180 of 200, health".
 fn defence_line(view: &PlayerView, c: &CityView) -> String {
-    let walls = legatum_core::data::building_name_for(
-        view.faction_of(c.owner),
-        legatum_core::BuildingKind::Walls,
-    );
+    let walls = walls_name(view, c);
     let (hp, max) = (c.hp + c.walls_hp, c.max_hp + c.walls_max_hp);
     // A breach destroys the Walls (`rules::battle` `destroy_walls`): `walls` is false and `walls_breached` true then.
     // Standing Walls whose bar was never seen (`walls_max_hp` 0) are left out of the numbers, never called broken.
@@ -268,6 +276,25 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
+fn air_unsupplied_line(
+    unsupplied: Option<legatum_core::resources::Resource>,
+    unsupplied_steel: bool,
+) -> Option<String> {
+    let pct = legatum_core::resources::UNSUPPLIED_STRENGTH_PERCENT;
+    match (unsupplied, unsupplied_steel) {
+        (Some(r), true) => Some(format!(
+            "Short of {} and Steel. Strength reduced by {pct}%.",
+            legatum_core::resources::name(r)
+        )),
+        (Some(r), false) => Some(format!(
+            "Short of {}. Strength reduced by {pct}%.",
+            legatum_core::resources::name(r)
+        )),
+        (None, true) => Some(format!("Short of Steel. Strength reduced by {pct}%.")),
+        (None, false) => None,
+    }
+}
+
 impl ClientSession {
     fn own_aircraft(&self, plane: UnitId) -> Option<(&AircraftView, &CityView)> {
         let view = &self.view;
@@ -282,12 +309,41 @@ impl ClientSession {
         Some((a, city))
     }
 
-    fn held_now(&self) -> &[UnitId] {
-        if self.air.held.0 == self.view.turn {
-            &self.air.held.1
-        } else {
-            &[]
+    /// Reissue one-turn repairs from the actual plan, so cancellation, undo and replacement
+    /// take effect without keeping a second list of healing aircraft.
+    pub(super) fn next_air_plan(&mut self, before: &PlayerView) -> Plan {
+        let view = &self.view;
+        let mut orders = Vec::new();
+        self.air.woken.clear();
+        self.air.held.retain(|id| {
+            let Some(a) = view
+                .aircraft
+                .iter()
+                .find(|a| a.id == *id && a.owner == view.me && is_fighter(a.kind))
+            else {
+                return false;
+            };
+            let damaged = before
+                .aircraft
+                .iter()
+                .any(|old| old.id == *id && old.hp > a.hp);
+            if damaged {
+                self.air.woken.push(*id);
+            }
+            !damaged
+        });
+        if !view.finished {
+            for a in view.aircraft.iter().filter(|a| {
+                a.owner == view.me && legatum_client::air::healing(&self.plan.orders, a.id)
+            }) {
+                if a.hp < legatum_core::data::UNIT_HP {
+                    orders.push(Order::AirHeal { plane: a.id });
+                } else {
+                    self.air.woken.push(a.id);
+                }
+            }
         }
+        Plan::new(orders)
     }
 
     pub(super) fn air_aiming(&self) -> bool {
@@ -300,12 +356,19 @@ impl ClientSession {
         let view = &self.view;
         let orders = &self.plan.orders;
         let mut ready: Vec<(&AircraftView, &CityView)> =
-            aircraft_needing_orders(view, orders, self.held_now());
+            aircraft_needing_orders(view, orders, &self.air.held);
         let mut promoting: Vec<(&AircraftView, &CityView)> = view
             .aircraft
             .iter()
-            .filter(|a| !view.finished && a.promotion_choices.is_some())
-            .filter(|a| pending_promotion(orders, a.id).is_none())
+            .filter(|a| {
+                !view.finished
+                    && ((a.promotion_choices.is_some()
+                        && pending_promotion(orders, a.id).is_none())
+                        || (self.air.woken.contains(&a.id)
+                            && !self.air.held.contains(&a.id)
+                            && legatum_client::air::pending_air_order(view, orders, a.id)
+                                .is_none()))
+            })
             .filter(|a| !ready.iter().any(|(r, _)| r.id == a.id))
             .filter_map(|a| self.own_aircraft(a.id))
             .collect();
@@ -372,9 +435,17 @@ impl ClientSession {
                     } else {
                         self.air.target = Some(hex);
                     }
-                } else if peaceful.iter().any(|s| s.at == hex) {
+                } else if let Some(s) = peaceful.iter().find(|s| s.at == hex) {
                     self.air.target = None;
-                    self.notice = Some("You are at Peace with them: declare War first.".into());
+                    self.notice = Some(format!(
+                        "You are {} with them. {}.",
+                        legatum_client::air::peace_word(&self.view, std::slice::from_ref(s)),
+                        legatum_client::air::peace_strike_text(
+                            &self.view,
+                            s.owner,
+                            &self.plan.orders
+                        )
+                    ));
                 } else {
                     self.air.target = None;
                     self.notice = Some("Tap a marked target.".into());
@@ -384,8 +455,16 @@ impl ClientSession {
         Ok(())
     }
 
+    /// The aircraft page or aim on screen, for `Snapshot::place`.
+    pub(super) fn air_place(&self) -> (Option<UnitId>, Option<Aim>, Option<Hex>) {
+        (self.air.plane, self.air.aim, self.air.target)
+    }
+
     /// Give an aircraft its one order this turn; on success the air page shows it again.
     fn give_air(&mut self, plane: UnitId, order: Order) -> Result<(), String> {
+        if self.settling {
+            return Ok(());
+        }
         if self.own_aircraft(plane).is_none() {
             self.notice = Some("That aircraft is not yours.".into());
             return Ok(());
@@ -393,6 +472,7 @@ impl ClientSession {
         let from_aim = self.air.aim.is_some();
         self.edit_plan(|plan, view| set_air_order(view, &mut plan.orders, plane, Some(order)))?;
         if self.notice.is_none() {
+            self.air.held.retain(|p| *p != plane);
             if from_aim {
                 // Ordered on the map: back to the map, where its line now shows.
                 self.close_air();
@@ -431,6 +511,7 @@ impl ClientSession {
             Request::AirStrike { plane, target } => {
                 self.give_air(plane, Order::AirStrike { plane, target })?
             }
+            Request::AirHeal { plane } => self.give_air(plane, Order::AirHeal { plane })?,
             Request::AirRecon { plane, target } => {
                 self.give_air(plane, Order::AirRecon { plane, target })?
             }
@@ -438,24 +519,24 @@ impl ClientSession {
             Request::UpgradeAircraft { plane, to } => {
                 self.give_air(plane, Order::UpgradeAircraft { plane, to })?
             }
-            Request::HoldAir { plane } => {
+            Request::HoldAir { plane, on } => {
                 if self.own_aircraft(plane).is_some() {
-                    let turn = self.view.turn;
-                    if self.air.held.0 != turn {
-                        self.air.held = (turn, Vec::new());
-                    }
-                    let held = &mut self.air.held.1;
-                    match held.iter().position(|p| *p == plane) {
-                        Some(i) => {
-                            held.remove(i);
-                        }
-                        None => held.push(plane),
+                    let held = &mut self.air.held;
+                    held.retain(|p| *p != plane);
+                    if on {
+                        held.push(plane);
                     }
                 }
             }
             Request::CancelAirOrder { plane } => {
+                let resume = legatum_client::air::healing(&self.plan.orders, plane)
+                    && self
+                        .own_aircraft(plane)
+                        .is_some_and(|(a, _)| is_fighter(a.kind));
                 self.edit_plan(|plan, view| set_air_order(view, &mut plan.orders, plane, None))?;
-                self.close_empty_queue();
+                if resume && self.notice.is_none() && !self.air.held.contains(&plane) {
+                    self.air.held.push(plane);
+                }
             }
             Request::PromoteAircraft { plane, perk } => match self.own_aircraft(plane) {
                 None => self.notice = Some("That aircraft is not yours.".into()),
@@ -466,11 +547,13 @@ impl ClientSession {
                     legatum_client::unit_orders::set_promotion(&mut plan.orders, plane, perk)
                 })?,
             },
-            Request::DisbandAircraft { plane } => {
+            Request::DisbandAircraft { plane, on } => {
                 let pending =
                     legatum_client::air::pending_air_order(&self.view, &self.plan.orders, plane);
                 let disbanding = pending.is_some_and(|o| matches!(o, Order::DisbandUnit { .. }));
-                if pending.is_some() && !disbanding {
+                if on == disbanding {
+                    // Sent again: it is so already.
+                } else if pending.is_some() && !disbanding {
                     // Its one order this turn is given: Disband would replace it without a word.
                     self.notice = Some("Cancel its order first.".into());
                 } else if disbanding {
@@ -567,15 +650,13 @@ impl ClientSession {
         let view = &self.view;
         let orders = &self.plan.orders;
         let (plane, city) = self.own_aircraft(self.air.plane?)?;
-        let held = self.held_now();
+        let held = &self.air.held;
         let state = air_state(view, city, plane, orders, held.contains(&plane.id));
         let range = legatum_client::air::reach(plane.kind);
         let (hostile, peaceful) = spots_in(view, city.pos, range, orders);
-        let walls = |owner: PlayerId| {
-            legatum_core::data::building_name_for(
-                view.faction_of(owner),
-                legatum_core::BuildingKind::Walls,
-            )
+        let walls = |at: Hex| {
+            let city = view.cities.iter().find(|c| c.pos == at);
+            city.map_or("Walls", |c| walls_name(view, c))
         };
         // Each row with whether its strike can land, and its damage: a stopped strike sorts last.
         let mut targets: Vec<((bool, i32), TargetRow)> = hostile
@@ -583,7 +664,7 @@ impl ClientSession {
             .map(|s| {
                 let f = self.strike_forecast(plane.id, s.at);
                 let result = match &f {
-                    Some(f) if f.air_defence.is_none() => strike_outcome(f, s.city, walls(s.owner)),
+                    Some(f) if f.air_defence.is_none() => strike_outcome(f, s.city, walls(s.at)),
                     Some(_) => self.air_defence_stops(plane.id, s.at).into(),
                     None if self.known_air_defence(plane, s.at) => {
                         self.air_defence_stops(plane.id, s.at).into()
@@ -620,30 +701,14 @@ impl ClientSession {
             .flatten()
             .map(|(_, t)| t.at);
         let mut targets: Vec<TargetRow> = targets.into_iter().map(|(_, t)| t).collect();
-        targets.extend(
-            peaceful
-                .iter()
-                .map(|s| self.target_row(city, s, "Declare War first".into(), true, false)),
-        );
+        targets.extend(peaceful.iter().map(|s| {
+            let result = legatum_client::air::peace_strike_text(view, s.owner, orders);
+            self.target_row(city, s, result, true, false)
+        }));
         let no_target = hostile.is_empty().then(|| {
-            let mut names: Vec<String> = Vec::new();
-            for s in &peaceful {
-                let n = legatum_client::air::owner_name(view, s.owner);
-                if !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-            match (names.is_empty(), range) {
+            match (peaceful.is_empty(), range) {
                 // The web's `noTargetReason`, word for word.
-                (false, _) => format!(
-                    "{} {} within reach, but at Peace: declare War to strike. The strike can go in the same turn.",
-                    names.join(" and "),
-                    if names.len() == 1 && !names[0].ends_with('s') {
-                        "is"
-                    } else {
-                        "are"
-                    }
-                ),
+                (false, _) => legatum_client::air::peaceful_reason(view, &peaceful, orders),
                 (true, None) => "No enemy unit or city is visible on the map.".into(),
                 (true, Some(r)) => format!(
                     "No enemy unit or city is visible within {r} tiles of {}.",
@@ -658,10 +723,10 @@ impl ClientSession {
             .filter(|s| has_unlimited_air_range(plane.kind) || scoutable.contains(&s.at))
             .map(|s| self.target_row(city, s, String::new(), false, false))
             .collect();
-        // Only beside "2 targets within 5 tiles": the guard line otherwise repeats the status ("On guard: covers …").
+        // Only beside "2 targets within 5 tiles": otherwise the status gives the range.
         let reach = (fighter && matches!(state, AirState::Ready { .. })).then(|| {
             format!(
-                "Guards {} tiles around {}",
+                "Air Superiority within {} tiles of {}",
                 fighter_guard_radius(plane.kind),
                 city.name
             )
@@ -675,6 +740,7 @@ impl ClientSession {
                 HangarRow {
                     id: a.id,
                     name: self.plane_name(a),
+                    picture: self.plane_picture(a),
                     hp: a.hp,
                     free: !matches!(s, AirState::Ordered { .. }),
                     status: air_headline(view, a, city, &s, orders),
@@ -684,15 +750,22 @@ impl ClientSession {
         Some(AirPage {
             plane: plane.id,
             name: self.plane_name(plane),
+            picture: self.plane_picture(plane),
             city: city.id,
             city_name: city.name.clone(),
             hp: plane.hp,
             fighter,
+            heal_amount: (!ordered && plane.hp < legatum_core::data::UNIT_HP && !view.finished)
+                .then(|| legatum_client::air::heal_amount(plane, orders)),
+            healing: matches!(
+                state,
+                AirState::Ordered {
+                    order: Order::AirHeal { .. }
+                }
+            ),
             status: air_headline(view, plane, city, &state, orders),
             reach,
-            unsupplied: plane
-                .unsupplied
-                .map(|r| format!("No {}: half strength", legatum_core::resources::name(r))),
+            unsupplied: air_unsupplied_line(plane.unsupplied, plane.unsupplied_steel),
             ordered,
             held: held.contains(&plane.id),
             hangar,
@@ -713,7 +786,7 @@ impl ClientSession {
             },
             upgrades: air_upgrades(view, plane, orders),
             hold_label: (!ordered)
-                .then(|| if fighter { "Stay on guard" } else { "Wait" }.to_string()),
+                .then(|| if fighter { "Air Superiority" } else { "Wait" }.to_string()),
             perks: self.air_perks(plane),
             promotion: plane
                 .promotion_choices
@@ -786,6 +859,10 @@ impl ClientSession {
             .unwrap_or_else(|| unit_name(&self.view, a.owner, a.kind).to_string())
     }
 
+    fn plane_picture(&self, a: &AircraftView) -> Picture {
+        unit_picture(a.kind, self.view.faction_of(a.owner))
+    }
+
     fn target_row(
         &self,
         city: &CityView,
@@ -797,7 +874,7 @@ impl ClientSession {
         let n = city.pos.distance(s.at);
         TargetRow {
             at: s.at,
-            name: s.name.clone(),
+            name: legatum_client::air::spot_title(&s.name),
             short: legatum_client::air::target_words(&self.view, s.at),
             place: format!("{} {}", plural(n as usize, "tile"), bearing(city.pos, s.at)),
             result,
@@ -890,13 +967,25 @@ impl ClientSession {
                     format!("{} in reach{within}", hostile.len())
                 } else {
                     format!(
-                        "{} in reach{within}, {} at Peace",
+                        "{} in reach{within}, {} {}",
                         hostile.len(),
-                        peaceful.len()
+                        peaceful.len(),
+                        legatum_client::air::peace_word(&self.view, &peaceful)
                     )
                 };
                 let title = self.air.target.map_or_else(
-                    || "Tap a target to strike".to_string(),
+                    || {
+                        if legatum_client::air::can_strike(
+                            &self.view,
+                            &hostile,
+                            &peaceful,
+                            &self.plan.orders,
+                        ) {
+                            "Tap a target to strike".to_string()
+                        } else {
+                            "No target to strike this turn".to_string()
+                        }
+                    },
                     |at| {
                         let words = legatum_client::air::target_words(&self.view, at);
                         let mut c = words.chars();
@@ -924,12 +1013,7 @@ impl ClientSession {
                 .into_iter()
                 .find(|s| s.at == at)
                 .map_or_else(|| "Target".to_string(), |s| s.name);
-            let walls = target_city.map_or("Walls", |c| {
-                legatum_core::data::building_name_for(
-                    self.view.faction_of(c.owner),
-                    legatum_core::BuildingKind::Walls,
-                )
-            });
+            let walls = target_city.map_or("Walls", |c| walls_name(&self.view, c));
             let landed = f.as_ref().filter(|f| f.air_defence.is_none());
             AimedStrike {
                 at,
@@ -972,14 +1056,16 @@ impl ClientSession {
                     format!("Air Defence stops {whose} strike")
                 }),
                 safe: landed.is_some(),
-                intercept: f.as_ref().and_then(|f| f.air_defence.as_ref()).map(|d| {
+                intercept: f.as_ref().and_then(|f| Some((f, f.air_defence.as_ref()?))).map(|(f, d)| {
                     let lost = d.loss_chance >= 100;
                     let health = d.expected_damage_to_attacker;
+                    // A strike that may get through says both outcomes (#2539), as the web's target list does.
+                    let lands = strike_outcome(f, target_city.is_some(), walls);
                     match (self.teammate_first(plane.id, at), lost) {
-                        (true, true) => "An Air Defence may shoot it down".to_string(),
-                        (true, false) => {
-                            format!("An Air Defence may stop it. If it does: −{health} health")
-                        }
+                        (true, true) => format!("An Air Defence may shoot it down. If not: {lands}"),
+                        (true, false) => format!(
+                            "An Air Defence may stop it: your {name} loses {health} health. If not: {lands}"
+                        ),
                         (false, true) => "An Air Defence meets it and shoots it down".to_string(),
                         (false, false) => format!(
                             "An Air Defence meets it: −{health} health, the strike does not land"
@@ -990,6 +1076,7 @@ impl ClientSession {
         });
         Some(AirAimSnapshot {
             plane: plane.id,
+            picture: self.plane_picture(plane),
             aim,
             title,
             sub,
@@ -1006,9 +1093,10 @@ impl ClientSession {
             .aircraft
             .iter()
             .filter(|a| a.city == city.id && a.owner == view.me)
+            .filter(|a| !legatum_client::air::healing(&self.plan.orders, a.id))
             .map(|a| a.kind)
             .collect();
-        // While aiming, only the aiming aircraft's ring (a Fighter's guards as far as it strikes); on its page, the
+        // While aiming, only the aiming aircraft's ring (a Fighter covers its strike range); on its page, the
         // whole hangar's rings.
         let kinds = if self.air.aim.is_some() {
             vec![plane.kind]
@@ -1049,6 +1137,8 @@ impl ClientSession {
             hot: self.air.target,
             attack: self.air.aim == Some(Aim::Strike),
             colour,
+            labels: Vec::new(),
+            raised: false,
         })
     }
 
@@ -1152,7 +1242,7 @@ impl ClientSession {
 
     pub(super) fn aircraft_lines(&self) -> Vec<AircraftLine> {
         let view = &self.view;
-        let held = self.held_now();
+        let held = &self.air.held;
         let mut out: Vec<AircraftLine> = view
             .aircraft
             .iter()
@@ -1163,6 +1253,7 @@ impl ClientSession {
                     id: a.id,
                     city: city.id,
                     name: self.plane_name(a),
+                    picture: self.plane_picture(a),
                     hp: a.hp,
                     status: air_headline(view, a, city, &state, &self.plan.orders),
                 })
@@ -1170,34 +1261,6 @@ impl ClientSession {
             .collect();
         out.sort_by_key(|a| a.id);
         out
-    }
-
-    /// A queued aircraft order as a line on the map, from its base (attack ink for a strike).
-    pub(super) fn air_pending_line(&self, order: &Order) -> Option<PendingLine> {
-        let (plane, to, attack) = match order {
-            Order::AirStrike { plane, target } => (*plane, *target, true),
-            Order::AirRecon { plane, target } => (*plane, *target, false),
-            Order::Rebase { plane, to } => {
-                let pos = self.view.cities.iter().find(|c| c.id == *to)?.pos;
-                (*plane, pos, false)
-            }
-            _ => return None,
-        };
-        let (_, base) = self.own_aircraft(plane)?;
-        Some(PendingLine {
-            from: base.pos,
-            to,
-            attack,
-        })
-    }
-
-    /// Each running campaign's target city: a ring on the map that selects its first unit.
-    pub(super) fn campaign_targets(&self) -> Vec<Hex> {
-        campaigns_of(&self.view, &self.plan.orders)
-            .into_iter()
-            .filter(|c| !c.members.is_empty())
-            .filter_map(|c| c.target.map(|t| t.pos))
-            .collect()
     }
 
     /// The first unit of the campaign against the city at `hex`.
@@ -1340,6 +1403,24 @@ mod tests {
             .filter(|o| legatum_client::air::air_order_plane(&s.view, o) == Some(plane))
             .cloned()
             .collect()
+    }
+
+    #[test]
+    fn every_aircraft_shows_its_painting() {
+        let mut w = world(5);
+        let art = |p: &Picture| p.art.clone().expect("a painting");
+        let (bomber, biplane) = ("units/bomber-256.png", "units/biplane-256.png");
+        let open = json!({"m": "open_air", "plane": w.bomber.0});
+        let snap = call(&mut w.session, open);
+        let page = snap.air_page.expect("the air wing page");
+        assert_eq!(art(&page.picture), bomber);
+        let row = page.hangar.iter().find(|r| r.id == w.biplane).unwrap();
+        assert_eq!(art(&row.picture), biplane);
+        let line = snap.aircraft.iter().find(|a| a.id == w.biplane).unwrap();
+        assert_eq!(art(&line.picture), biplane);
+        let aim = json!({"m": "aim_air", "plane": w.bomber.0, "aim": "strike"});
+        let aim = call(&mut w.session, aim).air_aim.expect("the aim bar");
+        assert_eq!(art(&aim.picture), bomber);
     }
 
     #[test]
@@ -1490,6 +1571,201 @@ mod tests {
         );
     }
 
+    /// #2805: an ally's sight can show an empire you haven't met. The web's words (`airWing.test.ts`).
+    #[test]
+    fn a_target_of_an_empire_not_met_stays_unnamed() {
+        let mut w = world_at(5, legatum_core::diplomacy::RelationState::Peace);
+        call(
+            &mut w.session,
+            json!({"m": "open_air", "plane": w.bomber.0}),
+        );
+        w.session.view.diplomacy.met = w.session.view.players.iter().map(|p| p.team).collect();
+        let met = w.session.air_page().unwrap();
+        assert!(met.no_target.unwrap().starts_with("The Mongols are within"));
+        w.session.view.diplomacy.met.clear();
+        let page = w.session.air_page().unwrap();
+        assert_eq!(
+            page.no_target.as_deref(),
+            Some(
+                "An unknown empire is within reach: declare War to strike. You can strike the same turn."
+            )
+        );
+        assert_eq!(page.targets.len(), 2);
+        for t in &page.targets {
+            assert!(
+                t.name.ends_with(" ·\u{a0}Unknown\u{a0}empire"),
+                "{}",
+                t.name
+            );
+        }
+    }
+
+    /// #2805: three or more empires at Peace in reach are counted, as on the web (`airWing.test.ts`).
+    #[test]
+    fn three_empires_at_peace_are_counted_not_listed() {
+        let w = world_at(5, legatum_core::diplomacy::RelationState::Peace);
+        let spot = |owner: u8| legatum_client::air::Spot {
+            at: at(9, 5),
+            name: String::new(),
+            owner: PlayerId(owner),
+            city: false,
+            camp: false,
+            surprise: false,
+        };
+        let names =
+            legatum_client::air::peace_with(&w.session.view, &[spot(1), spot(2), spot(3), spot(3)]);
+        assert_eq!(names, vec!["3 empires".to_string()]);
+        assert_eq!(legatum_client::air::is_are(&names), "3 empires are");
+
+        // Two rival teams are a choice; two allies in one team are not, since a War is with both.
+        let mut view = w.session.view.clone();
+        let foe = view.players.iter().position(|p| p.id == FOE).unwrap();
+        let (one, own) = (view.players[foe].clone(), view.team);
+        let two = view
+            .players
+            .iter()
+            .position(|p| p.team != one.team && p.team != own)
+            .expect("a second rival team");
+        let spots = [spot(one.id.0), spot(view.players[two].id.0)];
+        let words = |v: &PlayerView| legatum_client::air::war_to_strike(v, &spots, &[]);
+        assert_eq!(
+            words(&view),
+            ": declare War on one to strike it. You can strike the same turn"
+        );
+        let two_team = view.players[two].team;
+        view.players[two].team = one.team;
+        assert_eq!(
+            words(&view),
+            ": declare War to strike. You can strike the same turn"
+        );
+
+        // One ally and one empire at Peace: the hint is short enough to read, as on the web.
+        let mut mixed = view.clone();
+        let mine = mixed.team;
+        for r in &mut mixed.diplomacy.relations {
+            if r.between(mine, one.team) {
+                r.state = legatum_core::diplomacy::RelationState::Alliance;
+            }
+        }
+        mixed.players[two].team = two_team;
+        assert!(
+            legatum_client::air::peaceful_reason(&mixed, &spots, &[])
+                .contains(" are within reach: declare War on one to strike it.")
+        );
+
+        // War already queued on one (an ally, so still at Peace): the hint asks only about the other, by name.
+        view.players[two].team = two_team;
+        let queued = [Order::DeclareWar {
+            against: one.team,
+            breach: false,
+        }];
+        let other = legatum_client::air::peace_with(&view, &spots[1..]).join(" and ");
+        assert_eq!(
+            legatum_client::air::war_to_strike(&view, &spots, &queued),
+            format!(": declare War on {other} to strike. You can strike the same turn")
+        );
+    }
+
+    /// #2805: War on an ally starts next turn, so neither the hint nor the target list offers a strike this turn; and a
+    /// Peace guarantee says no War can be declared. The web's words (`airWing.test.ts`).
+    #[test]
+    fn war_on_an_ally_offers_no_strike_this_turn() {
+        let mut w = world_at(5, legatum_core::diplomacy::RelationState::Peace);
+        let team = w
+            .session
+            .view
+            .players
+            .iter()
+            .find(|p| p.id == FOE)
+            .unwrap()
+            .team;
+        let turn = w.session.view.turn;
+        for a in &mut w.session.view.diplomacy.actions {
+            if matches!(a.order, Order::DeclareWar { .. }) {
+                a.effective_turn = turn + 1;
+            }
+        }
+        call(
+            &mut w.session,
+            json!({"m": "open_air", "plane": w.bomber.0}),
+        );
+        let hint = |w: &World| w.session.air_page().unwrap().no_target.unwrap();
+        assert!(hint(&w).ends_with(" are within reach: declare War to strike next turn."));
+        w.session.plan.orders.push(Order::DeclareWar {
+            against: team,
+            breach: false,
+        });
+        assert!(hint(&w).ends_with(" but at Peace: War starts next turn."));
+        let page = w.session.air_page().unwrap();
+        assert!(
+            page.targets
+                .iter()
+                .all(|t| t.result == "War starts next turn")
+        );
+        w.session.plan.orders.clear();
+        for a in &mut w.session.view.diplomacy.actions {
+            a.blocked_reason = Some("Peace is guaranteed".into());
+        }
+        assert!(hint(&w).ends_with(" within reach, but at Peace: you can't declare War now."));
+        let results = |w: &World| -> Vec<String> {
+            let page = w.session.air_page().unwrap();
+            page.targets.into_iter().map(|t| t.result).collect()
+        };
+        assert!(results(&w).iter().all(|r| r == "Can't declare War now"));
+        // Nothing here can be struck, so the aim bar doesn't ask for a tap.
+        let aim_title = |w: &mut World| {
+            call(
+                &mut w.session,
+                json!({"m": "aim_air", "plane": w.bomber.0, "aim": "strike"}),
+            )
+            .air_aim
+            .unwrap()
+            .title
+        };
+        assert_eq!(aim_title(&mut w), "No target to strike this turn");
+        // A Peace guarantee says when it ends: `guarantee_until` is the first turn War can be declared.
+        for r in &mut w.session.view.diplomacy.relations {
+            r.guarantee_until = turn + 6;
+        }
+        call(
+            &mut w.session,
+            json!({"m": "open_air", "plane": w.bomber.0}),
+        );
+        assert!(hint(&w).ends_with(&format!(
+            " within reach, but at Peace: you can't declare War before turn {}.",
+            turn + 6
+        )));
+        let ends = format!("No War before turn {}", turn + 6);
+        assert!(results(&w).iter().all(|r| *r == ends));
+        for r in &mut w.session.view.diplomacy.relations {
+            r.guarantee_until = 0;
+        }
+
+        // An ally is allied, not at Peace, and its rows say the strike waits a turn.
+        for a in &mut w.session.view.diplomacy.actions {
+            a.blocked_reason = None;
+        }
+        for r in &mut w.session.view.diplomacy.relations {
+            r.state = legatum_core::diplomacy::RelationState::Alliance;
+        }
+        assert!(
+            hint(&w)
+                .ends_with(" within reach, but allied with you: declare War to strike next turn.")
+        );
+        assert!(
+            results(&w)
+                .iter()
+                .all(|r| r == "Declare War, strike next turn")
+        );
+        let target = w.session.air_page().unwrap().targets[0].at;
+        assert_eq!(aim_title(&mut w), "Tap a target to strike");
+        w.session.air_tap(target).unwrap();
+        assert_eq!(
+            w.session.notice.as_deref(),
+            Some("You are allied with them. Declare War, strike next turn.")
+        );
+    }
+
     #[test]
     fn a_strike_an_air_defence_stops_is_never_the_suggested_one() {
         let war = legatum_core::diplomacy::RelationState::War;
@@ -1617,7 +1893,14 @@ mod tests {
         w.session.air.target = Some(city);
         let target = w.session.air_aim().unwrap().target.unwrap();
         assert_eq!(target.result, "Air Defence may stop it");
-        assert!(target.intercept.unwrap().starts_with("An Air Defence may "));
+        let intercept = target.intercept.unwrap();
+        assert!(intercept.starts_with("An Air Defence may "));
+        // Both outcomes: what the strike does if it gets through follows what the Air Defence does.
+        let f = w.session.strike_forecast(ours, city).unwrap();
+        assert!(
+            intercept.ends_with(&format!(". If not: {}", strike_outcome(&f, true, "Walls"))),
+            "{intercept}"
+        );
     }
 
     /// Research opened over an aim hides the aim's forecast: a tap on the map only puts it away.
@@ -1674,6 +1957,66 @@ mod tests {
         let snap = call(&mut w.session, json!({"m": "tap", "hex": w.foe_unit}));
         let aimed = snap.air_aim.unwrap().target.expect("the aimed strike");
         assert_eq!(aimed.result, "Strikes when the War starts");
+    }
+
+    #[test]
+    fn heal_stands_down_damaged_aircraft_until_full_and_can_be_cancelled() {
+        let mut w = world_with(5, legatum_core::diplomacy::RelationState::War, |s, _| {
+            for plane in &mut s.aircraft {
+                plane.hp = 71;
+            }
+        });
+        assert!(
+            call(&mut w.session, json!({"m":"set_lens", "lens":"air"}))
+                .lens
+                .has_air_coverage
+        );
+        for id in [w.biplane, w.bomber] {
+            let s = &mut w.session;
+            let open = call(s, json!({"m": "open_air", "plane": id}))
+                .air_page
+                .unwrap();
+            assert_eq!(open.heal_amount, Some(20));
+            let snap = call(s, json!({"m": "air_heal", "plane": id}));
+            assert!(!snap.lens.has_air_coverage);
+            let page = snap.air_page.unwrap();
+            assert!(page.ordered && page.healing);
+            assert_eq!(page.heal_amount, None);
+            assert!(page.status.contains("Healing 20 health"));
+            assert_eq!(page.status.contains("no Air Superiority"), id == w.biplane);
+            assert_eq!(air_orders(s, id), [Order::AirHeal { plane: id }]);
+            let resumed = call(s, json!({"m": "cancel_air_order", "plane": id}))
+                .air_page
+                .unwrap();
+            assert!(!resumed.ordered && !resumed.healing);
+            assert!(air_orders(s, id).is_empty());
+            if id == w.biplane {
+                assert!(resumed.held);
+                assert_eq!(resumed.hold_label.as_deref(), Some("Air Superiority"));
+            }
+            call(s, json!({"m": "air_heal", "plane": id}));
+        }
+        let s = &mut w.session;
+        call(s, json!({"m":"end_turn"}));
+        for id in [w.biplane, w.bomber] {
+            let page = call(s, json!({"m": "open_air", "plane": id}))
+                .air_page
+                .unwrap();
+            assert!(page.healing && page.status.contains("Healing 9 health"));
+        }
+        call(s, json!({"m":"end_turn"}));
+        for id in [w.biplane, w.bomber] {
+            let page = call(s, json!({"m": "open_air", "plane": id}))
+                .air_page
+                .unwrap();
+            assert_eq!(page.hp, 100);
+            assert!(page.heal_amount.is_none() && !page.healing);
+            assert!(
+                s.air_decisions()
+                    .iter()
+                    .any(|d| matches!(d, Decision::Air { id: p, .. } if *p == id))
+            );
+        }
     }
 
     #[test]
@@ -1743,13 +2086,12 @@ mod tests {
                 to: Some(UnitKind::Bomber)
             }]
         );
-        // The upgrade has no mark on the map: it is a row in the queued strip, with its cancel.
-        let row = snap
-            .economy
-            .strip
+        // The upgrade has no mark on the map: it is a row in This turn, with its cancel.
+        let rows = w.session.queued_traces();
+        let row = rows
             .iter()
             .find(|r| r.title.starts_with("Biplane in "))
-            .expect("the upgrade's row in the queued strip");
+            .expect("the upgrade's row in This turn");
         assert_eq!(row.line.as_deref(), Some("Upgrades to Bomber at turn end"));
         assert_eq!(
             row.cancel_label.as_deref(),
@@ -1759,10 +2101,10 @@ mod tests {
             &mut w.session,
             json!({"m": "cancel_air_order", "plane": w.biplane.0}),
         );
-        // Stay on guard answers the Biplane for this turn only.
+        // Air Superiority persists until the Fighter takes damage.
         let snap = call(
             &mut w.session,
-            json!({"m": "hold_air", "plane": w.biplane.0}),
+            json!({"m": "hold_air", "plane": w.biplane.0, "on": true}),
         );
         assert!(snap.air_page.unwrap().held);
         assert!(
@@ -1774,7 +2116,23 @@ mod tests {
         // The turn resolves with the recon; the Bomber is ready again next turn.
         let snap = call(&mut w.session, json!({"m": "end_turn"}));
         assert!(snap.air_page.is_none());
-        assert!(!w.session.held_now().contains(&w.biplane));
+        assert!(w.session.air.held.contains(&w.biplane));
+        let before = w.session.view.clone();
+        w.session
+            .view
+            .aircraft
+            .iter_mut()
+            .find(|a| a.id == w.biplane)
+            .unwrap()
+            .hp -= 50;
+        w.session.plan = w.session.next_air_plan(&before);
+        assert!(!w.session.air.held.contains(&w.biplane));
+        assert!(
+            w.session
+                .air_decisions()
+                .iter()
+                .any(|d| matches!(d, Decision::Air { id, .. } if *id == w.biplane))
+        );
     }
 
     #[test]
@@ -1785,7 +2143,10 @@ mod tests {
         call(&mut w.session, json!({"m": "select_unit", "unit": first.0}));
         let snap = call(&mut w.session, json!({"m": "tap", "hex": at(9, 5)}));
         assert!(snap.preview.is_some(), "{:?}", snap.notice);
-        let snap = call(&mut w.session, json!({"m": "confirm"}));
+        let snap = call(
+            &mut w.session,
+            json!({"m": "confirm", "unit": first.0, "target": at(9, 5), "ranged": false}),
+        );
         assert!(snap.notice.is_none(), "{:?}", snap.notice);
         call(&mut w.session, json!({"m": "select_unit", "unit": first.0}));
         let card = w.session.campaign_card().expect("the campaign choice");
@@ -1846,7 +2207,10 @@ mod tests {
         // A member given an order of the player's own leaves at End turn.
         let snap = call(&mut w.session, json!({"m": "select_unit", "unit": first.0}));
         assert!(snap.campaign.unwrap().member);
-        call(&mut w.session, json!({"m": "skip"}));
+        call(
+            &mut w.session,
+            json!({"m": "skip", "unit": first.0, "on": true}),
+        );
         assert!(
             w.session
                 .orders_with_campaigns()
@@ -1872,7 +2236,10 @@ mod tests {
             for u in w.soldiers.clone() {
                 call(&mut w.session, json!({"m": "select_unit", "unit": u.0}));
                 call(&mut w.session, json!({"m": "tap", "hex": at(9, 5)}));
-                call(&mut w.session, json!({"m": "confirm"}));
+                call(
+                    &mut w.session,
+                    json!({"m": "confirm", "unit": u.0, "target": at(9, 5), "ranged": false}),
+                );
             }
             let snap = call(&mut w.session, json!({"m": "snapshot"}));
             assert_eq!(snap.campaign_offer.is_some(), offered, "turn {turn}");
@@ -1905,7 +2272,10 @@ mod tests {
             for u in w.soldiers.clone() {
                 call(&mut w.session, json!({"m": "select_unit", "unit": u.0}));
                 call(&mut w.session, json!({"m": "tap", "hex": at(9, 5)}));
-                call(&mut w.session, json!({"m": "confirm"}));
+                call(
+                    &mut w.session,
+                    json!({"m": "confirm", "unit": u.0, "target": at(9, 5), "ranged": false}),
+                );
             }
             let snap = call(&mut w.session, json!({"m": "launch_campaign"}));
             assert_eq!(snap.campaigns.len(), 1);
@@ -1979,5 +2349,67 @@ mod tests {
         // Never built.
         c.walls = false;
         assert!(defence_line(view, &c).ends_with(", health"));
+    }
+
+    #[test]
+    fn air_page_unsupplied_reports_single_25_percent_penalty_for_raw_steel_and_combined_shortages()
+    {
+        use legatum_core::resources::{Resource, UNSUPPLIED_STRENGTH_PERCENT};
+
+        let mut w = world(5);
+        call(
+            &mut w.session,
+            json!({"m": "open_air", "plane": w.bomber.0}),
+        );
+        let expected_pct = format!("Strength reduced by {UNSUPPLIED_STRENGTH_PERCENT}%.");
+        let check = |w: &mut World, raw: Option<Resource>, steel: bool, expected: Option<&str>| {
+            let plane = w
+                .session
+                .view
+                .aircraft
+                .iter_mut()
+                .find(|a| a.id == w.bomber)
+                .unwrap();
+            plane.unsupplied = raw;
+            plane.unsupplied_steel = steel;
+            let got = w.session.air_page().unwrap().unsupplied;
+            assert_eq!(got.as_deref(), expected);
+            if let Some(line) = got.as_deref() {
+                assert!(!line.contains("half strength"), "stale copy: {line}");
+                assert!(line.contains(&expected_pct), "missing 25% copy: {line}");
+            }
+        };
+
+        check(&mut w, None, false, None);
+        check(
+            &mut w,
+            Some(Resource::Oil),
+            false,
+            Some(&format!("Short of Oil. {expected_pct}")),
+        );
+        check(
+            &mut w,
+            Some(Resource::Silicon),
+            false,
+            Some(&format!("Short of Silicon. {expected_pct}")),
+        );
+        check(
+            &mut w,
+            None,
+            true,
+            Some(&format!("Short of Steel. {expected_pct}")),
+        );
+        check(
+            &mut w,
+            Some(Resource::Oil),
+            true,
+            Some(&format!("Short of Oil and Steel. {expected_pct}")),
+        );
+        check(
+            &mut w,
+            Some(Resource::Silicon),
+            true,
+            Some(&format!("Short of Silicon and Steel. {expected_pct}")),
+        );
     }
 }

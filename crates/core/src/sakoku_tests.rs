@@ -184,6 +184,7 @@ fn a_vow_cannot_ride_with_a_declaration_or_a_signature() {
         kind: TreatyKind::Alliance,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     assert_eq!(validate_actions(&s, P0, &[ally, close()]).len(), 1);
@@ -210,6 +211,7 @@ fn a_closed_country_cannot_declare_war_or_ally_but_can_make_peace() {
         kind: TreatyKind::Alliance,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     // Open: both are legal.
@@ -218,11 +220,18 @@ fn a_closed_country_cannot_declare_war_or_ally_but_can_make_peace() {
     close_now(&mut s);
     let err = crate::diplomacy::check_order(&s, P0, &war).unwrap_err();
     assert!(err.contains("closed the country"), "{err}");
+    // India reads its own vow as "You"; a rival reads India's name.
     let err = crate::diplomacy::check_order(&s, P0, &ally(s.team_of(P1))).unwrap_err();
-    assert!(err.contains("closed the country"), "{err}");
+    assert_eq!(
+        err,
+        "You have closed the country (Sakoku): a closed country can't join an Alliance"
+    );
     // A rival can't ally with India either.
     let err = crate::diplomacy::check_order(&s, P1, &ally(s.team_of(P0))).unwrap_err();
-    assert!(err.contains("closed the country"), "{err}");
+    assert_eq!(
+        err,
+        "India has closed the country (Sakoku): a closed country can't join an Alliance"
+    );
     // But rivals may ally with each other, and India may still end a war.
     assert!(crate::diplomacy::check_order(&s, P1, &ally(s.team_of(P2))).is_ok());
     relate(&mut s, P0, P1, RelationState::War);
@@ -231,6 +240,7 @@ fn a_closed_country_cannot_declare_war_or_ally_but_can_make_peace() {
         kind: TreatyKind::Peace,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     assert!(crate::diplomacy::check_order(&s, P0, &peace).is_ok());
@@ -260,6 +270,7 @@ fn an_unmet_closed_country_is_refused_as_unmet_and_named_after_contact() {
             kind,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         // Unmet and open: the ordinary first-contact refusal.
@@ -276,6 +287,7 @@ fn an_unmet_closed_country_is_refused_as_unmet_and_named_after_contact() {
             kind,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         };
         let err = crate::diplomacy::check_order(&s, P0, &back).unwrap_err();
@@ -289,6 +301,40 @@ fn an_unmet_closed_country_is_refused_as_unmet_and_named_after_contact() {
 }
 
 #[test]
+fn the_refusal_names_the_closed_empire_not_its_whole_team() {
+    // India (P0) and Byzantium (P1) are permanent teammates; the Mongols (P2) are a rival.
+    let mut s = test_game(&[
+        (Faction::India, 0),
+        (Faction::Byzantium, 0),
+        (Faction::Mongols, 1),
+    ]);
+    found(&mut s, P0, at(3, 3));
+    found(&mut s, P1, at(14, 14));
+    found(&mut s, P2, at(3, 15));
+    relate(&mut s, P0, P2, RelationState::Peace);
+    close_now(&mut s);
+    let ally = |to| Order::ProposeTreaty {
+        to,
+        kind: TreatyKind::Alliance,
+        gold: 0,
+        gold_per_turn: 0,
+        food_per_turn: 0,
+        resources: Vec::new(),
+    };
+    let india = "India has closed the country (Sakoku): a closed country can't join an Alliance";
+    // The rival and the open teammate both read the name of the one empire that closed.
+    let err = crate::diplomacy::check_order(&s, P2, &ally(s.team_of(P0))).unwrap_err();
+    assert_eq!(err, india);
+    let err = crate::diplomacy::check_order(&s, P1, &ally(s.team_of(P2))).unwrap_err();
+    assert_eq!(err, india);
+    let err = crate::diplomacy::check_order(&s, P0, &ally(s.team_of(P2))).unwrap_err();
+    assert_eq!(
+        err,
+        "You have closed the country (Sakoku): a closed country can't join an Alliance"
+    );
+}
+
+#[test]
 fn a_pending_alliance_is_refused_once_the_country_is_closed() {
     let s = world();
     // P1 proposes an Alliance to India while it is open; India then closes the country.
@@ -297,6 +343,7 @@ fn a_pending_alliance_is_refused_once_the_country_is_closed() {
         kind: TreatyKind::Alliance,
         gold: 0,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
     let mut orders = std::collections::BTreeMap::new();
@@ -522,6 +569,7 @@ fn a_teammate_cannot_sign_an_alliance_on_the_turn_india_closes() {
             kind: TreatyKind::Alliance,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         }],
     );

@@ -3,11 +3,13 @@
 // (map/targetTags.ts, mobile/trays/ForecastStrip.tsx), so they never disagree. Combat has no roll (rules 103): each
 // chance is 0 or 100.
 import { ownerName as ownerNameOf } from './barbarians';
+import { factionIfMet, unmetPlayer } from './empires';
 import type { BattleForecast, CityAssaultForecast, CombinedUnitForecast, Hex, Order, PlayerView, UnitView } from './types';
 import { attacksInMelee, itemName } from './data';
 import { capitalMark } from './capitalMark';
 import { cityFireStatus } from './format';
 import { defenderAt, exactOdds, damage } from './combat';
+import { peakAttackCost, previewPath } from './path';
 import { attackAftermath } from './aftermath';
 import { assaultSummary, attackerRisk, lastCityWarning, occupationLockWarning, cityFireOutcome, cityShotTarget, cityStrikeWarning, forecastWinLabel, homecoming, homecomingLine } from './ui/forecastWarnings';
 
@@ -59,6 +61,8 @@ export function forecastHeadline(p: {
   intercepted?: boolean;
   /** A teammate's strike could meet that Air Defence first (`air_defence_teammate`): the words say "may". */
   mayPass?: boolean;
+  /** With `mayPass`: what this strike takes off the Walls and the health if it lands. Omitted when that is not known. */
+  through?: { walls: number; health: number };
   /** A Celtic capture: the city burns for Gold (the core sends `sack_gold`). */
   sacked?: boolean;
   /** The Walls and health figures are the whole pooled assault on the city, not this attack alone (#2114 review). */
@@ -78,8 +82,13 @@ export function forecastHeadline(p: {
   // A walled city's loss names its Walls as the thing that loses health: "Berlin's Walls lose 9 health" (and the city's own
   // health, once a hit gets past them). "Berea loses 14 Alpine Redoubt" read as if the city lost a building (#2539).
   const wallsName = p.wallsName ?? 'Walls';
-  const theirs = walls > 0 ? `${p.cityName ?? target}'s ${wallsName} ${wallsName === 'Walls' ? 'lose' : 'loses'} ${walls} health${p.theyLose > 0 ? ` and the city loses ${p.theyLose} health` : ''}` : null;
-  const pooledTake = [walls > 0 ? `${walls} ${wallsName}` : null, p.theyLose > 0 ? `${p.theyLose} city health` : null].filter(Boolean).join(' and ');
+  const wallsHit = (hit: number, health: number) => `${p.cityName ?? target}'s ${wallsName} ${wallsName === 'Walls' ? 'lose' : 'loses'} ${hit} health${health > 0 ? ` and the city loses ${health} health` : ''}`;
+  const theirs = walls > 0 ? wallsHit(walls, p.theyLose) : null;
+  // "Your attacks take 32 health from the Walls and 9 from the city" (#2539: "take 32 Alpine Redoubt" read as taking a building).
+  // The card already names the city, and its name here cost the tallest card a line.
+  const pooledTake = walls > 0
+    ? `${walls} health from the ${wallsName}${p.theyLose > 0 ? ` and ${p.theyLose} from the city` : ''}`
+    : p.theyLose > 0 ? `${p.theyLose} health from ${target}` : '';
   const detail = p.pooled && pooledTake
     // Your unit's own loss is in its column and the city-fire line: the headline says what the whole assault does (#2114 review).
     ? `Your attacks take ${pooledTake}.`
@@ -96,9 +105,12 @@ export function forecastHeadline(p: {
         : `An even trade: you each lose ${p.youLose} health.`;
   // Combat has no roll (rules 103): each chance is 0 or 100, so the outcome is certain.
   if (p.intercepted && p.mayPass) {
+    // Both outcomes: only the bad one made a strike that may well land read as pointless (#2539).
+    const t = p.through;
+    const lands = !t || t.walls + t.health <= 0 ? '' : ` If not, ${t.walls > 0 ? wallsHit(t.walls, t.health) : `${target} loses ${t.health} health`}.`;
     return p.loss >= 100
-      ? { kind: 'loss', tone: 'bad', tradeTone: 'bad', detail: `Air Defence may stop the strike. If it does, ${target} takes no damage.`, title: `Your ${p.unitLabel} may be destroyed` }
-      : { kind: 'survive', tone: 'bad', tradeTone: 'bad', detail: `If Air Defence stops it, your ${p.unitLabel} loses ${p.youLose} health and ${target} takes no damage.`, title: 'Air Defence may stop the strike' };
+      ? { kind: 'loss', tone: 'bad', tradeTone: 'bad', detail: `If Air Defence stops the strike, ${target} takes no damage.${lands}`, title: `Your ${p.unitLabel} may be destroyed` }
+      : { kind: 'survive', tone: 'bad', tradeTone: 'bad', detail: lands ? `If Air Defence stops it, you lose ${p.youLose} health.${lands}` : `If Air Defence stops it, your ${p.unitLabel} loses ${p.youLose} health and ${target} takes no damage.`, title: 'Air Defence may stop the strike' };
   }
   if (p.intercepted) {
     return p.loss >= 100
@@ -143,7 +155,7 @@ export function tradeMark(t: ForecastHeadline['tradeTone']): string {
 /** Another of your units queued to attack the same tile in melee, with its own core forecast there. */
 export type PartnerForecast = { unit: number; forecast: BattleForecast };
 
-export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerView, unit: UnitView, target: Hex, _orders: Order[], assault: CityAssaultForecast | null = null, partners: readonly PartnerForecast[] | null = null, combined: CombinedUnitForecast | null = null) {
+export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerView, unit: UnitView, target: Hex, orders: Order[], assault: CityAssaultForecast | null = null, partners: readonly PartnerForecast[] | null = null, combined: CombinedUnitForecast | null = null) {
   const { city, unit: defUnit, owner: defOwner, name: defName } = defenderAt(view, target);
   const faction = view.players.find((p) => p.id === unit.owner)?.faction;
   const unitLabel = itemName({ kind: 'Unit', unit: unit.kind }, faction);
@@ -229,6 +241,8 @@ export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerVi
   const defAfter = intercept ? f.defender_hp
     : !city && combined ? combined.hp_after
     : assault && city && !defUnit?.military ? assault.city_hp_after
+    // A city on 0 health: the garrison takes every queued attack directly, so its column pools them too (#2682).
+    : assault?.garrison && assault.garrison.unit === defUnit?.id ? assault.garrison.hp_after
     : Math.max(0, f.defender_hp - hpDealt);
   const combinedDefDelta = !city && combined && !intercept && f.defender_hp > combined.hp_after
     ? `−${f.defender_hp - combined.hp_after} combined`
@@ -239,6 +253,8 @@ export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerVi
   const wallsLoss = city && !(defUnit && defUnit.military) && !intercept
     ? pooledWalls && assault ? Math.max(0, (assault.walls_hp ?? 0) - (assault.walls_hp_after ?? 0)) : Math.min(f.walls?.hp ?? 0, ownWalls)
     : 0;
+  // Walls that take the whole hit leave the city's own health as it was: no "200 → 200" on the card or the touch summary (#2696).
+  const wallsTakeAll = wallsLoss > 0 && defAfter === f.defender_hp;
   const combinedInfo = !city && combined ? combinedSummary(combined) : null;
   const youLose = f.attacker_hp - hpAfter;
   const ownDefLoss = Math.min(f.defender_hp, hpDealt);
@@ -271,14 +287,19 @@ export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerVi
           ? `This attack deals ${dealt} damage; you lose no health.`
           : `This attack deals ${dealt} damage; you lose ${youLose} health.`
     : null;
-  // The city's Walls and health bars pool every attack queued on it this turn: the words say so (#2114 review).
-  const pooledCity = !!assault && !!city && !defUnit?.military && assault.attacks > 1;
+  // The defender's column (the city, or a fallen city's garrison) pools every attack queued on it this turn: the words say so (#2114 review).
+  const pooledCity = !!assault && !!city && assault.attacks > 1 && (!defUnit?.military || assault.garrison?.unit === defUnit.id);
+  // What a strike that a teammate's may shield does if it lands: this strike alone, so not with other attacks on the same target.
+  const throughWalls = city && !defUnit?.military ? f.walls?.expected_damage ?? 0 : 0;
+  const through = intercept && f.air_defence_teammate && !pooledCity && !combined
+    ? { walls: throughWalls, health: Math.min(f.defender_hp, Math.max(0, f.expected_damage_to_defender - throughWalls)) }
+    : undefined;
   const baseHeadline = forecastHeadline({
     win, loss, winLabel, unitLabel, defName, cityName: city?.name ?? null,
     youLose, theyLose: !city && combined ? ownDefLoss : f.defender_hp - defAfter, ranged,
-    wallsLose: wallsLoss, intercepted: !!intercept, mayPass: f.air_defence_teammate, sacked: f.sack_gold != null,
+    wallsLose: wallsLoss, intercepted: !!intercept, mayPass: f.air_defence_teammate, through, sacked: f.sack_gold != null,
     pooled: pooledCity, garrisonHit: !!city && !!defUnit?.military,
-    wallsName: city ? itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === city.owner)?.faction) : undefined,
+    wallsName: city ? itemName({ kind: 'Building', building: 'Walls' }, factionIfMet(view, city.owner)) : undefined,
   });
   const combinedTradeTone: ForecastHeadline['tradeTone'] = loss >= 100
     ? 'bad'
@@ -325,7 +346,12 @@ export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerVi
     ? exactOdds(f.attacker_strength.total, f.defender_strength.total - fortified, Math.max(1, f.attacker_hp - (fire?.fire ?? 0)), f.defender_hp, false).win
     : null;
   // A unit its own fight destroys (or that is skipped after lethal earlier waves) never advances, so it has no aftermath.
-  const aftermath = ranged || loss >= 100 || skippedAfterLethal ? null : attackAftermath(view, unit, target, f, hpAfter, win > 0 || (unfortified ?? 0) > 0, unfortified);
+  const peak = !ranged && peakAttackCost(view, unit, target) !== null
+    ? 'Your unit stays beside the Mountain even if it wins.' : null;
+  const approach = peak ? previewPath(view, unit.pos, target, orders, unit.id) : null;
+  const landing = !peak ? target : approach?.length === 1 ? unit.pos : approach?.at(-2);
+  const aftermath = ranged || !landing || loss >= 100 || skippedAfterLethal ? null
+    : attackAftermath(view, unit, target, f, hpAfter, win > 0 || (unfortified ?? 0) > 0, unfortified, landing);
   // Occupation lock experiment: a capture that can happen this turn also locks the capturing unit and freezes the city.
   // Taking an empire's last city eliminates it, which lifts the occupation lock at once: only one of the two rows applies.
   const rebelWarning = city && assault?.can_capture && assault.capture_chance > 0 ? lastCityWarning(view, city) : null;
@@ -351,31 +377,35 @@ export function forecastModel(f: BattleForecast, ranged: boolean, view: PlayerVi
             ? attackers > 1 || preContactDamage > 0
               ? `${preContactDamage > 0 ? `Enemy city fire deals −${preContactDamage} health before contact. ` : ''}This unit makes first contact alone and takes the full counterattack (${Math.min(combinedMe.damage_to_attacker, hpBeforeReply)} health).`
               : null
-            : `${preContactDamage > 0 ? `Enemy city fire deals −${preContactDamage} health before contact. ` : ''}${combinedReplyingCount - 1} other unit${combinedReplyingCount - 1 === 1 ? '' : 's'} also make${combinedReplyingCount - 1 === 1 ? 's' : ''} contact in this round, so you share the counterattack. ${combinedMe.damage_to_attacker >= fullCounter ? `You lose ${Math.min(combinedMe.damage_to_attacker, hpBeforeReply)} health to it.` : `You lose ${Math.min(combinedMe.damage_to_attacker, hpBeforeReply)} health, not ${fullCounter}.`}`
+            : `${preContactDamage > 0 ? `Enemy city fire deals −${preContactDamage} health before contact. ` : ''}${combinedReplyingCount - 1} other unit${combinedReplyingCount - 1 === 1 ? '' : 's'} also make${combinedReplyingCount - 1 === 1 ? 's' : ''} contact in this round, so you share the counterattack: ${Math.min(combinedMe.damage_to_attacker, hpBeforeReply)} health${combinedMe.damage_to_attacker >= fullCounter ? '' : `, not ${fullCounter}`}.`
     : attackers === 1 ? null
       // None of the counterattack reaches you: no line, or "you lose 0 health" reads against a headline loss from city fire (#2114 review).
       : sharedCounter === 0 ? null
-      : `${mates.length} other unit${mates.length === 1 ? '' : 's'} also attack${mates.length === 1 ? 's' : ''}, so you share the counterattack. ${sharedCounter === null
-        ? 'Until your share is known, this card shows this attack alone.'
-        : sharedCounter >= fullCounter ? `You lose ${Math.min(sharedCounter, f.attacker_hp)} health to it.`
-        : `You lose ${Math.min(sharedCounter, f.attacker_hp)} health, not ${fullCounter}.`}`;
+      : `${mates.length} other unit${mates.length === 1 ? '' : 's'} also attack${mates.length === 1 ? 's' : ''}, so you share the counterattack${sharedCounter === null
+        ? '. Until your share is known, this card shows this attack alone.'
+        : `: ${Math.min(sharedCounter, f.attacker_hp)} health${sharedCounter >= fullCounter ? '' : `, not ${fullCounter}`}.`}`;
+  // Core's table starts with the unit's name as its people call it: a stranger's says the plain kind, as `defName` does (#2805).
+  // A city's has its Walls under their own name too.
+  const plain = defUnit ? { kind: 'Unit' as const, unit: defUnit.kind } : { kind: 'Building' as const, building: 'Walls' as const };
+  const peoples = unmetPlayer(view, defOwner) ? itemName(plain, view.players.find((p) => p.id === defOwner)?.faction) : null;
+  const theirs = peoples === null ? f.defender_strength
+    : { ...f.defender_strength, parts: f.defender_strength.parts.map(([label, n]): [string, number] => [label.replace(peoples, itemName(plain)), n]) };
   // The two strengths that fight: a strike an Air Defence stops is its duel with the Air Defence, never with the target.
   const strengths = intercept
     ? { you: { total: intercept.striker_strength, parts: intercept.striker_parts ?? [] }, them: { total: intercept.interceptor_strength, parts: intercept.interceptor_parts ?? [] } }
-    : { you: f.attacker_strength, them: f.defender_strength };
+    : { you: f.attacker_strength, them: theirs };
   return {
     strengths, intercepted: !!intercept,
     city, defUnit, defOwner, defName, unitLabel, fire, win, winLabel, loss, taken, dealt, verdict, tone: headline.tone, strike,
     preContactDamage,
-    combinedReply: combinedMe?.damage_to_attacker ?? 0,
     // The whole-fight block earns its room when a garrison stands under the city or other attacks are pooled; a lone attack on an empty city is already the card above.
     assault: city && assault && (assault.garrison || assault.attacks > 1) ? assault : null,
     counterText,
-    ownerName: ownerNameOf(view, defOwner),
-    defMax, defAfter, pooledCity, sharedCounter, combinedDefDelta, interceptedWithCombined, wallsLoss, headline,
+    ownerName: unmetPlayer(view, defOwner) ? 'Unknown empire' : ownerNameOf(view, defOwner),
+    defMax, defAfter, pooledCity, sharedCounter, combinedDefDelta, interceptedWithCombined, wallsLoss, wallsTakeAll, headline,
     // The headline already names the loss: the red risk row would only repeat it.
     risk: headline.kind === 'loss' ? null : risk,
-    hpAfter, aftermath, lockWarning, rebelWarning,
+    hpAfter, peak, aftermath, lockWarning, rebelWarning,
     // A Celtic capture burns the city (the core sends `sack_gold` exactly then): the words say "sack".
     sacked: f.sack_gold != null,
     // A city you founded comes home with its full population when you retake it (#2105).
@@ -408,8 +438,13 @@ export function healthSplit(f: BattleForecast, m: ReturnType<typeof forecastMode
 export function assaultText(m: ReturnType<typeof forecastModel>, view: PlayerView, home = false) {
   if (!m.city || !m.assault) return null;
   const g = m.assault.garrison;
-  const garrisonName = g ? itemName({ kind: 'Unit', unit: g.kind }, view.players.find((p) => p.id === g.owner)?.faction) : null;
-  return assaultSummary(m.assault, m.city.name, garrisonName, home, m.sacked);
+  const garrisonName = g ? itemName({ kind: 'Unit', unit: g.kind }, factionIfMet(view, g.owner)) : null;
+  // The defender's column has its health already, unless it shows a strike an Air Defence stops while other attacks land.
+  const summary = assaultSummary(m.assault, m.city.name, garrisonName, home, m.sacked, m.defAfter === m.assault.city_hp_after);
+  // A fallen city's garrison is that column itself, so it gets no second row (#2682).
+  const own = !!g && m.defUnit?.id === g.unit && m.defAfter === g.hp_after;
+  // A row whose health does not change says nothing: the capture line already says what the garrison keeps (#2696).
+  return { ...summary, rows: summary.rows.filter((r) => r.hp !== r.after && !(own && r.key === 'garrison')) };
 }
 
 /** Whether core's pooled assault takes the city this turn: a homecoming then rides in the capture line (#2105 review). */
@@ -545,14 +580,14 @@ export interface ForecastStrip {
   you: StripSide | null;
   them: StripSide | null;
   strength: [number, number] | null;
-  verb: 'Attack' | 'Ranged Attack' | 'Bombard' | 'Strike' | 'Confirm';
+  verb: 'Attack' | 'Ranged Attack' | 'Bombard' | 'Strike' | 'Move';
 }
 
 export function forecastStrip(f: BattleForecast, m: ReturnType<typeof forecastModel>, o: { ranged: boolean; air?: boolean; reachTurns?: number; canShoot?: boolean; doomed?: boolean; bombard?: { title: string; detail: string } | null }): ForecastStrip {
   const verb: ForecastStrip['verb'] = o.air ? 'Strike' : f.bombard ? 'Bombard' : o.ranged ? 'Ranged Attack' : 'Attack';
   if (f.bombard && o.bombard) return { mark: 'bombard', title: o.bombard.title, tone: 'good', line: o.bombard.detail, you: null, them: null, strength: null, verb };
   if (!o.ranged && o.reachTurns && o.reachTurns > 1) {
-    return { mark: 'later', title: laterAttackTitle(!!o.canShoot), tone: 'even', line: o.doomed ? null : laterAttackText(m.unitLabel, m.city ? m.city.name : `the enemy ${m.defName}`, o.reachTurns), you: null, them: null, strength: null, verb: 'Confirm' };
+    return { mark: 'later', title: laterAttackTitle(!!o.canShoot), tone: 'even', line: o.doomed ? null : laterAttackText(m.unitLabel, m.city ? m.city.name : `the enemy ${m.defName}`, o.reachTurns), you: null, them: null, strength: null, verb: 'Move' };
   }
   const lost = m.loss >= 100;
   // A Celtic capture sacks the city (rules 160: the core sends no sack for an original capital, which cannot burn).
@@ -566,7 +601,7 @@ export function forecastStrip(f: BattleForecast, m: ReturnType<typeof forecastMo
   const cityHeld = !!m.city && !(m.defUnit && m.defUnit.military);
   const walls = cityHeld && f.walls && (f.walls.max_hp ?? 0) > 0 ? { hp: f.walls.hp ?? 0, after: (f.walls.hp ?? 0) - m.wallsLoss, max: f.walls.max_hp ?? 0 } : null;
   return {
-    mark: m.headline.kind, title: m.headline.title, tone: m.tone, line: airDefence ?? sack ?? home, verb,
+    mark: m.headline.kind, title: m.headline.title, tone: m.tone, line: airDefence ?? sack ?? home ?? m.peak, verb,
     you: { name: m.unitLabel, hp: f.attacker_hp, after: lost ? 0 : m.hpAfter, max: 100, lost, walls: null },
     // A unit the attack destroys is lost; a city keeps its tile at 0 health (or is captured: the title says which).
     them: { name: m.defName, hp: f.defender_hp, after: m.defAfter, max: m.defMax, lost: !cityHeld && m.win >= 100, walls },

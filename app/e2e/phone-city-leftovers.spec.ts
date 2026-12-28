@@ -5,9 +5,7 @@
 // queued after its building. A terrain improvement is aimed on the map like a tile purchase, and the Army list
 // upgrades a unit in place.
 import type { Page, TestInfo } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { openGame, openSave, readSaveFile } from './autosave';
 import { test, expect } from './fixtures';
 import { coreFixture } from '../src/test/coreFixture';
 import { buyCityState } from '../src/test/buyCityState';
@@ -15,7 +13,7 @@ import { goalCitiesFixture } from '../src/test/goalCitiesFixture';
 import type { GameWindow } from './tour/helpers';
 
 const SIZES = [{ width: 390, height: 664 }, { width: 320, height: 568 }] as const;
-const save = (name: string) => gunzipSync(readFileSync(fileURLToPath(new URL(`./saves/${name}.current.legatum.gz`, import.meta.url)))).toString('utf8');
+const save = (name: string) => readSaveFile(`${name}.current.legatum.gz`);
 
 /** Ink-filled controls that act. */
 const filled = (page: Page) => page.locator('.m-btn.pri:visible:not(:disabled), .m-orb.pri:visible:not(:disabled), .m-next:visible:not(.quiet)').count();
@@ -58,32 +56,14 @@ const LESSONS = ['welcome', 'report', 'howToWin', 'researchQueue', 'garrisonLock
 const hintsFor = (except: string | null, tips: Record<string, number> = {}) => except === null ? { enabled: false, seen: [] } : { enabled: true, seen: LESSONS.filter((l) => l !== except), tips };
 
 async function openLate(page: Page, name = 'p892-race-panel-t203', turn = '203', advisor: string | null = null, tips: Record<string, number> = {}) {
-  await page.addInitScript(({ save, hints }) => {
-    if (!location.protocol.startsWith('http')) return;
-    localStorage.setItem('legatum.autosave.v1', save);
-    localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify(hints));
-  }, { save: save(name), hints: hintsFor(advisor, tips) });
-  await page.goto('/?client=wasm');
-  await page.getByRole('button', { name: /^Continue/ }).tap();
-  await expect(page.locator('.m-shell')).toBeAttached({ timeout: 90_000 });
-  await expect.poll(() => page.evaluate(() => { const s = (window as unknown as GameWindow).legatum.getState(); return String(s.views?.[s.seat]?.turn ?? ''); }), { timeout: 90_000 }).toBe(turn);
+  await openSave(page, save(name), { phone: true, waitTurn: Number(turn), hints: hintsFor(advisor, tips) });
   await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
-  await expect(page.locator('.loading-screen')).toHaveCount(0);
 }
 
 /** A built game (src/test fixtures) in the phone shell, with the advisor teaching `advisor` (null: advisor off). */
 async function openFixture(page: Page, game: string, turn: number, advisor: string | null, tips: Record<string, number> = {}) {
-  await page.addInitScript(({ game, turn, hints }) => {
-    if (!location.protocol.startsWith('http')) return;
-    localStorage.setItem('legatum.autosave.v1', JSON.stringify({ format: 'legatum-save', version: 1, client: 'wasm', turn, names: ['Ada'], savedAt: new Date().toISOString(), game }));
-    localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify(hints));
-  }, { game, turn, hints: hintsFor(advisor, tips) });
-  await page.goto('/?client=wasm');
-  await page.getByRole('button', { name: /^Continue/ }).tap();
-  await expect(page.locator('.m-shell')).toBeAttached({ timeout: 90_000 });
-  await expect.poll(() => page.evaluate(() => { const s = (window as unknown as GameWindow).legatum.getState(); return s.views?.[s.seat]?.turn ?? 0; }), { timeout: 90_000 }).toBe(turn);
+  await openGame(page, game, { turn, phone: true, hints: hintsFor(advisor, tips) });
   await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
-  await expect(page.locator('.loading-screen')).toHaveCount(0);
 }
 
 /** Your cities no enemy military unit is within 6 tiles of (the advisor teaches only there: advisorDiscovery.ts `safe`). */
@@ -256,6 +236,10 @@ for (const size of SIZES) test.describe(`City leftovers at ${size.width}×${size
     await expect(ask.locator('.m-raze-q')).toHaveText(/^Raze Basel\? (It loses 1 population a turn and is destroyed in \d+ turns?|It is destroyed at the end of this turn)\.$/);
     await expect(ask.locator('.m-raze-loses')).toHaveText(/\+\d+ Gold in all\.$/);
     await expect(ask).not.toContainText('Turning Raze off');
+    // Keep it gives the keyboard back to the Raze row it came from.
+    await tapClear(page, 'raze-keep', sheet);
+    await expect(sheet.getByTestId('city-raze-row').getByRole('button')).toBeFocused();
+    await tapClear(page, 'city-raze-row', sheet);
     expect(await filled(page)).toBeLessThanOrEqual(1);
     expect(await fits(page, '[data-testid="city-page"]')).toEqual([]);
     await shot(page, info, size, 'raze-confirm');
@@ -319,6 +303,59 @@ for (const size of SIZES) test.describe(`City leftovers at ${size.width}×${size
     await tapClear(page, 'city-page-compare', sheet);
     await expect(page.getByTestId('empire-list')).toBeVisible();
     await expect(sheet).toHaveCount(0);
+  });
+
+  test('a lost wonder race is named in the tray with a queue waiting behind it, and Resume answers it (#2883)', async ({ page }, info) => {
+    await openLate(page);
+    const id = (await safeCities(page))[0]!;
+    const lose = (queued: boolean) => page.evaluate(({ id, queued }) => {
+      const s = (window as unknown as GameWindow).legatum.getState(), v = s.views![s.seat];
+      const rival = v.players.find((p) => p.faction === 'Byzantium')!;
+      const views = [...s.views!];
+      views[s.seat] = { ...v, diplomacy: { ...v.diplomacy, met: [...new Set([...(v.diplomacy.met ?? []), rival.team])] }, cities: v.cities.map((c) => c.id !== id || !c.detail ? c : { ...c, detail: { ...c.detail,
+        producing: null, production_stored: 0, production_queue: queued ? [c.detail.options.find((o) => o.item.kind === 'Unit' && !o.resource_blocker)!.item] : [],
+        wonder_lost: { turn: v.turn - 1, winner: rival.id, building: 'MaribDam', production: 140, gold: 70 } } }) };
+      const orders = [...s.orders];
+      orders[s.seat] = (orders[s.seat] ?? []).filter((o) => !('city' in o) || o.city !== id);
+      s.set({ views, orders });
+      s.select({ kind: 'city', id }, true);
+    }, { id, queued });
+
+    await lose(true);
+    const line = page.getByTestId('city-race-lost');
+    await expect(line).toContainText('Marib Dam lost to Byzantium');
+    await expect(page.getByTestId('city-now')).toContainText('Waiting');
+    expect(await fits(page, '[data-testid="city-tray"]')).toEqual([]);
+    expect((await page.getByTestId('city-tray').boundingBox())!.height).toBeLessThanOrEqual(252);
+    await info.attach('race lost, queue waiting', { body: await page.screenshot(), contentType: 'image/png' });
+    // Resume keeps its size beside the line, and a tap up to 8 px above or below it is still Resume, not City or ×.
+    const resume = page.getByTestId('race-lost-resume');
+    expect(await resume.evaluate((el) => {
+      const r = el.getBoundingClientRect(), x = r.x + r.width / 2;
+      return [r.top - 8, r.top + r.height / 2, r.bottom + 7].map((y) => el.contains(document.elementFromPoint(x, y)));
+    })).toEqual([true, true, true]);
+    // A purchase ordered this turn takes the line, so its Cancel stays in reach.
+    const purchase = (on: boolean) => page.evaluate(({ id, on }) => {
+      const s = (window as unknown as GameWindow).legatum.getState(), orders = [...s.orders];
+      const mine = (orders[s.seat] ?? []).filter((o) => o.type !== 'BuyItem');
+      orders[s.seat] = on ? [...mine, { type: 'BuyItem', city: id, item: { kind: 'Building', building: 'Forge' } }] : mine;
+      s.set({ orders });
+    }, { id, on });
+    await purchase(true);
+    await expect(page.getByTestId('pending-purchase')).toContainText('Buying Forge');
+    await expect(line).toHaveCount(0);
+    await purchase(false);
+    await resume.tap();
+    await expect(line).toHaveCount(0);
+    await expect(page.getByTestId('city-now')).not.toContainText('Waiting');
+
+    await lose(false);
+    // The title asks for the choice, so the line only says why.
+    await expect(line).toHaveText('Marib Dam lost to Byzantium');
+    await expect(page.getByTestId('city-tray-title')).toHaveText(/^Choose what .+ builds$/);
+    await expect(page.getByTestId('race-lost-resume')).toHaveCount(0);
+    expect(await fits(page, '[data-testid="city-tray"]')).toEqual([]);
+    await info.attach('race lost, nothing queued', { body: await page.screenshot(), contentType: 'image/png' });
   });
 
   test('an upgrade waits behind its building: + Queue after it queues both; Compare lists where else it builds', async ({ page }, info) => {
@@ -443,7 +480,8 @@ for (const size of SIZES) test.describe(`City leftovers at ${size.width}×${size
     await expect(row.getByTestId('list-upgrade-to')).not.toHaveText('');
     await expect(row.locator('.m-row-text small')).toContainText(/ · To \S/);
     expect(await fits(page, '[data-testid="empire-list"]')).toEqual([]);
-    expect(await small(page, '[data-testid="empire-list"]')).toEqual([]);
+    // A tapped tab is drawn a little smaller until its press animation ends.
+    await expect.poll(() => small(page, '[data-testid="empire-list"]')).toEqual([]);
     await shot(page, info, size, 'army-upgrade');
     const before = (await orders(page)).filter((o) => o.type === 'UpgradeUnit' || o.type === 'UpgradeAircraft').length;
     await up.first().scrollIntoViewIfNeeded();

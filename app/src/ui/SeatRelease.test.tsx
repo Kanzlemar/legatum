@@ -59,6 +59,8 @@ afterEach(async () => {
 });
 
 const openButtons = () => [...container.querySelectorAll<HTMLButtonElement>('button.open-seat')];
+const question = () => container.querySelector('[role="alertdialog"]');
+const answer = (label: string) => act(async () => [...question()!.querySelectorAll('button')].find((b) => b.textContent === label)!.click());
 
 function connectGame() {
   rememberSeat({ seat: 0, name: 'Host', gameId: 'g1', token: 'host-token', room: '' });
@@ -70,16 +72,23 @@ function connectGame() {
 
 it('only opens another disconnected reserved empire after host confirmation and server acknowledgment', async () => {
   connectGame();
-  const confirm = vi.fn().mockReturnValue(false);
-  vi.stubGlobal('confirm', confirm);
   await act(async () => root.render(<OnlineSeats />));
   expect(openButtons()).toHaveLength(1);
+  expect(openButtons()[0].getAttribute('aria-label')).toBe('Open seat: Alice');
   expect(openButtons()[0].closest('[data-testid]')?.getAttribute('data-testid')).toBe('online-seat-1');
   await act(async () => openButtons()[0].click());
-  expect(confirm).toHaveBeenCalledWith("Let another device take over Alice's empire?");
-  expect(sockets[0].types()).toEqual(['join']);
-  confirm.mockReturnValue(true);
+  expect(question()?.textContent).toContain("Open Alice's seat? Another player can then take it.");
+  expect(document.activeElement?.textContent).toBe('Keep it');
+  await answer('Keep it');
+  expect(question()).toBeNull();
+  expect(document.activeElement).toBe(openButtons()[0]); // Back to the button that asked, not lost to the page.
   await act(async () => openButtons()[0].click());
+  await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(question()).toBeNull();
+  expect(document.activeElement).toBe(openButtons()[0]);
+  expect(sockets[0].types()).toEqual(['join']);
+  await act(async () => openButtons()[0].click());
+  await answer('Open seat');
   expect(sockets[0].sent.at(-1)).toEqual({ type: 'game_release', seat: 1 });
   expect(rememberedSeat()).toMatchObject({ seat: 0, token: 'host-token' });
   expect(openButtons()).toHaveLength(1); // No optimistic release before the server accepts it.
@@ -147,14 +156,14 @@ it('shows another player’s chosen faction in their own seat row, not as a pick
 
 it('releases a staging reservation in one confirmed action without changing seat type or host credential', async () => {
   const state = connectStaging();
-  const confirm = vi.fn().mockReturnValue(false);
-  vi.stubGlobal('confirm', confirm);
   await act(async () => root.render(<StagingSeats />));
+  expect(container.querySelector('.occupant-status')?.textContent).toBe('not connected');
   expect(openButtons()).toHaveLength(1);
   await act(async () => openButtons()[0].click());
+  await answer('Keep it');
   expect(sockets[0].types()).toEqual(['staging_watch']);
-  confirm.mockReturnValue(true);
   await act(async () => openButtons()[0].click());
+  await answer('Open seat');
   expect(sockets[0].sent.at(-1)).toEqual({ type: 'staging_release', seat: 1 });
   expect(rememberedSeat()).toMatchObject({ seat: 0, token: 'host-token', roomId: 'r1' });
   expect(useGame.getState().staging?.config.seats[1].kind).toBe('open');
@@ -183,7 +192,7 @@ it('does not expose staging release to guests or allow it for connected, own, or
   expect(sockets[0].types()).toEqual(['staging_watch']);
 });
 
-it('tells a fresh guest to ask the host, then offers Rejoin as the empire when opened', async () => {
+it('tells a fresh guest to ask the host, then offers to play the empire when opened', async () => {
   const net = useGame.getState().net!;
   useGame.setState({ net: { ...net, status: { ...net.status, is_local: false } } });
   await act(async () => root.render(<JoinScreen />));
@@ -194,7 +203,7 @@ it('tells a fresh guest to ask the host, then offers Rejoin as the empire when o
   expect(alice().querySelector('.join-status')?.textContent).not.toContain('Open');
   await act(async () => useGame.setState({ net: { ...net, status: { ...net.status, is_local: false, seats: seats.map((s) => s.seat === 1 ? { ...s, reserved: false } : s) } } }));
   expect(alice().disabled).toBe(false);
-  expect(alice().textContent).toContain('Rejoin as Alice');
+  expect(alice().textContent).toContain('Play as Alice');
   await act(async () => alice().click());
   sockets[0].open();
   expect(sockets[0].sent).toEqual([{ type: 'game_take', seat: 1 }]);
@@ -222,7 +231,7 @@ it('after a restart, the game list offers this device its kept seat back without
     const net = useGame.getState().net!;
     useGame.setState({ net: { ...net, status: { ...net.status, is_local: false } } });
     await act(async () => root.render(<JoinScreen />));
-    const alice = [...container.querySelectorAll<HTMLButtonElement>('button.join-seat')][1];
+    const alice = container.querySelector<HTMLButtonElement>('button.join-seat')!; // This device's seat is listed first.
     expect(alice.disabled).toBe(false);
     expect(alice.textContent).toContain('Rejoin as Alice');
     await act(async () => alice.click());
@@ -241,7 +250,7 @@ it('names the players who are away, so the turn never ends without them unannoun
   expect(awayPlayers(useGame.getState()).map((a) => a.name)).toEqual(['Alice', 'Open empire']);
   expect(awayLine(awayPlayers(useGame.getState()).slice(0, 1), 'until')).toBe('Alice is not connected, so Byzantium gets no new orders.');
   sockets[0].push({ type: 'seats', seats: seats.map((s) => (s.seat === 1 ? { ...s, orders: 0, stand_in: true } : s)) });
-  expect(awayLine(awayPlayers(useGame.getState()), 'until')).toBe('Alice is not connected, so a Hard AI plays Byzantium until Alice rejoins. Open empire is not connected, so Germany gets no new orders.');
+  expect(awayLine(awayPlayers(useGame.getState()), 'until')).toBe('Alice is not connected, so a Hard AI plays Byzantium until they rejoin. Open empire is not connected, so Germany gets no new orders.');
   expect(awayLine(awayPlayers(useGame.getState()).slice(0, 1), 'turn')).toBe('Alice is not connected, so a Hard AI plays Byzantium this turn.');
   expect(namesList(['Alice', 'Bo', 'Cy'])).toBe('Alice, Bo and Cy');
   sockets[0].push({ type: 'seats', seats: seats.map((s) => ({ ...s, connected: true })) });

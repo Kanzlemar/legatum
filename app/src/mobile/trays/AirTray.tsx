@@ -6,10 +6,10 @@
 // (airWing.ts::airChoices). More opens the air wing page (pages/AirWingPage.tsx): the base's aircraft, range and strength,
 // rebase, the upgrade, the name, the record and Disband.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { airChoices, aircraftAsUnit, strikeTargets, type StrikeTarget } from '../../airWing';
+import { airChoices, aircraftAsUnit, peaceStrikeText, peaceWord, strikeTargets, withoutAsk, type Spot, type StrikeTarget } from '../../airWing';
 import { distance, hexEq } from '../../hex';
 import { RULES, itemName } from '../../data';
-import { bearing } from '../../empires';
+import { bearing, factionIfMet } from '../../empires';
 import { promptWar } from '../../commands';
 import { queuedWarTeams, relationKindOf, withQueuedWars } from '../../diplomacy';
 import { warForecast } from '../../map/targetTags';
@@ -17,13 +17,16 @@ import { feel } from '../../feel';
 import { forecastModel, forecastStrip, strikeOutcome, targetTag } from '../../forecastModel';
 import { pickerClick } from '../../map/tilePickers';
 import { clearAirOrder, pendingPromoteOrder } from '../../orders';
+import { upperFirst } from '../../plural';
 import { isReadOnlyObserver, useGame } from '../../store';
 import type { AirPick, AircraftView, CityView, Hex, PlayerView } from '../../types';
 import { unitCardUrl, unitThumbUrl } from '../../unitArt';
 import { bombardText } from '../../ui/forecastWarnings';
 import { Icon } from '../../ui/index';
+import { UNSUPPLIED_STRENGTH_PERCENT } from '../../resources';
 import { forecastWhy } from '../../forecastWhy';
 import { AirWingPage } from '../pages/AirWingPage';
+import { useConnectionOver } from '../shared';
 import { StripView } from './ForecastStrip';
 import { WhySheet } from './WhySheet';
 import { OrbButton } from './UnitTray';
@@ -31,8 +34,8 @@ import type { Orb } from './unitOrbs';
 
 const setAir = (plane: number | null, what: AirPick | null, hover: Hex | null = null) => useGame.getState().set({ air: { plane, what, hover } });
 
-/** Short orb labels: the card's "Stay on guard" and "Wait for target" are the same answer, said in one word. */
-const holdWord = (label: string) => (label === 'Stay on guard' ? 'Guard' : label === 'Wait for target' ? 'Wait' : label);
+/** Keep the same action name as the card, shortening only Wait. */
+const holdWord = (label: string) => (label === 'Wait for target' ? 'Wait' : label);
 
 /** The forecasts for what this aircraft can hit now (core `forecast_air_strike`), best first. */
 function useStrikeTargets(view: PlayerView, plane: AircraftView, reach: ReturnType<typeof airChoices>['reach'], enabled: boolean): StrikeTarget[] {
@@ -61,6 +64,7 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
   const held = useGame((s) => s.airHeld[view.me]);
   const air = useGame((s) => s.air);
   const readOnly = useGame(isReadOnlyObserver);
+  const quiet = useConnectionOver();
   const [more, setMore] = useState(false);
   const [list, setList] = useState(false);
   // An order from the page that aims on the map (Recon, Strike, Rebase) puts the page away, as the unit page does.
@@ -78,8 +82,7 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
   if (shown && !over) {
     const aimed = shown === 'strike' && air.hover ? air.hover : null;
     if (aimed && c.reach.hostile.some((s) => hexEq(s.at, aimed))) return <AirStrikeStrip plane={plane} city={city} view={view} target={aimed} />;
-    const hostile = c.reach.hostile.length;
-    const line = shown === 'strike' ? { title: 'Tap a target to strike', sub: `${reachWords(hostile, c.reach.peaceful.length)} · ${name} from ${city.name}` }
+    const line = shown === 'strike' ? { title: c.canStrike ? 'Tap a target to strike' : 'No target to strike this turn', sub: `${reachWords(view, c.reach.hostile.length, c.reach.peaceful)} · ${name} from ${city.name}` }
       : shown === 'recon' ? { title: 'Tap a tile to scout', sub: `You see ${RULES.reconRadius} tiles around it next turn` }
       : { title: 'Tap a city to move it there', sub: `${c.rebases.filter((r) => r.available).length} with room · ${name} from ${city.name}` };
     return <>
@@ -104,9 +107,9 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
     if (promote) orbs.push({ key: 'promote', label: 'Promote', icon: 'effect-insight', primary: true, onClick: () => useGame.getState().set({ promotionModalOpen: true }) });
     if (ordered) orbs.push({ key: 'cancel', label: 'Cancel order', icon: 'ui-cross', onClick: () => s.editOrders((o) => clearAirOrder(o, plane.id)) });
     else {
-      if (c.inReach > 0) orbs.push({ key: 'strike', label: 'Strike', sub: c.reach.hostile.length || !c.reach.peaceful.length ? `${c.reach.hostile.length} target${c.reach.hostile.length === 1 ? '' : 's'}` : 'At Peace', icon: 'unit-bomber', primary: !promote && c.strikePrimary, onClick: () => pick('strike') });
+      if (c.inReach > 0) orbs.push({ key: 'strike', label: 'Strike', sub: c.reach.hostile.length || !c.reach.peaceful.length ? `${c.reach.hostile.length} target${c.reach.hostile.length === 1 ? '' : 's'}` : upperFirst(peaceWord(view, c.reach.peaceful)), icon: 'unit-bomber', primary: !promote && c.strikePrimary, onClick: () => pick('strike') });
       if (c.healOffered && c.healPrimary) orbs.push({ key: 'heal', label: 'Heal', icon: 'mark-heal', primary: !promote, on: c.healing, onClick: () => s.healAir(plane.id) });
-      if (c.showHold) orbs.push({ key: 'hold', label: holdWord(c.holdLabel), icon: c.fighter && !c.asleep ? 'fortify' : 'mark-sleep', primary: !promote && c.holdPrimary, on: c.answered,
+      if (c.showHold) orbs.push({ key: 'hold', label: holdWord(c.holdLabel), icon: c.fighter ? 'fortify' : 'mark-sleep', primary: !promote && c.holdPrimary, on: c.answered || (c.fighter && c.asleep),
         onClick: () => (c.holdSleeps ? s.sleepAir(plane.id) : s.holdAir(plane.id)) });
       if (c.healOffered && !c.healPrimary) orbs.push({ key: 'heal', label: 'Heal', icon: 'mark-heal', on: c.healing, onClick: () => s.healAir(plane.id) });
       if (c.showSkip) orbs.push({ key: 'skip', label: 'Skip turn', icon: 'mark-skip', on: c.answered, onClick: () => s.holdAir(plane.id) });
@@ -114,6 +117,8 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
       if (c.canRebase) orbs.push({ key: 'rebase', label: 'Rebase', icon: 'mark-move', onClick: () => pick('rebase') });
     }
   }
+  // Once an online connection is over, the banner's Rejoin or Reclaim is the one filled button.
+  if (quiet) for (const o of orbs) o.primary = false;
   const shownOrbs = orbs.slice(0, 4);
   shownOrbs.push({ key: 'more', label: 'More', icon: 'ui-chevron-up', onClick: () => { setMore(true); feel.select(); } });
 
@@ -132,8 +137,8 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
               onClick={() => { if (a.id !== plane.id) { useGame.getState().select({ kind: 'air', id: a.id }, true); feel.select(); } }}>
               {art ? <img className="m-row-art" src={art} alt="" width={40} height={40} draggable={false} /> : <span className="m-row-art" />}
               <span className="m-row-text">
-                <span className="m-row-line"><b>{a.name ?? itemName({ kind: 'Unit', unit: a.kind }, faction)}</b>{i === 0 && <span className="m-mut"> · {city.name}</span>}</span>
-                <small className={ac.refused || ac.stopped ? 'm-neg' : undefined}>{ac.state.kind === 'ready' && !ac.refused ? 'Ready' : free ? rowStatus(ac.status) : ac.status}</small>
+                <span className="m-row-line"><b>{a.name ?? itemName({ kind: 'Unit', unit: a.kind }, faction)}</b>{i === 0 && <> <span className="m-mut">· {city.name}</span></>}</span>
+                <small className={ac.refused || ac.stopped ? 'm-neg' : undefined}>{ac.state.kind === 'ready' && !ac.refused ? 'Ready' : free ? (quiet ? withoutAsk : rowStatus)(ac.status) : ac.status}</small>
               </span>
               <span className="m-plane-stats">
                 <span className={`m-meter${a.hp < 35 ? ' low' : a.hp < 70 ? ' mid' : ''}`} role="img" aria-label={`Health ${a.hp}`}><i style={{ width: `${a.hp}%` }} /></span><b className="m-num">{a.hp}</b>
@@ -145,16 +150,16 @@ export function AirTray({ plane, view }: { plane: AircraftView; view: PlayerView
         {/* × for the tray sits on the first row: no title bar of its own. */}
         <li className="m-air-x"><button type="button" className="m-x" aria-label="Close aircraft" onClick={close}><Icon name="ui-cross" size={16} /></button></li>
       </ul>
-      {plane.unsupplied && <p className="m-line warn" data-testid="air-unsupplied">No {plane.unsupplied}: half strength</p>}
+      {(plane.unsupplied || plane.unsupplied_steel) && <p className="m-line warn" data-testid="air-unsupplied">{plane.unsupplied && plane.unsupplied_steel ? `No ${plane.unsupplied} or Steel: −${UNSUPPLIED_STRENGTH_PERCENT}% strength` : plane.unsupplied ? `No ${plane.unsupplied}: −${UNSUPPLIED_STRENGTH_PERCENT}% strength` : `−${UNSUPPLIED_STRENGTH_PERCENT}%: no Steel supply — needs a working Factory`}</p>}
       <div className="m-orbs">{shownOrbs.map((o) => <OrbButton key={o.key} o={o} finished={view.finished} />)}</div>
     </section>
   </>;
 }
 
-/** "3 in reach", or "1 at Peace" when only targets at Peace are in reach (they need War first), or both. */
-function reachWords(hostile: number, peaceful: number): string {
-  if (!peaceful) return `${hostile} in reach`;
-  return hostile ? `${hostile} in reach, ${peaceful} at Peace` : `${peaceful} at Peace`;
+/** "3 in reach", or "1 at Peace" (or "1 allied") when only targets that need War first are in reach, or both. */
+function reachWords(view: PlayerView, hostile: number, peaceful: Spot[]): string {
+  const waiting = `${peaceful.length} ${peaceWord(view, peaceful)}`;
+  return !peaceful.length ? `${hostile} in reach` : hostile ? `${hostile} in reach, ${waiting}` : waiting;
 }
 
 /** An aimed strike: the forecast strip, with its interception line in the headline when an Air Defence meets it. */
@@ -211,7 +216,7 @@ function AirTargetSheet({ plane, city, view, reach, onClose }: { plane: Aircraft
   return <>
     <div className="m-dim" aria-hidden="true" onClick={onClose} />
     <section className="m-fl m-sheet m-air-targets" role="dialog" aria-label="Targets in reach" data-testid="air-target-sheet">
-      <div className="m-sh"><h2>Targets</h2><span className="m-mut">{reachWords(targets.filter((t) => !t.peace).length, targets.filter((t) => t.peace).length)}</span><span className="m-grow" />
+      <div className="m-sh"><h2>Targets</h2><span className="m-mut">{reachWords(view, targets.filter((t) => !t.peace).length, targets.filter((t) => t.peace).map((t) => t.spot))}</span><span className="m-grow" />
         <button type="button" className="m-x" aria-label="Close targets" onClick={onClose}><Icon name="ui-cross" size={16} /></button></div>
       <div className="m-sheet-body">
         <ul className="m-rows">
@@ -219,7 +224,7 @@ function AirTargetSheet({ plane, city, view, reach, onClose }: { plane: Aircraft
             const [what, owner] = t.name.split(' · ');
             const relation = t.peace ? relationKindOf(view, t.spot.owner) ?? 'Peace' : 'War';
             const tag = t.forecast ? targetTag(t.forecast, (() => { try { return forecastModel(t.forecast!, true, warView, unit, t.at, orders); } catch { return null; } })()) : null;
-            const result = t.peace ? 'Declare War first' : !t.forecast ? 'When the War starts' : t.forecast.air_defence ? (t.forecast.air_defence_teammate ? 'Air Defence may stop it' : 'Air Defence stops it') : strikeOutcome(t.forecast, t.spot.city, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === t.spot.owner)?.faction));
+            const result = t.peace ? peaceStrikeText(view, t.spot.team, orders) : !t.forecast ? 'When the War starts' : t.forecast.air_defence ? (t.forecast.air_defence_teammate ? 'Air Defence may stop it' : 'Air Defence stops it') : strikeOutcome(t.forecast, t.spot.city, itemName({ kind: 'Building', building: 'Walls' }, factionIfMet(view, t.spot.owner)));
             return <li key={`${t.at.q},${t.at.r}`}>
               <button type="button" className="m-row" data-testid="air-target-row" data-relation={relation} onClick={() => aimAt(t)}>
                 <span className="m-row-text">

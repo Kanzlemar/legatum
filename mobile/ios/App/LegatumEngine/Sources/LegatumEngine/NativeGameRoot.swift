@@ -25,9 +25,12 @@ public enum NativeScreens {
     /// The native screens' root. `onClassic` is called on the main thread to go back to the classic screens, with
     /// the reason when the native side failed (nil when the player chose to).
     public static func makeRoot(onClassic: @escaping (String?) -> Void) -> UIViewController {
-        // Every way off these screens passes here: the native music stops, so the classic screens' music plays alone
-        // and the app-return and interruption observers find no track to resume.
+        // Every way off these screens passes here: the native music, land loop, battle sounds and queued turn beats
+        // stop immediately, so the classic screens' audio plays alone and the app-return and interruption observers
+        // find nothing to resume.
         let game = NativeGame(onClassic: { reason in
+            Feel.stopTurn()
+            NativeSound.shared.stopMap()
             NativeSound.shared.stopMusic()
             onClassic(reason)
         })
@@ -84,19 +87,13 @@ struct TitleView: View {
 
     /// "Switzerland · Turn 12": the game by its people, as the web's title names it.
     private func describe(_ save: SaveRecord) -> String {
-        let peoples = save.faction?.components(separatedBy: " & ").map(game.name(of:)).joined(separator: " & ")
-        let who = (peoples?.isEmpty == false ? peoples : nil) ?? save.label
-        return "\(who) · Turn \(save.turn)"
+        "\(game.who(save)) · Turn \(save.turn)"
     }
 
-    /// A save this screen can continue.
-    private var continuable: SaveRecord? {
-        game.saved.flatMap { $0.hasOtherPlayers ? nil : $0 }
-    }
-
-    /// Continue leads while there is a game to carry on, unless Continue failed.
+    /// Continue leads while there is a game to carry on (continued, or hosted when it has other players), unless
+    /// Continue failed.
     private var continueLeads: Bool {
-        account.state?.offer != nil || (continuable != nil && !game.continueFailed)
+        account.state?.offer != nil || (game.saved != nil && !game.continueFailed)
     }
 
     private var waiting: Bool { game.busy || game.refreshing || account.work != nil }
@@ -154,7 +151,7 @@ struct TitleView: View {
                         VStack(spacing: 1) {
                             Text(account.work == .opening(offer.campaign) ? "Loading synced game…" : "Continue")
                             Text("Synced · \(offer.name) · Turn \(offer.turn)")
-                                .font(.system(size: 12))
+                                .font(Atlas.body(12))
                                 .minimumScaleFactor(1)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .opacity(0.8)
@@ -165,13 +162,21 @@ struct TitleView: View {
                     .buttonStyle(AtlasButtonStyle(filled: true))
                     .disabled(waiting)
                 } else if let save = game.saved {
+                    if !save.hasOtherPlayers, let held = account.state?.held_offer {
+                        Text(held)
+                            .font(Atlas.body(14))
+                            .foregroundColor(Atlas.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // A game with other players carries on online: hosting it opens Multiplayer with it chosen.
                     Button {
-                        game.continueGame()
+                        if save.hasOtherPlayers { game.hostAutosave(save) } else { game.continueGame() }
                     } label: {
                         VStack(spacing: 1) {
-                            Text(game.continuing ? "Opening…" : "Continue")
-                            Text(save.hasOtherPlayers ? "This game has other players" : describe(save))
-                                .font(.system(size: 12))
+                            Text(game.continuing ? "Opening…" : save.hasOtherPlayers ? "Host online" : "Continue")
+                            Text(describe(save))
+                                .font(Atlas.body(12))
                                 .minimumScaleFactor(1)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .opacity(0.8)
@@ -180,7 +185,7 @@ struct TitleView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(AtlasButtonStyle(filled: continueLeads))
-                    .disabled(waiting || save.hasOtherPlayers)
+                    .disabled(waiting)
                 }
                 Button {
                     game.openSetup()

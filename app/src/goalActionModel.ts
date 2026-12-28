@@ -2,11 +2,13 @@
 // ordered, the row that offers it and the confirm that orders it. The desktop draws it in ui/GoalActions.tsx (the race
 // panel's row and GoalActionDialog); the phone as a This turn row and a plate (mobile/sheets/GoalPlate.tsx).
 // No markup and no store here: every number comes from the view, the wording of the goal from `FACTION_GOAL`.
-import { FACTION_GOAL, RULES, SWARM_GOAL, factionGoalVp, itemName, type FactionGoal } from './data';
-import { empireOfPlayer } from './empires';
+import { goalVpIn, greatDeedOpen } from './missions/model';
+import { FACTION_GOAL, RULES, SWARM_GOAL, itemName, type FactionGoal } from './data';
+import { empireIfMet } from './empires';
 import { pendingAction, pendingRetire, retireEntry, setAction } from './goalActions';
 import { tombBlockerPhrase } from './goalCities';
 import { clearUnitOrder } from './orders';
+import { empireHolds } from './resources';
 import type { Faction, GoalCityView, Hex, Order, PlayerView, UnitId } from './types';
 
 export type GoalKind = 'Swarm' | 'Sakoku' | 'Broadcast' | 'CallTheWild' | 'Tomb' | 'ScorchedEarth';
@@ -15,6 +17,7 @@ export type GoalDialog = 'Swarm' | 'Sakoku' | 'SakokuReopen' | 'Broadcast' | 'Ca
 
 /** Which of the viewer's goal actions exists (the faction's) and whether it can be ordered. */
 export function goalActionState(view: PlayerView, orders: readonly Order[]): { kind: GoalKind; blocker: string | null; ordered: boolean } | null {
+  if (!greatDeedOpen(view)) return null;
   const swarm = view.actions?.swarm, sakoku = view.actions?.sakoku, broadcast = view.actions?.broadcast, wild = view.actions?.wild, tomb = view.actions?.tomb, se = view.actions?.scorched_earth;
   const kind: GoalKind | null = swarm ? 'Swarm' : sakoku ? 'Sakoku' : broadcast ? 'Broadcast' : wild ? 'CallTheWild' : tomb ? 'Tomb' : se ? 'ScorchedEarth' : null;
   if (!kind) return null;
@@ -124,8 +127,8 @@ export type GoalRow =
 
 export function goalRow(view: PlayerView, orders: readonly Order[]): GoalRow | null {
   const me = view.players.find((p) => p.id === view.me);
-  if (!me || view.finished || !me.alive) return null;
-  const vp = factionGoalVp(me.faction);
+  if (!me || view.finished || !me.alive || !greatDeedOpen(view)) return null;
+  const vp = goalVpIn(view, me.faction);
   const st = goalActionState(view, orders);
   if (!st) {
     const r = view.actions?.retire;
@@ -143,7 +146,7 @@ export function goalRow(view: PlayerView, orders: readonly Order[]): GoalRow | n
   if (standing) {
     const held = standing.holder === view.me;
     return { type: 'standing', icon: goal.icon, goalName: goal.name, vp, held, at: standing.at,
-      line: held ? `It stands in ${standing.name}` : `${empireOfPlayer(view, standing.holder)} holds it in ${standing.name}. Retake the city.` };
+      line: held ? `It stands in ${standing.name}` : `${empireHolds([empireIfMet(view, standing.holder)])} it in ${standing.name}. Retake the city.` };
   }
   const why = st.blocker && !st.ordered ? (st.kind === 'Tomb' ? tombBlockerPhrase(st.blocker) : st.blocker) : null;
   const label = st.kind === 'Sakoku' ? (sakoku?.closed ? 'Reopen the country' : 'Close the country')
@@ -153,7 +156,7 @@ export function goalRow(view: PlayerView, orders: readonly Order[]): GoalRow | n
     : wild ? `${wild.with_camp} of ${wild.cities} ${wild.cities === 1 ? 'city has' : 'cities have'} a wild camp in ${wild.cities === 1 ? 'its' : 'their'} territory.`
     : se ? `${se.standing ?? se.improvements} of ${se.required} standing tile improvements.` : null;
   return {
-    type: 'action', kind: st.kind, dialog, icon: goal.icon, goalName: st.kind === 'Sakoku' ? 'Sakoku' : goal.name, label, vp, scores: goalDialogScores(dialog), ordered: st.ordered,
+    type: 'action', kind: st.kind, dialog, icon: goal.icon, goalName: st.kind === 'Sakoku' ? 'Sakoku' : goal.name, label, vp, scores: vp > 0 && goalDialogScores(dialog), ordered: st.ordered,
     why: why ? (st.kind === 'Swarm' && spare ? `${spare.spare} of ${RULES.swarmPopulation} population to spare: every city keeps 1.` : why) : null, progress,
   };
 }

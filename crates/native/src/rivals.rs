@@ -1,17 +1,19 @@
-//! The victory race and diplomacy on the native screens (`plans/native-client.md` Phase 2b): the race strip the
-//! top bar always shows, the Rivals page (living teams ranked, Peace or War in words, empires not met yet
+//! The victory race and diplomacy on the native screens (`plans/native-client.md` Phase 2b): the Rivals page (living teams ranked, Peace or War in words, empires not met yet
 //! "Unknown"), and one empire's page (where you stand, offers to answer, what it would agree to now with its
 //! price from your side, Give Gold, a treaty's ending, and Declare War last). The rules and the order slots are
 //! `legatum_client::diplomacy`; this module turns them into what SwiftUI draws, in the web's words
 //! (`app/src/mobile/pages/race/`, `diplomacyTerms.ts`, `quickTrade.ts`).
 
 use legatum_client::diplomacy::{
-    Slot, ai_deal_target, borders_open, can_gift_to, diplomacy_slot, empire_name, free_gold,
-    gift_recipient, gold_for_viewer, incoming_offers, is_score_game, race, relation_misfit,
-    relation_with, treaty_name, unmet_team, uses_gold, war_declaration,
+    Slot, borders_open, call_ending, can_gift_to, diplomacy_slot, empire_name, free_gold,
+    gift_recipient, gold_for_viewer, incoming_offers, is_score_game, joined_first, offer_ending,
+    player_name, race, relation_misfit, relation_with, team_orders, treaty_name, unmet_team,
+    uses_gold, verb_for, war_declaration,
 };
+use legatum_client::report::{cap, with_the};
 use legatum_core::diplomacy::{
-    Agreement, BETRAYAL_TURNS, DiplomaticAction, ProposalId, RelationState, TreatyKind,
+    Agreement, BETRAYAL_TURNS, DiplomaticAction, ProposalId, RelationState, TreatyKind, WarCall,
+    possessive_of,
 };
 use legatum_core::view::PlayerView;
 use legatum_core::{Faction, Order, PlayerId, TeamId};
@@ -38,53 +40,6 @@ pub struct Quote {
     pub blocked: bool,
 }
 
-/// The race in one line, always on the top bar: your VP (or score) and the best rival's.
-#[derive(Debug, Serialize)]
-pub struct RaceStrip {
-    pub score_game: bool,
-    pub you: RaceFigure,
-    /// The best-placed rival ("Unknown" when not met).
-    pub rival: Option<RaceFigure>,
-    /// You rank first (ties included).
-    pub leading: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RaceFigure {
-    pub name: String,
-    pub vp: u32,
-    pub target: u32,
-    pub score: Option<u32>,
-}
-
-pub fn strip(view: &PlayerView) -> RaceStrip {
-    let rows = race(view);
-    let figure = |r: &legatum_client::diplomacy::RaceTeam| RaceFigure {
-        name: if r.you {
-            "You".into()
-        } else if r.unmet {
-            "Unknown".into()
-        } else {
-            empire_name(view, r.team)
-        },
-        vp: r.vp,
-        target: r.target,
-        score: r.score,
-    };
-    let you = rows.iter().find(|r| r.you);
-    RaceStrip {
-        score_game: is_score_game(view),
-        you: you.map(figure).unwrap_or(RaceFigure {
-            name: "You".into(),
-            vp: 0,
-            target: 0,
-            score: None,
-        }),
-        rival: rows.iter().find(|r| !r.you).map(figure),
-        leading: you.is_some_and(|r| r.rank == 1),
-    }
-}
-
 /// The Rivals page: one row per living team, best first, unmet 0-VP rivals that share a target folded into one.
 #[derive(Debug, Serialize)]
 pub struct RivalsPage {
@@ -94,6 +49,10 @@ pub struct RivalsPage {
     pub coalition: Option<crate::deal::CoalitionDock>,
     /// "Score ledger" ("VP ledger" in a score game): what your own row opens.
     pub ledger: &'static str,
+    /// Your living teammates a gift can reach (Your team).
+    pub team: Vec<crate::session::team::TeammateRow>,
+    /// Your Age card that can be paid now, under your own row; it opens the card's Pay page.
+    pub age_card: Option<crate::session::team::RaceCard>,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,7 +88,7 @@ pub enum RivalRow {
 
 const ORDINAL: [&str; 8] = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
 
-fn rank_word(rank: u32) -> String {
+pub(crate) fn rank_word(rank: u32) -> String {
     ORDINAL
         .get(rank.saturating_sub(1) as usize)
         .map_or_else(|| format!("#{rank}"), |s| s.to_string())
@@ -250,7 +209,7 @@ pub fn rivals_page(view: &PlayerView, orders: &[Order]) -> RivalsPage {
             hold: r
                 .hold
                 .map(|(held, needed)| format!("Holding the target: {held} of {needed} turns")),
-            waiting: waiting.iter().any(|w| w.team == r.team),
+            waiting: !view.finished && waiting.iter().any(|w| w.team == r.team),
             queued: (!r.you && !r.unmet)
                 .then(|| queued_word(view, orders, r.team))
                 .flatten(),
@@ -259,6 +218,8 @@ pub fn rivals_page(view: &PlayerView, orders: &[Order]) -> RivalsPage {
     }
     RivalsPage {
         score_game,
+        team: crate::session::team::teammate_rows(view, orders),
+        age_card: crate::session::team::race_card(view, orders),
         rows: out,
         coalition: crate::deal::coalition_dock(view, orders),
         ledger: if score_game {
@@ -308,6 +269,16 @@ pub struct EmpirePage {
     pub deal_queued: Option<QueuedDeal>,
 }
 
+impl EmpirePage {
+    /// The id of the first unanswered, non-ended offer or call to arms waiting in the dock.
+    pub fn waiting_id(&self) -> Option<ProposalId> {
+        self.answers
+            .iter()
+            .find(|c| c.answered.is_none() && !c.ended)
+            .map(|c| c.id)
+    }
+}
+
 /// A queued deal's trace: "Offering Trade" over "You give 40 Gold; they give 2 Iron", the full sentence spoken.
 #[derive(Debug, Serialize)]
 pub struct QueuedDeal {
@@ -334,15 +305,19 @@ pub struct AnswerCard {
     pub call: bool,
     /// "Sparta offers Peace".
     pub title: String,
-    /// Its Gold from your side, when you must answer by.
+    /// Its Gold from your side, when you must answer by; once `ended`, only why.
     pub lines: Vec<String>,
     pub accept: String,
     /// Your queued answer: true accepted, false declined.
     pub answered: Option<bool>,
-    /// The queued answer in words ("Peace accepted when you end the turn").
+    /// The queued answer in words ("Accept Peace: when you end the turn").
     pub answered_line: Option<String>,
+    /// The queued Join will do nothing: its line says why, with an alert mark instead of the check.
+    pub lapses: bool,
     /// Accepting replaces the order queued toward them.
     pub replaces: Option<String>,
+    /// Your team's queued War or exit already ends it: there is nothing to answer (the web's `EndedNote`).
+    pub ended: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -375,6 +350,8 @@ pub struct Gift {
     pub free: i32,
     /// Gold already queued to them.
     pub queued: i32,
+    /// "Giving 80 Gold to the Mongols." (`team::gift_line`), with its ×.
+    pub line: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -404,6 +381,7 @@ pub struct WarRow {
 /// Why no Gold can go to `team` now, in the player's terms (core `gifts::gift_blocker`'s cases).
 pub fn gift_refusal(view: &PlayerView, team: TeamId) -> String {
     let name = empire_name(view, team);
+    let them = with_the(&name);
     if !uses_gold(view) {
         "Your empire uses no Gold.".into()
     } else if !view.diplomacy.deals {
@@ -411,11 +389,11 @@ pub fn gift_refusal(view: &PlayerView, team: TeamId) -> String {
     } else if unmet_team(view, team) {
         "You haven't met this empire yet.".into()
     } else if relation_with(view, team).is_some_and(|r| r.state == RelationState::War) {
-        format!("You can't give Gold to {name} while at War.")
+        format!("You can't give Gold to {them} while at War.")
     } else if gift_recipient(view, team).is_none() {
-        format!("{name} takes no Gold.")
+        format!("{} {} no Gold.", cap(&them), verb_for(&name, "take"))
     } else {
-        format!("You can't give Gold to {name} now.")
+        format!("You can't give Gold to {them} now.")
     }
 }
 
@@ -435,10 +413,99 @@ fn names(view: &PlayerView, teams: &[TeamId]) -> String {
             seen.push(*t);
         }
     }
-    seen.iter()
-        .map(|t| empire_name(view, *t))
-        .collect::<Vec<_>>()
-        .join(" and ")
+    crate::moments::the_teams_named(view, &seen)
+}
+
+/// The teammate who queued `order` (one of `team_orders`), as a sentence names them, or none when it is this seat's
+/// own (TS `plannedByTeammate`).
+fn planned_by_teammate(view: &PlayerView, order: &Order) -> Option<String> {
+    let mut queued = view.diplomacy.queued.iter();
+    let plan = queued.find(|q| std::ptr::eq(&q.order, order))?;
+    let p = view.players.iter().find(|p| p.id == plan.player)?;
+    Some(with_the(&player_name(view, p)))
+}
+
+/// Whose plan it is, at the start of a sentence: "Byzantium's", or "Your".
+fn whose(mate: Option<&str>) -> String {
+    mate.map_or("Your".into(), |m| cap(&possessive_of(m)))
+}
+
+/// The War or exit that ends a call to arms before you can join it: a few words for a
+/// list's row (TS `joinLapse`), and a sentence.
+fn call_ended(view: &PlayerView, team_plan: &[&Order], call: &WarCall) -> Option<(String, String)> {
+    let target = names(view, &[call.target]);
+    let ending = call_ending(view, team_plan, call)?;
+    Some(match ending {
+        Order::DeclareWar { against, .. } if *against != call.ally => {
+            let mate = planned_by_teammate(view, ending);
+            let does = if *against == call.target {
+                "starts the war"
+            } else {
+                "puts you at War"
+            };
+            (
+                match &mate {
+                    Some(m) => format!("{m} {} War first", verb_for(m, "declare")),
+                    None => "you declare War first".into(),
+                },
+                format!(
+                    "{} declaration {does} with {target} before you can join.",
+                    whose(mate.as_deref())
+                ),
+            )
+        }
+        _ => (
+            "your Alliance ends first".into(),
+            format!(
+                "Your Alliance with {} ends before you can join.",
+                names(view, &[call.ally])
+            ),
+        ),
+    })
+}
+
+/// Why a Join queued on `call` would do nothing (the `ended` case of TS `callOutlook`), in a few words and in a
+/// sentence as `call_ended`: a plan ends the call, or another call your team plans to join brings that War first.
+pub(crate) fn join_lapse(
+    view: &PlayerView,
+    orders: &[Order],
+    call: &WarCall,
+) -> Option<(String, String)> {
+    let team_plan = team_orders(view, orders);
+    call_ended(view, &team_plan, call).or_else(|| {
+        let first = joined_first(view, &team_plan, call)?;
+        let war = format!(
+            "{} war on {}",
+            possessive_of(&names(view, &[first.ally])),
+            names(view, &[first.target])
+        );
+        let reply = team_plan.iter().find(
+            |o| matches!(o, Order::RespondToProposal { proposal, .. } if *proposal == first.id),
+        );
+        let mate = reply.and_then(|o| planned_by_teammate(view, o));
+        let why = if first.target != call.target {
+            format!(
+                "{} plan to join {war} also puts you at War with {}.",
+                whose(mate.as_deref()),
+                names(view, &[call.target])
+            )
+        } else if let Some(m) = &mate {
+            format!("{} already {} to join {war}.", cap(m), verb_for(m, "plan"))
+        } else {
+            format!("You already plan to join {war}.")
+        };
+        // One ally can call you to two wars: then the war it is on tells them apart.
+        let on = if first.ally == call.ally {
+            format!(" on {}", names(view, &[first.target]))
+        } else {
+            String::new()
+        };
+        let who = mate.as_deref().map_or("you join".into(), |m| {
+            format!("{m} {}", verb_for(m, "join"))
+        });
+        let ally = possessive_of(&names(view, &[first.ally]));
+        Some((format!("{who} {ally} war{on} first"), why))
+    })
 }
 
 fn gold_text(n: i32) -> String {
@@ -472,9 +539,11 @@ fn price_with_upkeep(gold: i32, upkeep: i32) -> (String, &'static str) {
     }
 }
 
-/// The upkeep line beside a Gold price, or none (with no Gold either way the upkeep is the price).
-fn upkeep_note(gold: i32, upkeep: i32) -> Option<String> {
-    (gold != 0 && upkeep > 0).then(|| format!("You pay {} Gold a turn.", gold_text(upkeep)))
+/// The upkeep line beside a Gold price, or none (with no Gold either way the upkeep is the price). `waiver`: why
+/// none is due this turn (`coalition::upkeep_waiver`).
+fn upkeep_note(gold: i32, upkeep: i32, waiver: Option<&str>) -> Option<String> {
+    let none = waiver.map_or(String::new(), |w| format!(" ({w})"));
+    (gold != 0 && upkeep > 0).then(|| format!("You pay {} Gold a turn{none}.", gold_text(upkeep)))
 }
 
 /// The core action for offering `kind` to `team`.
@@ -511,6 +580,7 @@ pub fn offer_row(
             kind,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
         },
     );
@@ -533,6 +603,10 @@ pub fn offer_row(
     let upkeep = propose_action(view, team, kind)
         .filter(|_| kind == TreatyKind::Alliance && uses_gold(view))
         .map_or(0, |a| a.upkeep.max(0));
+    let waiver = (upkeep > 0)
+        .then(|| legatum_client::coalition::upkeep_waiver(view, team))
+        .flatten();
+    let waiver = waiver.as_deref();
     if let Some(Order::ProposeTreaty { gold, .. }) = orders.iter().find(
         |o| matches!(o, Order::ProposeTreaty { to, kind: k, .. } if *to == team && *k == kind),
     ) {
@@ -541,21 +615,12 @@ pub fn offer_row(
             Some(price_with_upkeep(*gold, upkeep)),
             Some("Offered when you end the turn".into()),
         );
-        queued.upkeep = upkeep_note(*gold, upkeep);
+        queued.upkeep = upkeep_note(*gold, upkeep, waiver);
         return Some((queued, None));
     }
     let action = propose_action(view, team, kind)?;
     if let Some(why) = &action.blocked_reason {
-        let open_offer = why.starts_with("You already have an open offer");
-        // Their offer on the page already says what to do: answer it.
-        if open_offer
-            && incoming_offers(view)
-                .iter()
-                .any(|p| view.diplomacy.counterparty(p, view.team) == team)
-        {
-            return None;
-        }
-        let why = if open_offer {
+        let why = if why.starts_with("You already have an open offer") {
             "Waiting for their answer to your last offer.".to_string()
         } else {
             why.clone()
@@ -564,27 +629,21 @@ pub fn offer_row(
     }
     // What comes with it, said under it: the wars an Alliance joins you to (its upkeep is the price or its own line).
     let mut notes: Vec<String> = Vec::new();
-    let joins: Vec<TeamId> = action
+    let mut joins: Vec<TeamId> = Vec::new();
+    for enemy in action
         .new_wars
         .iter()
         .filter(|w| w.team == view.team)
         .map(|w| w.enemy)
-        .collect();
+    {
+        if !joins.contains(&enemy) {
+            joins.push(enemy);
+        }
+    }
     if !joins.is_empty() {
         notes.push(format!(
             "Joins you to the war against {}.",
-            joins
-                .iter()
-                .fold(Vec::<TeamId>::new(), |mut seen, t| {
-                    if !seen.contains(t) {
-                        seen.push(*t);
-                    }
-                    seen
-                })
-                .iter()
-                .map(|t| legatum_client::coalition::head_name(view, *t))
-                .collect::<Vec<_>>()
-                .join(" and ")
+            legatum_client::coalition::head_names_if_met(view, &joins).join(" and ")
         ));
     }
     let note = (!notes.is_empty()).then(|| notes.join(" "));
@@ -593,9 +652,10 @@ pub fn offer_row(
         kind,
         gold,
         gold_per_turn: 0,
+        food_per_turn: 0,
         resources: Vec::new(),
     };
-    let Some(ai) = ai_deal_target(view, team) else {
+    let Some(ai) = legatum_client::deals::ai_deal_target_for_terms(view, team, &[]) else {
         // A human empire answers for itself: offer it free.
         return Some((row("ask", None, note), Some(order(0))));
     };
@@ -616,6 +676,17 @@ pub fn offer_row(
         -legatum_core::diplomacy::MAX_DEAL_GOLD,
         legatum_core::diplomacy::MAX_DEAL_GOLD,
     );
+    if gold != 0 && kind != TreatyKind::Peace && !legatum_client::deals::trade_connected(view, team)
+    {
+        return Some((
+            row(
+                "blocked",
+                None,
+                Some(legatum_client::deals::TRADE_ROAD_REQUIRED.into()),
+            ),
+            None,
+        ));
+    }
     // The Gold an offer to them may promise: an offer replaces whatever is queued to them.
     let others: Vec<Order> = orders
         .iter()
@@ -633,11 +704,21 @@ pub fn offer_row(
                 gold_text(have)
             )),
         );
-        short.upkeep = upkeep_note(gold, upkeep);
+        short.upkeep = upkeep_note(gold, upkeep, waiver);
         return Some((short, None));
     }
+    // With the upkeep as the price there is no upkeep line, so the waiver joins the note.
+    let note = match waiver.filter(|_| gold == 0) {
+        Some(w) => Some(
+            note.into_iter()
+                .chain([format!("{}.", w.replacen('n', "N", 1))])
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        None => note,
+    };
     let mut willing = row("willing", Some(price_with_upkeep(gold, upkeep)), note);
-    willing.upkeep = upkeep_note(gold, upkeep);
+    willing.upkeep = upkeep_note(gold, upkeep, waiver);
     willing.gold = gold;
     Some((willing, Some(order(gold))))
 }
@@ -651,7 +732,10 @@ fn relation_lines(view: &PlayerView, team: TeamId) -> Vec<String> {
         RelationState::War => {
             lines.push(format!("At War since turn {}.", r.effective_turn));
             if r.declarers.contains(&team) && !r.declarers.contains(&view.team) {
-                lines.push(format!("{} started it.", empire_name(view, team)));
+                lines.push(format!(
+                    "{} started it.",
+                    cap(&with_the(&empire_name(view, team)))
+                ));
             }
         }
         RelationState::Peace => {
@@ -662,12 +746,48 @@ fn relation_lines(view: &PlayerView, team: TeamId) -> Vec<String> {
             });
         }
         RelationState::Alliance => {
-            lines.push(if uses_gold(view) {
-                "Allies: shared sight, open borders, and each defends the other. You pay 1 Gold a turn for each of your cities."
-                    .into()
+            let upkeep = match legatum_client::coalition::upkeep_waiver(view, team) {
+                _ if !uses_gold(view) => String::new(),
+                Some(w) => format!(" {}.", w.replacen("none", "No upkeep", 1)),
+                None => " You pay 1 Gold a turn for each of your cities.".into(),
+            };
+            lines.push(format!(
+                "Allies: shared sight, open borders, and each defends the other.{upkeep}"
+            ));
+        }
+    }
+    for member in view.players.iter().filter(|p| p.team == team) {
+        let mut agreed = 0;
+        for deal in &view.diplomacy.food_deals {
+            let sending = deal.from == view.me && deal.to == member.id;
+            if !(sending || deal.from == member.id && deal.to == view.me) {
+                continue;
+            }
+            let verb = if sending { "Sending" } else { "Receiving" };
+            agreed += if sending {
+                -deal.food_per_turn
             } else {
-                "Allies: shared sight, open borders, and each defends the other.".into()
-            });
+                deal.food_per_turn
+            };
+            let turns = if deal.turns_left == 1 {
+                "turn"
+            } else {
+                "turns"
+            };
+            lines.push(format!(
+                "{verb} {} Food a turn ({} {turns} left).",
+                deal.food_per_turn, deal.turns_left
+            ));
+        }
+        let delivered: i32 = view
+            .diplomacy
+            .effective_food_transfers
+            .iter()
+            .filter(|(id, _)| *id == member.id)
+            .map(|(_, n)| *n)
+            .sum();
+        if delivered != agreed {
+            lines.push(format!("This turn: {delivered:+} Food."));
         }
     }
     if borders_open(view, team) && r.state != RelationState::Alliance {
@@ -676,7 +796,7 @@ fn relation_lines(view: &PlayerView, team: TeamId) -> Vec<String> {
     lines
 }
 
-fn answer_lines(gold: i32, gpt: i32, respond_by: u32) -> Vec<String> {
+fn answer_lines(gold: i32, gpt: i32, food: i32, respond_by: u32) -> Vec<String> {
     let mut lines = Vec::new();
     if gold > 0 {
         lines.push(format!("They pay you {} Gold.", gold_text(gold)));
@@ -693,6 +813,18 @@ fn answer_lines(gold: i32, gpt: i32, respond_by: u32) -> Vec<String> {
             "You pay {} Gold a turn for {} turns.",
             -gpt,
             legatum_core::diplomacy::GPT_DEAL_TURNS
+        ));
+    }
+    if food != 0 {
+        let who = if food > 0 {
+            "They supply you"
+        } else {
+            "You supply them"
+        };
+        lines.push(format!(
+            "{who} {} Food a turn for {} turns.",
+            food.abs(),
+            legatum_core::diplomacy::FOOD_DEAL_TURNS
         ));
     }
     lines.push(format!("Answer by turn {respond_by}."));
@@ -725,7 +857,7 @@ pub(crate) fn action_lines(
     if action.betrayal {
         lines.push(format!(
             "A betrayal: {} won't ally with you for {BETRAYAL_TURNS} turns.",
-            empire_name(view, team)
+            with_the(&empire_name(view, team))
         ));
     }
     let against_you: Vec<TeamId> = action
@@ -735,10 +867,15 @@ pub(crate) fn action_lines(
         .map(|w| w.team)
         .collect();
     if !against_you.is_empty() {
+        // The page's title already calls an empire not met yet an unknown one.
+        let them = if unmet_team(view, team) {
+            "them".into()
+        } else {
+            with_the(&empire_name(view, team))
+        };
         lines.push(format!(
-            "{} would defend {} and be at War with you.",
-            names(view, &against_you),
-            empire_name(view, team)
+            "{} would defend {them} and be at War with you.",
+            cap(&names(view, &against_you))
         ));
     }
     let helpers: Vec<TeamId> = action
@@ -748,7 +885,10 @@ pub(crate) fn action_lines(
         .map(|w| w.team)
         .collect();
     if !helpers.is_empty() {
-        lines.push(format!("{} would join your war.", names(view, &helpers)));
+        lines.push(format!(
+            "{} would join your war.",
+            cap(&names(view, &helpers))
+        ));
     }
     let asked: Vec<TeamId> = action
         .calls
@@ -759,7 +899,7 @@ pub(crate) fn action_lines(
     if !asked.is_empty() {
         lines.push(format!(
             "{} would be asked to join. They may decline.",
-            names(view, &asked)
+            cap(&names(view, &asked))
         ));
     }
     lines
@@ -799,6 +939,7 @@ pub fn empire_page(
         science: members.iter().map(|p| p.science).sum(),
     };
     let name = empire_name(view, team);
+    let them = with_the(&name);
 
     let mut answers: Vec<AnswerCard> = incoming_offers(view)
         .into_iter()
@@ -806,7 +947,12 @@ pub fn empire_page(
         .map(|p| AnswerCard {
             id: p.id,
             call: false,
-            title: format!("{name} offers {}", treaty_name(p.kind)),
+            title: format!(
+                "{} {} {}",
+                cap(&them),
+                verb_for(&name, "offer"),
+                treaty_name(p.kind)
+            ),
             lines: answer_lines(
                 gold_for_viewer(view, p),
                 if p.from == view.team {
@@ -814,16 +960,14 @@ pub fn empire_page(
                 } else {
                     p.gold_per_turn
                 },
+                legatum_client::deals::food_for_viewer(view, p),
                 p.respond_by,
             ),
             accept: format!("Accept {}", treaty_name(p.kind)),
             answered: answered(orders, p.id),
             answered_line: answered(orders, p.id).map(|yes| {
-                if yes {
-                    format!("{} accepted when you end the turn", treaty_name(p.kind))
-                } else {
-                    "Declined when you end the turn".into()
-                }
+                let verb = if yes { "Accept" } else { "Decline" };
+                format!("{verb} {}: when you end the turn", treaty_name(p.kind))
             }),
             replaces: replaces(
                 view,
@@ -835,6 +979,8 @@ pub fn empire_page(
                     explanation: None,
                 },
             ),
+            lapses: false,
+            ended: false,
         })
         .collect();
     answers.extend(
@@ -842,34 +988,83 @@ pub fn empire_page(
             .calls
             .iter()
             .filter(|c| c.ally == team)
-            .map(|c| AnswerCard {
-                id: c.id,
-                call: true,
-                title: format!(
-                    "{name} calls you to war with {}",
-                    empire_name(view, c.target)
-                ),
-                lines: vec![format!("Answer by turn {}.", c.respond_by)],
-                accept: "Join the war".into(),
-                answered: answered(orders, c.id),
-                answered_line: answered(orders, c.id).map(|yes| {
-                    if yes {
-                        "Joining the war when you end the turn".into()
-                    } else {
-                        "Declined when you end the turn".into()
-                    }
-                }),
-                replaces: None,
+            .map(|c| {
+                let target = names(view, &[c.target]);
+                AnswerCard {
+                    id: c.id,
+                    call: true,
+                    title: format!(
+                        "{} {} you to war with {target}",
+                        cap(&them),
+                        verb_for(&name, "call"),
+                    ),
+                    lines: vec![format!("Answer by turn {}.", c.respond_by)],
+                    accept: "Join the war".into(),
+                    answered: answered(orders, c.id),
+                    answered_line: answered(orders, c.id).map(|yes| {
+                        let verb = if yes { "Join" } else { "Decline" };
+                        format!("{verb} the war on {target}: when you end the turn")
+                    }),
+                    replaces: None,
+                    lapses: false,
+                    ended: false,
+                }
             }),
     );
+    let team_plan = team_orders(view, orders);
+    // An offer or call that a queued War or exit ends, or a call that an earlier Join settles, needs no answer; a Join
+    // queued on such a call won't happen.
+    for card in answers
+        .iter_mut()
+        .filter(|c| c.answered.is_none() || (c.call && c.answered == Some(true)))
+    {
+        let why = if card.call {
+            let call = view.diplomacy.calls.iter().find(|c| c.id == card.id);
+            call.and_then(|c| join_lapse(view, orders, c))
+                .map(|(_, why)| why)
+        } else {
+            let offer = view.diplomacy.proposals.iter().find(|p| p.id == card.id);
+            offer
+                .and_then(|p| offer_ending(view, &team_plan, p))
+                .map(|order| match order {
+                    Order::DeclareWar { .. } => {
+                        let mate = planned_by_teammate(view, order);
+                        let whose = mate.map_or("your".into(), |m| possessive_of(&m));
+                        format!("Ended by {whose} War on {them}.")
+                    }
+                    _ => format!("Ended by leaving the Alliance with {them}."),
+                })
+        };
+        let Some(why) = why else { continue };
+        if card.answered.is_some() {
+            let target = view
+                .diplomacy
+                .calls
+                .iter()
+                .find(|c| c.id == card.id)
+                .map(|c| names(view, &[c.target]))
+                .unwrap_or_else(|| "them".into());
+            card.answered_line = Some(format!("Join the war on {target}: won't happen. {why}"));
+            card.lapses = true;
+        } else {
+            card.lines = vec![format!("{why} You don't need to reply.")];
+            card.replaces = None;
+            card.ended = true;
+        }
+    }
     let sent = view
         .diplomacy
         .proposals
         .iter()
         .filter(|p| p.from == view.team && p.to == team)
         .map(|p| {
+            let food = match p.food_per_turn {
+                0 => String::new(),
+                n if n > 0 => format!(" You supply {n} Food a turn."),
+                n => format!(" You ask for {} Food a turn.", -n),
+            };
             format!(
-                "{} offered: they answer by turn {}.",
+                "{} offered: they answer by turn {}.{food}",
                 treaty_name(p.kind),
                 p.respond_by
             )
@@ -900,6 +1095,7 @@ pub fn empire_page(
             Gift {
                 free: free_gold(view, orders),
                 queued,
+                line: crate::session::team::gift_line(view, orders, to),
             }
         });
     let endings = view
@@ -953,9 +1149,9 @@ pub fn empire_page(
                         "War starts when you end the turn.".into()
                     },
                     queued_line: if later {
-                        format!("War on {name} from turn {}.", action.effective_turn)
+                        format!("War on {them} from turn {}.", action.effective_turn)
                     } else {
-                        format!("War on {name} when you end the turn.")
+                        format!("War on {them} when you end the turn.")
                     },
                     replaces: replaces(view, orders, team, &action.order),
                 }
@@ -966,12 +1162,12 @@ pub fn empire_page(
                 blocked: Some(why),
                 queued,
                 starts: String::new(),
-                queued_line: format!("War on {name} when you end the turn."),
+                queued_line: format!("War on {them} when you end the turn."),
                 replaces: None,
             },
         }
     });
-    Some(EmpirePage {
+    let mut page = EmpirePage {
         team,
         name,
         faction: row.face,
@@ -996,10 +1192,14 @@ pub fn empire_page(
                 to,
                 kind,
                 gold_per_turn,
+                food_per_turn,
                 resources,
                 ..
             } if *to == team
-                && (*kind == TreatyKind::Trade || *gold_per_turn != 0 || !resources.is_empty()) =>
+                && (*kind == TreatyKind::Trade
+                    || *gold_per_turn != 0
+                    || *food_per_turn != 0
+                    || !resources.is_empty()) =>
             {
                 Some(QueuedDeal {
                     text: format!("Offering {}", treaty_name(*kind)),
@@ -1009,7 +1209,19 @@ pub fn empire_page(
             }
             _ => None,
         }),
-    })
+    };
+    // Once the game is over there is nothing left to answer, offer, give or declare, as on the web.
+    if view.finished {
+        page.answers.clear();
+        page.sent.clear();
+        page.offers.clear();
+        page.offers_note = None;
+        page.gift = None;
+        page.endings.clear();
+        page.war = None;
+        page.can_deal = false;
+    }
+    Some(page)
 }
 
 /// A queued deal's terms in a few words, yours first: "You give 40 Gold, 5 Gold a turn; they give 2 Iron".
@@ -1017,6 +1229,7 @@ fn deal_terms_short(order: &Order) -> Option<String> {
     let Order::ProposeTreaty {
         gold,
         gold_per_turn,
+        food_per_turn,
         resources,
         ..
     } = order
@@ -1030,6 +1243,9 @@ fn deal_terms_short(order: &Order) -> Option<String> {
         }
         if gold_per_turn * sign > 0 {
             out.push(format!("{} Gold a turn", gold_per_turn * sign));
+        }
+        if food_per_turn * sign > 0 {
+            out.push(format!("{} Food a turn", food_per_turn * sign));
         }
         for t in resources.iter().filter(|t| t.amount * sign > 0) {
             out.push(format!(
@@ -1049,11 +1265,38 @@ fn deal_terms_short(order: &Order) -> Option<String> {
     }
 }
 
+/// What an offer gives and asks, after its name in This turn: " · you pay 40 Gold if accepted", " · asks 40 Gold" (TS
+/// `describeOrder`); a deal with more than Gold in it says both sides.
+pub(crate) fn deal_terms(order: &Order) -> String {
+    let Order::ProposeTreaty {
+        kind,
+        gold,
+        gold_per_turn,
+        food_per_turn,
+        resources,
+        ..
+    } = order
+    else {
+        return String::new();
+    };
+    if *gold_per_turn != 0 || *food_per_turn != 0 || !resources.is_empty() {
+        let words = deal_words(*kind, order);
+        let terms = words.split_once(": ");
+        return terms.map_or(String::new(), |(_, terms)| format!(" · {terms}"));
+    }
+    match *gold {
+        0 => String::new(),
+        n if n > 0 => format!(" · you pay {} Gold if accepted", gold_text(n)),
+        n => format!(" · asks {} Gold", gold_text(-n)),
+    }
+}
+
 /// A queued deal in the present tense: "Offering Trade: you give 40 Gold; they give 2 Iron for 30 turns".
 fn deal_words(kind: TreatyKind, order: &Order) -> String {
     let Order::ProposeTreaty {
         gold,
         gold_per_turn,
+        food_per_turn,
         resources,
         ..
     } = order
@@ -1070,6 +1313,12 @@ fn deal_words(kind: TreatyKind, order: &Order) -> String {
             out.push(format!(
                 "{} Gold a turn for {turns} turns",
                 gold_per_turn * sign
+            ));
+        }
+        if food_per_turn * sign > 0 {
+            out.push(format!(
+                "{} Food a turn for {turns} turns",
+                food_per_turn * sign
             ));
         }
         for t in resources.iter().filter(|t| t.amount * sign > 0) {

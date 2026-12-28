@@ -21,6 +21,8 @@ struct AccountState: Decodable, Equatable {
     /// Games only this phone has, each with its Sync.
     let local: [LocalGame]
     let offer: Offer?
+    /// A newer synced turn held back from Continue because this phone's newest game has orders not ended yet.
+    let held_offer: String?
     /// What to say before another game is opened, when this phone's newest one could not be opened again here.
     let strands: String?
 
@@ -33,8 +35,8 @@ struct AccountState: Decodable, Equatable {
         let forecast: String?
         /// It is this phone's newest game, so opening it takes that one's place.
         let newest_here: Bool
-        /// Why this phone cannot open it.
-        let blocked: String?
+        /// It has other human players: it is hosted online (Multiplayer's Host a saved game), not opened.
+        let host: Bool
         /// What the second tap on its × costs, when the row tells the player to remove it.
         let removal: String?
     }
@@ -83,13 +85,25 @@ final class NativeAccount: ObservableObject {
         case opening(String)
     }
 
-    @Published private(set) var state: AccountState?
+    @Published var state: AccountState? {
+        didSet {
+            // Disarm a row if a refresh removes it or changes its turn, name, or removal warning,
+            // so a second tap never removes a different turn than the first tap announced.
+            guard let key = armed, key != Self.deleteKey else { return }
+            let before = oldValue?.games.first { $0.campaign == key }
+            let after = state?.games.first { $0.campaign == key }
+            if after == nil || before?.turn != after?.turn || before?.removal != after?.removal
+                || before?.name != after?.name {
+                armed = nil
+            }
+        }
+    }
     @Published private(set) var step = Step.email
     @Published var email = ""
     @Published var code = ""
-    @Published private(set) var work: Work?
+    @Published var work: Work?
     /// The wait can still be ended with nothing done (`cancel`).
-    @Published private(set) var cancellable = false
+    @Published var cancellable = false
     /// A newer code was sent from the code step.
     @Published private(set) var sentAgain = false
     @Published private(set) var refreshing = false
@@ -363,6 +377,39 @@ final class NativeAccount: ObservableObject {
                     // A game that did not open has its haptic from `launch`.
                     if self.asked == id { Feel.invalid() }
                     failed(why)
+                }
+            }
+        }
+    }
+
+    /// Download a synced game with other players and host it: Multiplayer opens with it chosen, as a picked file. It
+    /// is not opened here, so the account is not told it was (an online game is not synced: its host keeps it).
+    func host(_ campaign: String, in game: NativeGame) {
+        guard !game.busy, !game.refreshing, !game.isOnline, work == nil else { return }
+        let id = start(.opening(campaign), cancellable: true)
+        queue.async { [self] in
+            do {
+                http.begin(id)
+                defer { http.begin(0) }
+                let request = try ask(["m": "download", "campaign": campaign]).get()
+                let reply = send(request)
+                let answer = ask(["m": "downloaded", "status": reply.status])
+                finish(answer)
+                let v = try answer.get()
+                if let ended = v["error"] as? String { throw EngineError(ended) }
+                DispatchQueue.main.async {
+                    guard self.asked == id else { return }
+                    self.finishWork()
+                    game.sidePage = nil
+                    game.hostSavedFile(reply.data)
+                }
+            } catch {
+                let why = (error as? EngineError)?.message ?? ""
+                DispatchQueue.main.async {
+                    guard self.asked == id else { return }
+                    Feel.invalid()
+                    self.finishWork()
+                    self.problem = why
                 }
             }
         }

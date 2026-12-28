@@ -348,6 +348,9 @@ fn hard_byzantium_production_chooser_enforces_walls_start_threshold_and_keeps_st
     use legatum_core::view::ProductionOption;
 
     let opt = |item: ProductionItem, cost: i32, turns: i32| ProductionOption {
+        fertilizer_food: None,
+        fertilizer_farms: Vec::new(),
+        plant_machines_after: None,
         item,
         cost,
         production_stored: 0,
@@ -360,6 +363,7 @@ fn hard_byzantium_production_chooser_enforces_walls_start_threshold_and_keeps_st
         turns,
         supply_need: None,
         resource_blocker: None,
+        no_room: false,
         improvement: None,
         upkeep: None,
         wonder: None,
@@ -439,6 +443,9 @@ fn hard_byzantium_capital_guard_does_not_reward_delay_and_respects_hangar_cap() 
     use legatum_core::view::{AircraftView, ProductionOption};
 
     let opt = |item: ProductionItem, cost: i32, turns: i32| ProductionOption {
+        fertilizer_food: None,
+        fertilizer_farms: Vec::new(),
+        plant_machines_after: None,
         item,
         cost,
         production_stored: 0,
@@ -451,6 +458,7 @@ fn hard_byzantium_capital_guard_does_not_reward_delay_and_respects_hangar_cap() 
         turns,
         supply_need: None,
         resource_blocker: None,
+        no_room: false,
         improvement: None,
         upkeep: None,
         wonder: None,
@@ -537,6 +545,7 @@ fn hard_byzantium_capital_guard_does_not_reward_delay_and_respects_hangar_cap() 
             upgrade_cost: None,
             upgrade_options: Vec::new(),
             unsupplied: None,
+            unsupplied_steel: false,
             resting_heal: Default::default(),
         })
         .collect();
@@ -625,7 +634,7 @@ fn hard_byzantium_capital_recall_counts_new_reinforcements_once_and_guard_replac
     let u = v2.units.iter_mut().find(|u| u.id == UnitId(1)).unwrap();
     u.upgrade_cost = Some(100);
     u.upgrade_to = Some(UnitKind::Phalangite);
-    u.upgrade_breakdown = Some(breakdown(100));
+    u.upgrade_breakdown = Some(breakdown(100).into());
     let mut p2 = hard_byz_planner(&v2);
     p2.orders.push(Order::UpgradeUnit { unit: UnitId(1) });
     p2.guard_capital();
@@ -1025,8 +1034,11 @@ fn hard_byzantium_win_plan_preserves_12_turn_city_buy_reserve() {
         "12-turn target (need 400 at +35/t) must be banked by planner"
     );
     let mut mem = crate::search::win_plan::WinPlanMemory::default();
-    mem.byz_city_buy_reserve = p.city_buy_savings;
-    let orders = crate::search::win_plan::refine_turn(&mut mem, &v, Vec::new());
+    let allocation = crate::OperationAllocation {
+        gold_floor: p.city_buy_savings,
+        ..Default::default()
+    };
+    let orders = crate::search::win_plan::refine_turn(&mut mem, &v, Vec::new(), &allocation);
     assert!(
         !orders.iter().any(|o| matches!(o, Order::BuyItem { .. })),
         "win_plan must honor 12-turn planner BuyCity reserve instead of buying a building: {:?}",
@@ -1082,6 +1094,7 @@ fn hard_byzantium_win_plan_overrides_prior_peace_decline_unless_vp_threat() {
             relation_version: 1,
             gold: 0,
             gold_per_turn: 0,
+            food_per_turn: 0,
             resources: Vec::new(),
             consents: vec![enemy_team],
             needs: vec![my_team],
@@ -1093,7 +1106,12 @@ fn hard_byzantium_win_plan_overrides_prior_peace_decline_unless_vp_threat() {
         explanation: None,
     }];
     let mut mem = crate::search::win_plan::WinPlanMemory::default();
-    let refined = crate::search::win_plan::refine_turn(&mut mem, &v, prior_decline.clone());
+    let refined = crate::search::win_plan::refine_turn(
+        &mut mem,
+        &v,
+        prior_decline.clone(),
+        &crate::OperationAllocation::default(),
+    );
     assert!(
         refined.iter().any(|o| matches!(
             o,
@@ -1120,7 +1138,12 @@ fn hard_byzantium_win_plan_overrides_prior_peace_decline_unless_vp_threat() {
         turns_needed: 5,
     });
     let mut mem2 = crate::search::win_plan::WinPlanMemory::default();
-    let refined_hold = crate::search::win_plan::refine_turn(&mut mem2, &v_hold, prior_decline);
+    let refined_hold = crate::search::win_plan::refine_turn(
+        &mut mem2,
+        &v_hold,
+        prior_decline,
+        &crate::OperationAllocation::default(),
+    );
     assert!(
         refined_hold.iter().any(|o| matches!(
             o,
@@ -1132,5 +1155,63 @@ fn hard_byzantium_win_plan_overrides_prior_peace_decline_unless_vp_threat() {
         )),
         "VP-hold rival Peace must remain declined even when Constantinople is threatened: {:?}",
         refined_hold
+    );
+}
+
+#[test]
+fn air_upgrade_respects_byzantium_city_buy_gold_floor() {
+    use crate::{Brain, ScriptedBrain};
+    use legatum_core::UnitId;
+
+    let mut v = buyer_view(1000, 600);
+    v.economy.gold_per_turn = breakdown(35);
+    v.city_buys[0].short_of_gold = 400;
+    v.city_buys[0].buildings_gold = 400;
+    let cap = v.cities[0].id;
+    let mut biplane = ViewBuilder::new(24, 16)
+        .city(1, ME, off(4, 6), 4)
+        .aircraft(300, UnitKind::Biplane, 1)
+        .build()
+        .aircraft[0]
+        .clone();
+    biplane.id = UnitId(300);
+    biplane.city = cap;
+    biplane.upgrade_cost = Some(100);
+    biplane.upgrade_options = vec![legatum_core::view::AircraftUpgradeOption {
+        via: UnitKind::Fighter,
+        to: UnitKind::Fighter,
+        cost: 100,
+    }];
+    v.aircraft.push(biplane);
+
+    // Sanity check: Byzantium's planner genuinely sets a 1000g city-buy reserve here.
+    let mut p = hard_byz_planner(&v);
+    p.plan_city_purchase();
+    assert_eq!(p.city_buy_savings, 1000);
+
+    // 1. Live `Brain::orders` path (`orders_staged` -> `extend_air`): must not spend below 1000g.
+    let mut b =
+        ScriptedBrain::with_difficulty(Faction::Byzantium, 1, ME, legatum_core::AiDifficulty::Hard)
+            .with_search(crate::search::SearchConfig::experimental_full());
+    let orders = b.orders(&v);
+    assert!(
+        !orders
+            .iter()
+            .any(|o| matches!(o, Order::UpgradeAircraft { .. })),
+        "orders_staged must pass merged city-buy gold floor into extend_air: {orders:?}"
+    );
+    assert_eq!(crate::air::planned_gold_spent(&v, &orders), 0);
+
+    // 2. Split `Brain::plan` + `Brain::add_air_orders` path must also enforce the merged floor.
+    let mut b2 =
+        ScriptedBrain::with_difficulty(Faction::Byzantium, 1, ME, legatum_core::AiDifficulty::Hard)
+            .with_search(crate::search::SearchConfig::experimental_full());
+    let mut split_orders = b2.plan(&v);
+    b2.add_air_orders(&v, &mut split_orders);
+    assert!(
+        !split_orders
+            .iter()
+            .any(|o| matches!(o, Order::UpgradeAircraft { .. })),
+        "add_air_orders must honor cached merged city-buy gold floor: {split_orders:?}"
     );
 }

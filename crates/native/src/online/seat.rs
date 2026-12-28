@@ -70,6 +70,8 @@ pub enum GameEvent {
         game_id: String,
         turn: Option<Value>,
         resync: Option<Vec<Order>>,
+        /// How the host shows this seat the game once its whole team is out (`observer`, `perspective`).
+        watch: Watch,
     },
     Seats {
         seats: Vec<SeatStatus>,
@@ -80,6 +82,15 @@ pub enum GameEvent {
         req_id: u64,
         forecast: Value,
     },
+}
+
+/// The host's word on a view for a seat whose whole team is out: the whole map, or one empire's view (`perspective`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Watch {
+    /// The host unlocked watching for this seat: its whole team, AI teammates included, is out.
+    pub observer: bool,
+    /// Whose view the host sent: none for the whole map (the seat's own anchor).
+    pub perspective: Option<u8>,
 }
 
 /// What to do once the connection opens.
@@ -122,6 +133,8 @@ pub struct SeatLink {
     awaiting_view: bool,
     welcome_orders: Option<Vec<Order>>,
     pending_turn: Option<Value>,
+    /// The host said it lets a seat whose team is out choose whose view it sees (`observer_perspectives`).
+    pub perspectives: bool,
     /// The game has at least one view.
     pub has_view: bool,
     /// What the game screen has not taken yet.
@@ -134,8 +147,8 @@ pub struct SeatLink {
     pub code_refused: Option<String>,
     /// The host asks for a code this player has not typed.
     pub code_needed: bool,
-    /// The host removed this player.
-    pub removed: bool,
+    /// Why the seat is no longer this guest's: the host removed them, or opened the seat to someone else.
+    pub seat_lost: Option<&'static str>,
     /// No more reconnects until the player acts.
     pub stopped: bool,
     /// The connection that got `seat_taken`: its close means another window has the seat.
@@ -173,13 +186,14 @@ impl SeatLink {
             awaiting_view: true,
             welcome_orders: None,
             pending_turn: None,
+            perspectives: false,
             has_view: false,
             events: VecDeque::new(),
             outbox: Vec::new(),
             notice: None,
             code_refused: None,
             code_needed: false,
-            removed: false,
+            seat_lost: None,
             stopped: false,
             taken: false,
             rate_retried: false,
@@ -279,7 +293,7 @@ impl SeatLink {
             self.notice = Some(MSG_TOO_FAST.into());
             delay = Some(TOO_FAST_PAUSE_MS);
         }
-        self.attempts += 1;
+        self.attempts = self.attempts.saturating_add(1);
         self.conn = Conn::Reconnecting;
         self.reconnect_at = Some(now + delay.unwrap_or_else(|| backoff_ms(self.attempts)));
     }
@@ -299,7 +313,7 @@ impl SeatLink {
         self.conn = Conn::Connecting;
         self.reconnect_at = None;
         self.notice = None;
-        self.removed = false;
+        self.seat_lost = None;
     }
 
     /// Whether a reconnect is due at `now`.
@@ -402,6 +416,7 @@ impl SeatLink {
                 self.opening = Opening::Join;
                 self.welcome_orders =
                     Some(serde_json::from_value(msg["orders"].clone()).unwrap_or_default());
+                self.perspectives = msg["observer_perspectives"] == true;
                 self.pending_turn = None;
                 self.notice = None;
             }
@@ -422,11 +437,18 @@ impl SeatLink {
                 }
                 self.awaiting_view = false;
                 self.has_view = true;
+                let watch = Watch {
+                    observer: msg["observer"] == true,
+                    perspective: msg["perspective"]
+                        .as_u64()
+                        .and_then(|p| u8::try_from(p).ok()),
+                };
                 self.events.push_back(GameEvent::View {
                     view: Box::new(view),
                     game_id: self.game_id.clone().unwrap_or_default(),
                     turn: self.pending_turn.take(),
                     resync,
+                    watch,
                 });
             }
             "turn" => {
@@ -437,7 +459,9 @@ impl SeatLink {
             }
             "seats" => {
                 self.seats = serde_json::from_value(msg["seats"].clone()).unwrap_or_default();
-                self.seconds_left = msg["turn_seconds_left"].as_u64().map(|s| s as u32);
+                self.seconds_left = msg["turn_seconds_left"]
+                    .as_u64()
+                    .and_then(|s| u32::try_from(s).ok());
                 self.events.push_back(GameEvent::Seats {
                     seats: self.seats.clone(),
                     seconds_left: self.seconds_left,
@@ -484,13 +508,10 @@ impl SeatLink {
                 self.code_refused = Some(self.code.clone());
                 self.notice = Some(message.into());
             }
-            Some("removed") => {
-                self.removed = true;
-                self.token = None;
-                self.seat = None;
-                self.room_seat = None;
-                self.room_token = None;
-                self.notice = Some("The host removed you from this game.".into());
+            Some("removed") => self.lose_seat("The host removed you from this game."),
+            // A guest cannot reclaim a seat the host has taken back; the host's own seat can be claimed again.
+            Some("invalid_seat_credential") if !self.local => {
+                self.lose_seat("You no longer hold your seat.");
             }
             Some("invalid_seat_credential") | Some("seat_expired") => {
                 // The credential is dead: the seat must be claimed again.
@@ -509,6 +530,15 @@ impl SeatLink {
             self.conn = Conn::Closed;
             self.reconnect_at = None;
         }
+    }
+
+    fn lose_seat(&mut self, why: &'static str) {
+        self.seat_lost = Some(why);
+        self.token = None;
+        self.seat = None;
+        self.room_seat = None;
+        self.room_token = None;
+        self.notice = Some(why.into());
     }
 
     // ---- The room ----
@@ -594,6 +624,16 @@ impl SeatLink {
         Some(req_id)
     }
 
+    /// Watching: see the game as the whole map (`None`) or as one empire, if the host lets this seat choose. The host
+    /// answers with a view.
+    pub fn set_perspective(&mut self, who: Option<u8>) -> bool {
+        if !(self.in_game && self.perspectives && self.conn == Conn::Open && !self.awaiting_view) {
+            return false;
+        }
+        self.send(json!({ "type": "observer_perspective", "perspective": who }));
+        true
+    }
+
     /// Host only: open a disconnected seat (`game_release`) or remove a player (`game_remove`).
     pub fn game_admin(&mut self, kind: &str, seat: usize) -> bool {
         if self.conn != Conn::Open {
@@ -624,7 +664,7 @@ impl SeatLink {
 
 /// Reconnects back off: 0.5 s, 1 s, 2 s… at most 8 s.
 pub fn backoff_ms(attempt: u32) -> f64 {
-    (500.0 * 2f64.powi(attempt.saturating_sub(1) as i32)).min(8000.0)
+    (500.0 * 2f64.powi(attempt.saturating_sub(1).min(16) as i32)).min(8000.0)
 }
 
 #[cfg(test)]

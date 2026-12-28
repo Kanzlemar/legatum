@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+import { openGame } from './autosave';
 import { auditLayout, type LayoutIssue } from './layoutAudit';
 import { FACTIONS, FACTION_INFO } from '../src/data';
 import { coreFixture } from '../src/test/coreFixture';
@@ -19,14 +20,7 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1024, height: 600 }])
   test(`${size.width}x${size.height}: Cities remains a visible icon button`, async ({ page }) => {
     await page.setViewportSize(size);
     const game = coreFixture(citiesFixture());
-    await page.addInitScript(({ game }) => {
-      if (!location.protocol.startsWith('http')) return;
-      localStorage.setItem('legatum.autosave.v1', JSON.stringify({ format: 'legatum-save', version: 1, client: 'wasm', turn: 2, names: ['Ada'], savedAt: new Date().toISOString(), game }));
-      localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] }));
-    }, { game });
-    await page.goto('/?client=wasm');
-    await page.getByRole('button', { name: /^Continue/ }).click();
-    await expect(page.getByTestId('turn-number')).toHaveText('2');
+    await openGame(page, game, { turn: 2 });
     const button = page.getByTestId('cities-button');
     await expect(button).toBeVisible();
     await expect(button.locator('.icon')).toBeVisible();
@@ -157,9 +151,13 @@ test.describe(`${look} look`, () => {
       const dock = page.locator('.lobby-dock');
       await expect(dock).toContainText('Start game');
       // The dock is outside the scrolling lobby: nothing in the list can pass underneath it.
-      const scroller = (await page.locator('.lobby-inner').boundingBox())!;
+      // The lobby slides up as it opens, so wait for it to come to rest.
+      const lobbyBelowDock = async () => {
+        const scroller = (await page.locator('.lobby-inner').boundingBox())!, top = (await dock.boundingBox())!.y;
+        return scroller.y + scroller.height - top;
+      };
+      await expect.poll(lobbyBelowDock).toBeLessThanOrEqual(0.5);
       const bar = (await dock.boundingBox())!;
-      expect(scroller.y + scroller.height).toBeLessThanOrEqual(bar.y + 0.5);
       expect(bar.y + bar.height).toBeLessThanOrEqual(size.height + 0.5);
       // Scrolled to the end, the Advanced settings line shows whole above the dock.
       await page.locator('.lobby-inner').evaluate((el) => el.scrollTo(0, el.scrollHeight));
@@ -196,6 +194,9 @@ test(`${look} look: every faction sheet fits at 1000x600 with no internal scroll
   const box = (await stage.boundingBox())!;
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.y + box.height).toBeLessThanOrEqual(600);
+  // Every choice shows at once: a scrolled list hid Rome, Russia and the Inca with nothing to say so.
+  const hidden = await stage.locator('.fs-gallery').evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(hidden, 'the list of peoples scrolls at 1000x600').toBeLessThanOrEqual(1);
   const sheet = stage.getByTestId('faction-sheet');
   for (const faction of FACTIONS) {
     const name = FACTION_INFO[faction].name;
@@ -204,15 +205,15 @@ test(`${look} look: every faction sheet fits at 1000x600 with no internal scroll
     await expect(sheet.locator('.fs-sheet-name')).toContainText(name);
     const overflow = await sheet.evaluate((el) => el.scrollHeight - el.clientHeight);
     expect(overflow, `${faction}'s sheet scrolls at 1000x600`).toBeLessThanOrEqual(1);
-    // The one primary action (Close) is whole and inside the window, and the portrait has loaded.
-    const close = (await stage.locator('.fs-close').boundingBox())!;
-    expect(close.y + close.height, `Close is below the window at 1000x600`).toBeLessThanOrEqual(600);
+    // The one primary action (Play as …) is whole and inside the window, and the portrait has loaded.
+    const close = (await stage.locator('.fs-confirm').boundingBox())!;
+    expect(close.y + close.height, `the button is below the window at 1000x600`).toBeLessThanOrEqual(600);
     expect(await sheet.locator('.fs-portrait > img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), `${faction}'s portrait did not load`).toBe(true);
   }
 });
 
 for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }]) {
-  test(`${look} look: faction sheet sections stay consistently anchored across all factions at ${size.width}x${size.height}`, async ({ page }) => {
+  test(`${look} look: faction sheets keep the name and traits at one height, with even gaps below, at ${size.width}x${size.height}`, async ({ page }) => {
     await page.setViewportSize(size);
     await openTitle(page);
     await page.getByRole('button', { name: /^Single Player/ }).click();
@@ -221,20 +222,22 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
     await expect(stage).toBeVisible();
     await stage.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const sheet = stage.getByTestId('faction-sheet');
-    const metrics: Record<string, { nameY: number; pairsY: number; pairsLeft: number; pricesLeft: number; cardsY: number; cardsLeft: number; factsY: number; factsLeft: number; factsRightLeft: number }> = {};
+    const metrics: Record<string, { nameY: number; pairsY: number; heroGap: number; piecesGap: number; factsGap: number; labelToCards: number }> = {};
     for (const faction of FACTIONS) {
       const name = FACTION_INFO[faction].name;
       await page.getByRole('option', { name }).click();
       await expect(sheet.locator('.fs-sheet-name')).toContainText(name);
       const m = await sheet.evaluate((el) => {
         const r = (sel: string) => el.querySelector(sel)!.getBoundingClientRect();
-        const hero = r('.fs-hero'), title = r('.fs-sheet-name'), pairs = r('.fs-pairs'), prices = r('[data-testid="fs-prices"]'), cards = r('.fs-cards'), facts = r('.fs-facts'), factsRight = r('.fs-facts-col');
+        const hero = r('.fs-hero'), title = r('.fs-sheet-name'), pairs = r('.fs-pairs'), prices = r('[data-testid="fs-prices"]'), cards = r('.fs-cards'), facts = r('.fs-facts'), factsRight = r('.fs-facts-col'), pieces = r('.fs-pieces-band');
         return {
           overflow: el.scrollHeight - el.clientHeight,
           heroBottom: hero.bottom, pairsTop: pairs.top, pairsBottom: pairs.bottom,
           cardsTop: cards.top, cardsBottom: cards.bottom, factsTop: facts.top,
           nameY: title.top, pairsY: pairs.top, pairsLeft: pairs.left, pricesLeft: prices.left,
-          cardsY: cards.top, cardsLeft: cards.left, factsY: facts.top, factsLeft: facts.left, factsRightLeft: factsRight.left,
+          cardsLeft: cards.left, factsLeft: facts.left, factsRightLeft: factsRight.left,
+          heroGap: pairs.top - hero.bottom, piecesGap: pieces.top - pairs.bottom, factsGap: facts.top - pieces.bottom,
+          labelToCards: cards.top - pieces.top,
         };
       });
       expect(m.overflow, `${faction}'s sheet scrolls at ${size.width}x${size.height}`).toBeLessThanOrEqual(1);
@@ -250,8 +253,12 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
     for (const faction of FACTIONS) {
       expect(Math.abs(metrics[faction].nameY - ref.nameY), `${faction}: title Y jumped at ${size.width}x${size.height}`).toBeLessThanOrEqual(2);
       expect(Math.abs(metrics[faction].pairsY - ref.pairsY), `${faction}: traits Y jumped at ${size.width}x${size.height}`).toBeLessThanOrEqual(2);
-      expect(Math.abs(metrics[faction].cardsY - ref.cardsY), `${faction}: cards Y jumped at ${size.width}x${size.height}`).toBeLessThanOrEqual(2);
-      expect(Math.abs(metrics[faction].factsY - ref.factsY), `${faction}: facts Y jumped at ${size.width}x${size.height}`).toBeLessThanOrEqual(2);
+      // The pieces and the goal follow the text above them: the tallest sections of different peoples together need
+      // more than the window has (605 of 555 px at 1000x600). So the gaps must match, not the heights.
+      for (const gap of ['heroGap', 'piecesGap', 'factsGap'] as const) {
+        expect(Math.abs(metrics[faction][gap] - ref.heroGap), `${faction}: ${gap} is uneven at ${size.width}x${size.height}`).toBeLessThanOrEqual(1);
+      }
+      expect(Math.abs(metrics[faction].labelToCards - ref.labelToCards), `${faction}: cards moved from their label at ${size.width}x${size.height}`).toBeLessThanOrEqual(1);
     }
   });
 }
@@ -267,14 +274,7 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
     fixture.players[1].team = fixture.players[0].team;
     fixture.setup.players[1].team = fixture.setup.players[0].team;
     fixture.players[0].research = 'Masonry'; fixture.players[0].research_queue = ['Masonry', 'Writing'];
-    await page.addInitScript((game) => {
-      if (!location.protocol.startsWith('http')) return;
-      localStorage.setItem('legatum.autosave.v1', JSON.stringify({ format: 'legatum-save', version: 1, client: 'wasm', turn: 2, names: ['Ada'], savedAt: new Date().toISOString(), game }));
-      localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] }));
-    }, coreFixture(fixture));
-    await page.goto('/?client=wasm');
-    await page.getByRole('button', { name: /^Continue/ }).click();
-    await expect(page.getByTestId('turn-number')).toHaveText('2');
+    await openGame(page, coreFixture(fixture), { turn: 2 });
     await expect(page.locator('.seatbar .local-seat')).toHaveCount(0);
     const chip = page.getByTestId('era-chip');
     await expect(chip).toContainText('Ancient');

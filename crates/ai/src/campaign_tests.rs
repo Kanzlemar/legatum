@@ -176,6 +176,7 @@ fn hard_sparta_aborts_when_early_walls_break_the_siege_forecast() {
         deadline: None,
         expected_value: 100,
         target_was_unwalled: true,
+        target_owner: None,
     });
     p.reconcile_campaign();
     assert!(p.campaigns.active.is_none());
@@ -547,7 +548,7 @@ fn a_safe_destination_cannot_hide_an_exposed_arrival_on_expensive_terrain() {
     let start = Hex::new(6, 8);
     let end = Hex::new(11, 8);
     let mut b = ViewBuilder::new(24, 16)
-        .patch(start, 20, Terrain::Mountains)
+        .patch(start, 20, Terrain::Ocean)
         .unit(1, ME, UnitKind::Spearman, start);
     for q in 6..=11 {
         b = b.terrain(Hex::new(q, 8), Terrain::Plains);
@@ -620,49 +621,14 @@ fn campaign_commitment_ratio_gene_preserves_default_and_can_require_more_power()
 }
 
 #[test]
-fn rush_campaign_keeps_the_declared_city_even_with_low_aggression() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
-    let view = ViewBuilder::new(32, 20)
-        .city(1, ME, Hex::new(5, 5), 3)
-        .city(9, ENEMY, TARGET, 2)
-        .city(10, legatum_core::PlayerId(3), Hex::new(7, 6), 1)
-        .unit(1, ME, UnitKind::Spearman, Hex::new(6, 8))
-        .unit(2, ME, UnitKind::Archer, Hex::new(6, 9))
-        .build();
-    let mut p = planner(&view);
-    p.knobs.aggression = 0;
-    assert_eq!(p.campaign_target(&p.ctx.own_units), None);
-    let policy = OpeningPolicy::builtin(Opening::Rush);
-    for phase in [Phase::Opening, Phase::Conquer] {
-        p.opening = Some(OpeningPlan {
-            investment: None,
-            policy: &policy,
-            phase,
-            next_build: None,
-        });
-        p.strike_target = Some(view.team_of(ENEMY));
-        p.strike_city = Some(legatum_core::CityId(9));
-        assert_eq!(p.campaign_target(&p.ctx.own_units), Some(TARGET));
-    }
-}
-
-#[test]
-fn wounded_rush_troops_leave_city_fire_before_healing() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
+fn wounded_troops_leave_city_fire_before_healing() {
     let view = ViewBuilder::new(30, 20)
         .city(1, ME, Hex::new(5, 5), 3)
         .city(9, ENEMY, TARGET, 3)
         .walled(9)
         .unit_hp(1, ME, UnitKind::Spearman, Hex::new(13, 8), 55)
         .build();
-    let policy = OpeningPolicy::builtin(Opening::Rush);
     let mut p = planner(&view);
-    p.opening = Some(OpeningPlan {
-        investment: None,
-        policy: &policy,
-        phase: Phase::Conquer,
-        next_build: None,
-    });
     p.recover_city_fire(&p.ctx.own_units.clone());
     assert!(p.retreats.contains(&UnitId(1)));
     p.dedupe_first_steps();
@@ -675,8 +641,7 @@ fn wounded_rush_troops_leave_city_fire_before_healing() {
 }
 
 #[test]
-fn rush_rotates_an_archer_before_two_city_volleys_can_kill_it() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
+fn siege_rotates_an_archer_before_two_city_volleys_can_kill_it() {
     let mut view = ViewBuilder::new(30, 20)
         .city(1, ME, Hex::new(5, 5), 3)
         .city(9, ENEMY, TARGET, 1)
@@ -693,14 +658,7 @@ fn rush_rotates_an_archer_before_two_city_volleys_can_kill_it() {
         first.damage * 2 < 100,
         "a doubled mean misses the wound penalty"
     );
-    let policy = OpeningPolicy::builtin(Opening::Rush);
     let mut p = planner(&view);
-    p.opening = Some(OpeningPlan {
-        investment: None,
-        policy: &policy,
-        phase: Phase::Conquer,
-        next_build: None,
-    });
     p.recover_city_fire(&p.ctx.own_units.clone());
     assert!(p.retreats.contains(&UnitId(1)));
     p.dedupe_first_steps();
@@ -710,7 +668,6 @@ fn rush_rotates_an_archer_before_two_city_volleys_can_kill_it() {
 
 #[test]
 fn siege_retreats_override_traffic_holds_and_leave_rough_terrain_in_stages() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
     let mut builder = ViewBuilder::new(30, 20)
         .city(9, ENEMY, TARGET, 3)
         .walled(9)
@@ -724,14 +681,7 @@ fn siege_retreats_override_traffic_holds_and_leave_rough_terrain_in_stages() {
         unit.goto = Some(TARGET);
         unit.moves_left = unit.max_moves;
     }
-    let policy = OpeningPolicy::builtin(Opening::Rush);
     let mut p = planner(&view);
-    p.opening = Some(OpeningPlan {
-        investment: None,
-        policy: &policy,
-        phase: Phase::Conquer,
-        next_build: None,
-    });
     p.plan_yields();
     assert!(!p.has_acted(UnitId(2)), "city fire outranks a traffic hold");
     p.recover_city_fire(&p.ctx.own_units.clone());
@@ -745,8 +695,7 @@ fn siege_retreats_override_traffic_holds_and_leave_rough_terrain_in_stages() {
 }
 
 #[test]
-fn rush_bombards_then_commits_one_capturer_with_archer_support() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
+fn siege_bombards_then_commits_one_capturer_with_archer_support() {
     let mut view = ViewBuilder::new(30, 20)
         .city(1, ME, Hex::new(5, 5), 3)
         .city(9, ENEMY, TARGET, 2)
@@ -755,18 +704,9 @@ fn rush_bombards_then_commits_one_capturer_with_archer_support() {
         .unit(3, ME, UnitKind::Archer, Hex::new(12, 8))
         .unit(4, ME, UnitKind::Archer, Hex::new(12, 9))
         .build();
-    let policy = OpeningPolicy::builtin(Opening::Rush);
     for (hp, capturers) in [(200, 2), (30, 1)] {
         view.cities[1].hp = hp;
         let mut p = planner(&view);
-        p.opening = Some(OpeningPlan {
-            investment: None,
-            policy: &policy,
-            phase: Phase::Conquer,
-            next_build: None,
-        });
-        p.strike_target = Some(view.team_of(ENEMY));
-        p.strike_city = Some(legatum_core::CityId(9));
         p.plan_military();
         p.dedupe_first_steps();
         assert_eq!(
@@ -790,8 +730,7 @@ fn rush_bombards_then_commits_one_capturer_with_archer_support() {
 }
 
 #[test]
-fn rush_occupies_a_defeated_city_with_one_survivor() {
-    use crate::openings::{Opening, OpeningPlan, OpeningPolicy, Phase};
+fn siege_occupies_a_defeated_city_with_one_survivor() {
     let mut view = ViewBuilder::new(30, 20)
         .city(1, ME, Hex::new(5, 5), 3)
         .city(9, ENEMY, TARGET, 2)
@@ -801,16 +740,7 @@ fn rush_occupies_a_defeated_city_with_one_survivor() {
         .unit(4, ME, UnitKind::Archer, Hex::new(12, 9))
         .build();
     view.cities[1].hp = 0;
-    let policy = OpeningPolicy::builtin(Opening::Rush);
     let mut p = planner(&view);
-    p.opening = Some(OpeningPlan {
-        investment: None,
-        policy: &policy,
-        phase: Phase::Conquer,
-        next_build: None,
-    });
-    p.strike_target = Some(view.team_of(ENEMY));
-    p.strike_city = Some(legatum_core::CityId(9));
     p.plan_military();
     assert!(
         p.orders.contains(&Order::MoveUnit {
@@ -841,9 +771,8 @@ fn units_leave_a_firing_citys_range_once_no_plan_attacks_it() {
         .walled(9)
         .unit(1, ME, UnitKind::Spearman, TARGET.neighbor(0).neighbor(0))
         .build();
-    let run = |gene: i32, campaigning: bool| {
+    let run = |campaigning: bool| {
         let mut p = planner(&view);
-        p.decisions.strike_range_exit = gene;
         if campaigning {
             p.campaigns.active = Some(Campaign {
                 target: CityId(9),
@@ -852,6 +781,7 @@ fn units_leave_a_firing_citys_range_once_no_plan_attacks_it() {
                 deadline: None,
                 expected_value: 0,
                 target_was_unwalled: false,
+                target_owner: None,
             });
         }
         let army: Vec<&legatum_core::view::UnitView> = p
@@ -867,17 +797,12 @@ fn units_leave_a_firing_citys_range_once_no_plan_attacks_it() {
             _ => None,
         })
     };
-    assert_eq!(run(0, false), None, "gene off");
-    let to = run(1, false).expect("walks out");
+    let to = run(false).expect("walks out");
     assert!(
         to.distance(TARGET) > 2,
         "{to:?} is outside the strike range"
     );
-    assert_eq!(
-        run(1, true),
-        None,
-        "a running campaign keeps its units there"
-    );
+    assert_eq!(run(true), None, "a running campaign keeps its units there");
 }
 
 /// Player campaigns spike (#1431): only members get orders, and no member falls back beyond
@@ -1054,5 +979,99 @@ fn fogged_sighting_prefers_any_chargers_clear_ring_two_tile_over_an_adjacent_one
             .iter()
             .any(|to| to.distance(TARGET) == 2 && p.sees_city_from(*to, TARGET)),
         "one charger takes the clear sighting two out: {moves:?}"
+    );
+}
+
+#[test]
+fn tactical_orders_respects_great_work_landmark_and_peace_army_at_turn_120() {
+    // Turn >= 120 with:
+    //  1. A held Great Work landmark on CityId(1) (read by `wonder_guard_city`), and
+    //  2. A peaceful rival army massing right outside CityId(1) (read by `door_fronts`).
+    // `tactical_orders` must plan with the same full `Ctx` tables (`landmarks`, `peace_armies`,
+    // `settler_danger`) as `Planner::new` so it guards the Great Work / peace-time front instead
+    // of abandoning the city.
+    let peaceful = legatum_core::PlayerId(2);
+    let home = Hex::new(4, 8);
+    let mut view = ViewBuilder::new(30, 16)
+        .city(1, ME, home, 4)
+        .city(2, ME, Hex::new(10, 8), 3)
+        .city(9, ENEMY, Hex::new(22, 8), 2)
+        // Own units: one in the Great Work city, one adjacent that can reinforce the front or march east.
+        .unit(1, ME, UnitKind::Spearman, home)
+        .unit(2, ME, UnitKind::Spearman, Hex::new(6, 8))
+        .unit(3, ME, UnitKind::Spearman, Hex::new(14, 8))
+        // Peaceful rival army massing 2 hexes west of home (within 2 turns on flat ground).
+        .unit(20, peaceful, UnitKind::Spearman, Hex::new(2, 7))
+        .unit(21, peaceful, UnitKind::Spearman, Hex::new(2, 8))
+        .unit(22, peaceful, UnitKind::Spearman, Hex::new(2, 9))
+        .build();
+    view.turn = 125;
+    let mut p2 = view.players[1].clone();
+    p2.id = peaceful;
+    p2.team = legatum_core::TeamId(2);
+    p2.name = "Peaceful".into();
+    view.players.push(p2);
+    view.diplomacy.legacy = false;
+    view.diplomacy
+        .relations
+        .push(legatum_core::diplomacy::Relation {
+            a: legatum_core::TeamId(0),
+            b: legatum_core::TeamId(1),
+            state: legatum_core::diplomacy::RelationState::War,
+            effective_turn: 10,
+            guarantee_until: 0,
+            version: 1,
+            security: None,
+            war_id: None,
+            declarers: Vec::new(),
+        });
+    // Place a held Great Work landmark on an owned tile of CityId(1).
+    let landmark_idx = view.index(home).unwrap();
+    view.tiles[landmark_idx].owner = Some(ME);
+    view.tiles[landmark_idx].landmark = Some(legatum_core::landmarks::Landmark {
+        building: legatum_core::BuildingKind::GreatLibrary,
+        city: CityId(1),
+        of: ME,
+    });
+
+    let brain =
+        crate::ScriptedBrain::with_difficulty(view.faction_of(ME), 7, ME, AiDifficulty::Hard);
+    let tactical = brain.tactical_orders(&view, None);
+
+    // Build reference orders using the full `Planner::new` (`Ctx::new`) directly.
+    let mut ref_p = crate::scripted::Planner::new(&view, brain.knobs, view.faction_of(ME), 7);
+    ref_p.difficulty = AiDifficulty::Hard;
+    ref_p.decisions = brain.planner_decisions();
+    assert!(
+        !ref_p.ctx.landmarks.is_empty(),
+        "fixture must populate landmarks"
+    );
+    assert!(
+        ref_p.ctx.peace_armies.len() >= 3,
+        "fixture must populate peace_armies"
+    );
+    assert!(
+        ref_p.wonder_guard_city(ref_p.ctx.own_cities[0]),
+        "fixture must trigger wonder_guard_city on CityId(1)"
+    );
+    assert!(
+        !ref_p.door_fronts().is_empty(),
+        "fixture must trigger a peace-time door front at turn 125"
+    );
+    ref_p.plan_siege_buys();
+    ref_p.plan_military();
+    ref_p.dedupe_first_steps();
+    ref_p.supported_defence_orders();
+    let expected = ref_p.orders;
+
+    assert_eq!(
+        tactical, expected,
+        "tactical_orders must match full-Ctx military planning with held Great Work and turn-125 peace army"
+    );
+    assert!(
+        tactical
+            .iter()
+            .any(|o| matches!(o, Order::MoveUnit { unit, to } if *unit == UnitId(2) && *to == Hex::new(5, 8))),
+        "unit 2 must step west to reinforce the Great Work / peace-army door front: {tactical:?}"
     );
 }

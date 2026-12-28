@@ -1,25 +1,28 @@
 import type { UnitIntroCard } from './unitIntroModel';
+import { upperFirst, verbFor } from '../plural';
 import type { NamingCard } from './naming';
 import type { BuildingKind, CityView, Event, Faction, Hex, PlayerId, PlayerView, ProductionItem, Resource, RuinReward, TeamId, TileContestRule, TreatyKind, UnitKind, Wonder } from '../types';
-import { ageName, BUILDING_NAME, BUILDING_STATS, buildingCardStats, FACTION_GOAL, factionGoalVp, RULES, TECH_NAME, isGreatWork, itemName, theName, wallLevelLabel, isNoGoldPlayer } from '../data';
+import { ageName, BUILDING_NAME, BUILDING_STATS, buildingCardStats, FACTION_GOAL, RULES, TECH_NAME, isGreatWork, itemName, theName, wallLevelLabel, isNoGoldPlayer } from '../data';
 import { TECH_QUOTE } from '../techQuotes';
 import { claimedTile, growthUnlocks } from '../milestones';
 import { yieldsText } from '../cityProgress';
-import { empireLocation, empireNameOf, empireOfPlayer, placeName, UNKNOWN_EMPIRE, unmetTeam, type EmpireLocation } from '../empires';
+import { empireLocation, empireNameOf, empireOfPlayer, placeName, UNKNOWN_EMPIRE, unmetFaction, unmetTeam, upkeepWaiver, type EmpireLocation } from '../empires';
 import { isBarbarian } from '../barbarians';
-import { blockedQueueHead, wonderLostLine } from '../wonderRace';
+import { blockedQueueHead, wonderLostRefund } from '../wonderRace';
 import { distance, fromOffset, hexAt, hexEq, tileIndex } from '../hex';
+import { turnsWord } from '../victoryHold';
 import { allianceTerms } from '../treaties';
 import { unlockCardFor, type UnlockCard } from './unlockCard';
 import { eraUpCardFor, type EraUpCard } from './eraUp';
 import { scoreCheckFor, type ScoreCheckCard } from './scoreCheckCards';
+import { missionText, missionTree, type MissionText } from '../missions/catalog';
+import { chapterRule, goalVpIn, missionsOn, openMissions } from '../missions/model';
 import { eraName } from '../ui/eraResearch';
 import { cardTitle, howSentence } from './ageCardText';
-import { KEPT, heldWith, vpCardFor, type VpCard, type VpGain } from './vpCards';
-const wonderHeldWith = (city: string): string => `Hold ${city} to keep the point. Losing it denies your point without awarding VP to the captor.`;
+import { KEPT, heldWith, ownHeldWith, vpCardFor, type VpCard, type VpGain } from './vpCards';
 import { WONDER_INFO, wonderArt, wonderBonusSentence, wonderDiscoveryLine, wonderRewardText } from '../wonders';
 import { isAircraft, readyNotice } from '../airText';
-import { revealedByTech } from '../resources';
+import { revealedByTech, withThe } from '../resources';
 import { LOSSES_KICKER, LOSSES_TIER, lossesCard, type LossEntry } from './losses';
 import { GOAL_CITY_ICON, GOAL_CITY_TITLE, goalCities, goalCitiesAt, goalCityKindOf, tombSites } from '../goalCities';
 
@@ -35,6 +38,8 @@ export const RAIDER_SACK_KICKER = 'A city sacked';
 export type Emblem = 'camp' | 'hall' | 'ruin' | 'captured' | 'founded' | 'growth' | 'milestone' | 'greatwork' | 'tech' | 'tomb';
 /** One thing a reward gave you: a yield or item icon (`yield-gold`, `unit-scout`) and its text ("+50 Gold"). */
 export interface Gain { icon: string; text: string }
+/** The chapter an Age opens in your people's mission tree. */
+export interface ChapterCard { faction: Faction; tree: string; chapter: number; ageName: string; missions: MissionText[]; rule: string }
 export interface Moment {
   id: string; eventIndex: number; tier: Tier; owner: PlayerId; faction: Faction;
   /** About an empire this seat has not met: the card wears a "?" in place of its crest and never names it. */
@@ -57,6 +62,8 @@ export interface Moment {
   eraUp?: EraUpCard;
   /** A World Age has begun: the score check every player gets (`ScoreCheck`), held like the era-up. */
   scoreCheck?: ScoreCheckCard;
+  /** Mission trees: an Age opened a chapter of your own tree (its three missions). Waits for you. */
+  chapter?: ChapterCard;
   /** First contact with another empire: the full-screen meeting (`MeetingTakeover`), held like the era-up. */
   meeting?: MeetingCard;
   /** Your team gained VP: the full-screen victory point takeover (`VpTakeover`), held like the era-up and never folded away. */
@@ -89,6 +96,8 @@ export interface Moment {
   place?: string;
   /** The event leaves this city without a build: the card's primary is Choose production there. */
   choose?: number;
+  /** Keep `.moment-details` visible on short windows (1000x600) and include the lead detail on the phone strip. */
+  keepDetails?: true;
   /**
    * The turn's Losses card (`losses.ts`): each loss, a tap shows it on the map. It is not part of the story: it stays
    * beside it until closed or the next turn resolves, owns no Return key and is never folded into "+N more".
@@ -102,11 +111,15 @@ export interface TreatyCard {
   /** The two empires' leaders, the viewer's team first. */
   ours: { id: PlayerId; faction: Faction };
   theirs: { id: PlayerId; faction: Faction };
-  /** Deals: the Gold that changed hands, from the viewer's side ("+40 Gold from Athens", "−40 Gold to Athens"). */
+  /** Deals: the Gold that changed hands, from the viewer's side ("+40 Gold from Athens", "−40 Gold to the Celts"). */
   gold?: { amount: number; received: boolean; text: string };
-  /** An Alliance: the Gold a turn the viewer starts paying now (one per city, minimum one). */
+  /** An Alliance: the Gold a turn the viewer starts paying now (one per city, minimum one); 0 while it is waived. */
   upkeep?: number;
 }
+
+/** An Alliance's upkeep on its signing card and strip; null for the other treaties. */
+export const treatyUpkeep = (t: TreatyCard | undefined): string | null =>
+  t?.upkeep === undefined ? null : t.upkeep ? `Upkeep −${t.upkeep} Gold a turn` : 'No upkeep for now';
 
 /**
  * An offer between the viewer's team and another that was accepted at `index` (core `ProposalAccepted`,
@@ -122,7 +135,7 @@ export function treatyMoment(events: readonly Event[], index: number, viewer: Pl
   const us = leader(after.team), them = leader(other);
   if (!us || !them) return null;
   const kind: TreatyKind = p.kind ?? 'Peace';
-  const name = empireNameOf(after.players.filter((x) => x.team === other), after.players);
+  const name = withThe(empireNameOf(after.players.filter((x) => x.team === other), after.players));
   const next = events[index + 1];
   const paid = next?.type === 'GoldGiven' ? next : null;
   const mine = new Set(after.players.filter((x) => x.team === after.team).map((x) => x.id));
@@ -141,12 +154,13 @@ export function treatyMoment(events: readonly Event[], index: number, viewer: Pl
     : kind === 'Trade' ? 'Trade terms are now active; borders and relations are unchanged.'
     : 'Your units may enter each other’s land.';
   const title = `${kind === 'OpenBorders' ? 'Open Borders' : kind === 'Trade' ? 'Trade deal' : kind} with ${name}`;
-  // The Alliance upkeep that starts now, priced as Diplomacy prices it (one Gold a turn per city, minimum one).
-  const upkeep = kind === 'Alliance' ? allianceTerms(after.cities.filter((c) => c.owner === viewer).length).upkeep : 0;
+  // The Alliance upkeep that starts now, priced as Diplomacy prices it (one Gold a turn per city, minimum one). Why it is
+  // waived stays in Diplomacy: at 1000x600 a second line is cut off by the card.
+  const upkeep = kind !== 'Alliance' || isNoGoldPlayer(after) ? undefined : upkeepWaiver(after, other) ? 0 : allianceTerms(after.cities.filter((c) => c.owner === viewer).length).upkeep;
   // An Alliance is a big moment (the framed card); Peace and Open Borders stay small. No kicker: the title names the event.
   return { tier: kind === 'Alliance' ? 'major' : 'notable', at: null, title, effect, lore: '', details: [],
     deltas: gold && (paid!.to === viewer || paid!.from === viewer) ? [{ counter: 'gold', amount: gold.received ? gold.amount : -gold.amount }] : [],
-    treaty: { kind, ours: { id: us.id, faction: us.faction }, theirs: { id: them.id, faction: them.faction }, ...(gold ? { gold } : {}), ...(upkeep ? { upkeep } : {}) } };
+    treaty: { kind, ours: { id: us.id, faction: us.faction }, theirs: { id: them.id, faction: them.faction }, ...(gold ? { gold } : {}), ...(upkeep === undefined ? {} : { upkeep }) } };
 }
 
 /** An empire met for the first time this turn (from the viewer's `diplomacy.met`, which only grows). */
@@ -159,7 +173,7 @@ export interface MeetingCard {
 }
 
 /** Whether a moment waits for the player (its own controls, Return or Esc close it) instead of timing out. */
-export const heldMoment = (m: Moment | null | undefined): boolean => !!(m?.wonder || m?.naturalWonder || m?.unitIntro || m?.naming || m?.unlock || m?.eraUp || m?.scoreCheck || m?.meeting || m?.raid || m?.vp);
+export const heldMoment = (m: Moment | null | undefined): boolean => !!(m?.wonder || m?.naturalWonder || m?.unitIntro || m?.naming || m?.unlock || m?.eraUp || m?.scoreCheck || m?.chapter || m?.meeting || m?.raid || m?.vp);
 
 /**
  * A map reveal can precede discovery. Show a timed notice while the reward is open and save the film for the payout.
@@ -328,8 +342,10 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
   const out: Moment[] = [];
   // An empire this seat has not met is "an unknown empire", as in Civ: no name, crest or portrait (`unmetTeam`).
   const unknown = (id: PlayerId) => unmetTeam(after, after.players.find((p) => p.id === id)?.team ?? -1);
-  const empire = (id: PlayerId) => (unknown(id) ? UNKNOWN_EMPIRE : empireOfPlayer(after, id));
-  const Empire = (id: PlayerId) => { const n = empire(id); return n.charAt(0).toUpperCase() + n.slice(1); };
+  const label = (id: PlayerId) => (unknown(id) ? UNKNOWN_EMPIRE : empireOfPlayer(after, id));
+  // As a sentence names it: "Captured from the Mongols", "The Mongols took Sarai".
+  const empire = (id: PlayerId) => withThe(label(id));
+  const Empire = (id: PlayerId) => upperFirst(empire(id));
   // Every VP the team gained or lost this turn, in event order: each gain becomes a takeover that counts up to the new total.
   const points: { moment: Moment; amount: number; gain?: VpGain }[] = [];
   // "You" for the viewer's own deed, the teammate's name for theirs: the point counts for the team either way.
@@ -353,10 +369,15 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
     const player = after.players.find((p) => p.id === owner);
     if (player) out.push({ ...value, id: `${after.turn}:${index}:${owner}`, eventIndex: index, owner, faction: player.faction, partner: false, ...(unknown(owner) ? { unknown: true } : {}) });
   };
+  // A captured city's resistance, for a VP takeover: it replaces the city-taken card, which says this in its effect.
+  const idle = (city: number) => {
+    const left = after.cities.find((c) => c.id === city)?.detail?.resistance;
+    return left ? ` The city makes nothing for ${turnsWord(left).replace(' ', '\u00a0')}.` : '';
+  };
   // A rival's new count on the public track ("Rome: 6 of 10 VP."): every card about a rival's point states where it leaves them.
   const countOf = (id: PlayerId) => {
     const s = after.standings?.find((x) => x.members.includes(id));
-    return s ? `${Empire(id)}: ${s.vp} of ${s.target} VP.` : null;
+    return s ? `${upperFirst(label(id))}: ${s.vp} of ${s.target} VP.` : null;
   };
   // Where a held goal city stands now, from the public lists (every empire can find it, through fog).
   const goalCityOf = (faction: Faction, holder: PlayerId) => {
@@ -373,7 +394,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         if (team.has(e.player)) break; // Egypt's own team ordered it: the report line is enough.
         const left = Math.max(0, RULES.tombTurns - e.turns);
         publicCard(i, e.player, { tier: 'major', at: siteOf(e.player) ?? capital(e.player), goalMark: GOAL_CITY_ICON.tomb, title: 'The Royal Tomb', kicker: Empire(e.player),
-          effect: `${Empire(e.player)} is building its Royal Tomb${tombSiteOf(e.player) ? ` in ${tombSiteOf(e.player)!.name}` : ''}: ${factionGoalVp('Egypt')} VP to whoever holds the city. ${left} ${left === 1 ? 'turn' : 'turns'} of work left.`,
+          effect: `${Empire(e.player)} is building its Royal Tomb${tombSiteOf(e.player) ? ` in ${tombSiteOf(e.player)!.name}` : ''}${goalVpIn(after, 'Egypt') ? `: ${goalVpIn(after, 'Egypt')} VP to whoever holds the city` : ''}. ${left} ${left === 1 ? 'turn' : 'turns'} of work left.`,
           lore: 'The valley falls quiet while the tomb is cut.',
           details: ['Its cities do not build or grow while the work is on. It may pause and keep its count.'], deltas: [] });
         break;
@@ -498,6 +519,14 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         break;
       }
       case 'AgeBegan':
+        // Mission trees: no score check. The Age that opens a chapter shows its three missions; the others have only their report line.
+        if (missionsOn(after)) {
+          const own = faction(viewer), tree = missionTree(own);
+          const missions = tree?.branches.flatMap((b) => b.missions.filter((m) => m.age === e.era)) ?? [];
+          if (own && tree && missions[0]) push(i, viewer, { tier: 'major', at: null, title: `Chapter ${missions[0].chapter}`, effect: 'A new chapter of your missions opens', kicker: `The ${ageName(eraName(e.era - 1))} begins`,
+            lore: '', details: [], deltas: [], chapter: { faction: own, tree: tree.title, chapter: missions[0].chapter, ageName: ageName(eraName(e.era - 1)), missions, rule: chapterRule(openMissions(after, missions), missions) } });
+          break;
+        }
         // Every player tallies up when a World Age begins (user, 2026-11-22): after the opener's own era-up, before the rest of the story.
         push(i, viewer, { tier: 'major', at: null, title: 'Score check', effect: `The ${ageName(eraName(e.era - 1))} begins`, kicker: 'A new Age',
           lore: '', details: [], deltas: [], scoreCheck: scoreCheckFor(after, e.era, e.first, before, mode) });
@@ -512,7 +541,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
             title: itemName(e.item, faction(e.owner)), effect: [vp === undefined ? null : `${signedVp(vp)} while you hold it`, gives, 'only one in the world'].filter(Boolean).join(' · '),
             lore: 'Let those who follow know what these hands have made.', details: [],
             deltas: vp === undefined ? [] : [{ counter: 'vp', amount: vp }], emblem: 'greatwork',
-            gain: { name: itemName(e.item, faction(e.owner)), how: `${You(e.owner)} built ${theName(itemName(e.item, faction(e.owner)))} in ${cityName(e.city)}.`, keep: wonderHeldWith(cityName(e.city)) } });
+            gain: { name: itemName(e.item, faction(e.owner)), how: `${You(e.owner)} built ${theName(itemName(e.item, faction(e.owner)))} in ${cityName(e.city)}.`, keep: ownHeldWith(cityName(e.city)) } });
         } else if (e.item.kind === 'Building' || e.item.kind === 'Wonder') push(i, e.owner, { tier: isGreatWork(e.item.building) ? 'legendary' : 'minor', at: e.item.kind === 'Wonder' ? e.item.tile : cities.get(e.city)?.pos ?? null,
           ...wallsTitle(e.item, cities.get(e.city), faction(e.owner), cityName(e.city)), lore: 'Let those who follow know what these hands have made.', details: [], deltas: [], emblem: 'greatwork' });
         // An aircraft never stands on the map, so its card is where the player learns what it does.
@@ -536,13 +565,32 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           gain: { name, how: `${era ? `${ageName(era.name)} card` : 'Age card'}. ${how}`, keep: KEPT } });
         break;
       }
+      case 'MissionCompleted': {
+        const own = faction(e.player), text = missionText(own, e.chapter, e.route);
+        if (!own || !text) break;
+        push(i, e.player, { tier: 'major', at: cities.get(e.city)?.pos ?? null, kicker: e.again ? 'A mission scores again' : 'Mission completed', title: text.name, effect: `+${e.vp} VP`,
+          lore: '', details: [], deltas: [{ counter: 'vp', amount: e.vp }], emblem: 'milestone',
+          gain: { name: text.name, how: e.again ? `${You(e.player)} scored this mission again in ${e.name}.` : `${You(e.player)} completed this mission in ${e.name}.`,
+            keep: text.held ? ownHeldWith(e.name, e.vp) : KEPT, mission: { faction: own, text } } });
+        break;
+      }
+      // A quiet card: what ended, and the way back.
+      case 'MissionLost': {
+        const own = faction(e.player), text = missionText(own, e.chapter, e.route);
+        if (!own || !text) break;
+        push(i, e.player, { tier: e.vp ? 'major' : 'notable', at: null, kicker: e.vp ? 'A mission is lost' : 'A mission has ended', title: text.name,
+          effect: e.vp ? `−${e.vp} VP · ${e.name} is no longer yours` : `${e.name} is no longer yours`, lore: '',
+          details: [e.vp ? `Retake ${e.name} to get the VP back, or do the mission in another city.` : 'You can begin it again in another city.'],
+          deltas: e.vp ? [{ counter: 'vp', amount: -e.vp }] : [], loss: true, keepDetails: true, emblem: 'milestone' });
+        break;
+      }
       // A Live goal regained is a normal report line, not the legendary first completion.
       case 'FactionGoalCompleted': {
         const goalKind = goalCityKindOf(e.faction);
         if (goalKind) {
           const title = GOAL_CITY_TITLE[goalKind];
           const g = goalCityOf(e.faction, e.player);
-          const captured = events.find((x): x is Extract<Event, { type: 'CityCaptured' }> => x.type === 'CityCaptured' && x.to === e.player);
+          const captured = events.find((x): x is Extract<Event, { type: 'CityCaptured' }> => x.type === 'CityCaptured' && x.to === e.player && (!g || x.city === g.city));
           const name = g?.name ?? (captured ? cityName(captured.city) : undefined);
           const at = g?.at ?? (captured ? cities.get(captured.city)?.pos ?? null : capital(e.player));
           const ownFaction = faction(e.player) === e.faction;
@@ -551,7 +599,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
               push(i, e.player, { goalMark: GOAL_CITY_ICON[goalKind], tier: 'major', at, title: ownFaction ? `The ${title} is retaken` : `${possessive(e.faction)} ${title} is taken`, kicker: name ? `Taken with ${name}` : undefined,
                 effect: `+${e.vp} VP while you hold ${name ?? 'its city'}`, lore: 'The banners changed. The points follow the city.',
                 details: [`A rival that takes ${name ?? 'the city'} takes the points.`], deltas: [{ counter: 'vp', amount: e.vp }], seal: e.vp,
-                gain: { name: title, how: `${You(e.player)} took ${name ?? 'its city'}, where the ${title} stands.`, keep: heldWith(name ?? 'its city') } });
+                gain: { name: title, how: `${You(e.player)} took ${name ?? 'its city'}, where the ${title} stands.${idle(captured.city)}`, keep: heldWith(name ?? 'its city') } });
             } else if (goalKind === 'colonia') {
               push(i, e.player, { goalMark: GOAL_CITY_ICON[goalKind], tier: 'legendary', at, title: 'Colonia Victrix', kicker: name ? `Founded at ${name}` : 'Your veterans found the Colonia Victrix',
                 effect: `+${e.vp} VP while you hold it`, lore: 'The veterans were given land on the frontier they won.',
@@ -582,13 +630,12 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           const hall = after.courier_halls?.find((h) => h.holder === e.player);
           const at = (hall && cities.get(hall.city)?.pos) ?? capital(e.player);
           const named = hall ? cities.get(hall.city)?.name : undefined;
-          const nameOf = (id: number) => empire(id);
           if (from !== null && from !== e.player) {
             push(i, e.player, { tier: 'major', at, title: 'The Yam Relay Station is taken',
               effect: `+${e.vp} VP · you hold the Yam Relay Station${named ? ` in ${named}` : ''}`, lore: 'The road follows the banner over the city. So do the points.',
-              details: [`Every empire may cross all of your land at Peace now: guard it, or accept the traffic.`, `${nameOf(from)} lost the points and the road. A rival that takes the city takes both.`],
+              details: [`Every empire may cross all of your land at Peace now: guard it, or accept the traffic.`, `${Empire(from)} lost the points and the road. A rival that takes the city takes both.`],
               deltas: [{ counter: 'vp', amount: e.vp }], emblem: 'hall', building: 'YamRelayStation',
-              gain: { name: 'Yam Relay Station', how: `${You(e.player)} took the Yam Relay Station${named ? ` in ${named}` : ''}.`, keep: heldWith(named ?? 'its city') } });
+              gain: { name: 'Yam Relay Station', how: `${You(e.player)} took the Yam Relay Station${named ? ` in ${named}` : ''}.${hall ? idle(hall.city) : ''}`, keep: heldWith(named ?? 'its city') } });
           } else if (e.again || from !== null) {
             push(i, e.player, { tier: 'major', at, title: 'The Yam Relay Station stands again',
               effect: `+${e.vp} VP · every empire crosses your land at Peace`, lore: 'Rebuilt from the foundations. The road is open.',
@@ -648,7 +695,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
       case 'VeteranRetired':
         // The last retirement is the goal's own legendary card (above): only the ones before it get a card.
         if (e.retired < e.of) push(i, e.player, { tier: 'major', at: cities.get(e.city)?.pos ?? null, title: 'A veteran retires with honour', kicker: 'Honour the Veterans',
-          effect: `${e.retired} of ${e.of} retired`, lore: 'He earned his rest. His service is recorded.', details: [`${e.of - e.retired} more to retire for +2 VP, kept for good.`], deltas: [], emblem: 'milestone' });
+          effect: `${e.retired} of ${e.of} retired`, lore: 'He earned his rest. His service is recorded.', details: [`${e.of - e.retired} more to retire${missionsOn(after) ? '' : ' for +2 VP, kept for good'}.`], deltas: [], emblem: 'milestone' });
         break;
       case 'FactionGoalLost': {
         const lostKind = goalCityKindOf(e.faction);
@@ -659,7 +706,8 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           const cap = events.find((x): x is Extract<Event, { type: 'CityCaptured' }> => x.type === 'CityCaptured' && x.from === e.player);
           const razed = events.find((x): x is Extract<Event, { type: 'CityRazed' }> => x.type === 'CityRazed' && x.from === e.player);
           const city = cap ? cityName(cap.city) : razed ? cityName(razed.city) : null;
-          const again = lostKind === 'colonia' ? 'Rome may found another.' : 'Egypt may build another, from the start.';
+          const people = unmetFaction(after, e.faction) ? 'Its empire' : e.faction;
+          const again = lostKind === 'colonia' ? `${people} may found another.` : `${people} may build another, from the start.`;
           push(i, e.player, { goalMark: GOAL_CITY_ICON[lostKind], tier: 'major', at: (cap && cities.get(cap.city)?.pos) ?? razed?.at ?? capital(e.player), kicker: 'A loss',
             title: to !== null ? `The ${title} is taken` : razed ? `The ${title} is razed` : `The ${title} is lost`,
             effect: `−${e.vp} VP · ${to !== null ? `${Empire(to)} took ${city ?? 'its city'}` : razed ? `${city ?? 'its city'} was razed` : 'nobody holds it now'}`,
@@ -720,12 +768,11 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           push(i, e.buyer, { tier: 'major', at: city?.pos ?? null, title: cityName(e.city), effect: `Bought from ${empire(e.seller)} for ${paid} Gold`, kicker: 'A city bought',
             lore: 'The banners changed. The city remains.', deltas: [], emblem: 'captured',
             details: [
-              ...(city ? [`Population ${city.population}.`] : []),
               ...(d?.buildings.length ? [`Buildings kept: ${d.buildings.map((b) => itemName({ kind: 'Building', building: b }, faction(e.buyer))).join(', ')}.`] : []),
               'A bought city does not resist: it produces from the first turn.',
             ] });
         } else if (team.has(e.seller) && !team.has(e.buyer)) {
-          push(i, e.seller, { tier: 'major', at: city?.pos ?? null, title: cityName(e.city), effect: `${empire(e.buyer).charAt(0).toUpperCase()}${empire(e.buyer).slice(1)} bought it: you got ${paid} Gold`, kicker: 'A city sold',
+          push(i, e.seller, { tier: 'major', at: city?.pos ?? null, title: cityName(e.city), effect: `${Empire(e.buyer)} bought it: you got ${paid} Gold`, kicker: 'A city sold',
             lore: 'What was built there answers to another now.', details: ['Buying it back is up to you, and the price is theirs.'], deltas: [{ counter: 'gold', amount: paid }], loss: true, emblem: 'captured' });
         }
         break;
@@ -749,8 +796,8 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         if (events.some((x) => x.type === 'CapitalTaken' && x.capital === e.city) && team.has(e.to)) break;
         // The fall of Constantinople is told once, by its own card, not once for each city it took.
         if (events.some((x) => x.type === 'CapitalFell' && (x.capital === e.city || x.cities.includes(e.city)))) break;
-        // The Yam Relay Station's city is told by the Station's own moment (the road and the points went with it).
-        if (after.courier_halls?.some((h) => h.city === e.city)) break;
+        // The Yam Relay Station's city is told by the Station's own moment (the road and the points went with it), which a missions game has not.
+        if (!missionsOn(after) && after.courier_halls?.some((h) => h.city === e.city)) break;
         // A goal city's capture is told by the goal's own card (the points went with it).
         if (goalCitiesAt(after, e.city).length && events.some((x) => x.type === 'FactionGoalCompleted' && x.player === e.to && goalCityKindOf(x.faction))) break;
         // A capture is a major moment for the taker; a loss is a sober card of the same weight.
@@ -771,17 +818,17 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
             lore: gain ? 'The banners changed. The wonder returns to its builder.' : 'What was built there answers to another now.',
             details: [WONDER_ONLY_ONE, gain ? `Hold ${cityName(e.city)} to keep your builder point.` : `Retake ${cityName(e.city)} to restore your builder point.`],
             deltas: [{ counter: 'vp', amount: gain ? vp : -vp }], loss: !gain, emblem: 'greatwork',
-            ...(gain ? { gain: { name: names.join(' and '), how: `${You(e.to)} regained ${cityName(e.city)}, where ${names.map(theName).join(' and ')} ${names.length === 1 ? 'stands' : 'stand'}.`, keep: wonderHeldWith(cityName(e.city)) } } : {}) });
+            ...(gain ? { gain: { name: names.join(' and '), how: `${You(e.to)} regained ${cityName(e.city)}, where ${names.map(theName).join(' and ')} ${names.length === 1 ? 'stands' : 'stand'}.${idle(e.city)}`, keep: ownHeldWith(cityName(e.city)) } } : {}) });
           break;
         }
         if (team.has(e.to) && !team.has(e.from)) {
           const d = city?.detail;
-          push(i, e.to, { tier: 'major', at: city?.pos ?? null, title: cityName(e.city), effect: city?.founder === e.to ? `Retaken from ${nameOf(e.from)}` : `Captured from ${nameOf(e.from)}`, kicker: 'A city taken',
+          push(i, e.to, { tier: 'major', at: city?.pos ?? null, title: cityName(e.city), kicker: 'A city taken',
+            // What resistance costs is in the effect: short windows and phones hide the detail lines. The phrase stays on one line.
+            effect: (city?.founder === e.to ? `Retaken from ${nameOf(e.from)}` : `Captured from ${nameOf(e.from)}`) + (d?.resistance ? ` · ${`Makes nothing for ${turnsWord(d.resistance)}`.replaceAll(' ', '\u00a0')}` : ''),
             lore: 'The banners changed. The city remains.', deltas: [], emblem: 'captured',
             details: [
-              ...(city ? [`Population ${city.population}.`] : []),
               ...(d?.buildings.length ? [`Buildings kept: ${d.buildings.map((b) => itemName({ kind: 'Building', building: b }, faction(e.to))).join(', ')}.`] : []),
-              ...(d?.resistance ? [`In resistance for ${d.resistance} turns: it produces nothing until resistance ends.`] : []),
             ] });
         } else if (team.has(e.from) && !team.has(e.to)) {
           // A rival capital you held takes its point with it: the loss is said on the card, never left to the report.
@@ -797,14 +844,18 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
         // One card per lost wonder: the city that was building it, else the first that had it queued or banked.
         const same = events.filter((x): x is Extract<Event, { type: 'WonderRaceLost' }> => x.type === 'WonderRaceLost' && x.owner === e.owner && x.building === e.building);
         if ((same.find((x) => x.active) ?? same[0]) !== e) break;
-        const rival = empire(e.winner);
         const detail = after.cities.find((c) => c.id === e.city)?.detail;
         const blocked = detail?.wonder_lost ? blockedQueueHead(detail, faction(e.owner)) : '';
+        const refund = wonderLostRefund(e.production, e.gold, cityName(e.city), faction(e.owner), e.owner === viewer ? 'You' : empire(e.owner));
+        const lead = e.active === false ? [`Taken out of ${cityName(e.city)}'s queue.`, refund].filter(Boolean).join(' ') : refund;
         push(i, e.owner, { tier: 'major', at: cities.get(e.city)?.pos ?? null, title: BUILDING_NAME[e.building], kicker: 'Wonder race lost', place: cityName(e.city), choose: detail?.wonder_lost ? e.city : undefined,
-          effect: `${rival.charAt(0).toUpperCase()}${rival.slice(1)} completed it first`,
-          lore: 'Another empire raised it before you.',
-          details: [wonderLostLine(rival.charAt(0).toUpperCase() + rival.slice(1), e.building, cityName(e.city), e.production, e.gold, e.active ?? true),
-            ...(detail?.wonder_lost ? [`Choose what ${cityName(e.city)} builds next.${blocked ? ` ${blocked}` : ''}`] : [])],
+          effect: `${Empire(e.winner)} completed it first`,
+          lore: '',
+          keepDetails: true,
+          details: [
+            ...(lead ? [lead] : []),
+            ...(detail?.wonder_lost ? [`Choose what ${cityName(e.city)} builds next.${blocked ? ` ${blocked}` : ''}`] : []),
+          ],
           deltas: [], loss: true, emblem: 'greatwork' });
         break;
       }
@@ -826,7 +877,7 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           lore: gain ? 'The wonder is yours again.' : 'What was built there is gone from your hands.',
           details: [WONDER_ONLY_ONE, ...(razed && !gain ? ['It can never be built again.'] : [])],
           deltas: [{ counter: 'vp', amount: gain ? e.vp : -e.vp }], loss: !gain, emblem: 'greatwork',
-          ...(gain ? { gain: { name: BUILDING_NAME[e.building], how: `${You(e.player)} hold${e.player === viewer ? '' : 's'} ${theName(BUILDING_NAME[e.building])} again.`, keep: wonderHeldWith(site !== undefined ? cityName(site) : 'its city') } } : {}) });
+          ...(gain ? { gain: { name: BUILDING_NAME[e.building], how: `${You(e.player)} hold${e.player === viewer ? '' : 's'} ${theName(BUILDING_NAME[e.building])} again.`, keep: ownHeldWith(site !== undefined ? cityName(site) : 'its city') } } : {}) });
         break;
       }
       case 'CityRazed': {
@@ -873,14 +924,14 @@ export function momentsForTurn(events: readonly Event[], viewer: PlayerId, befor
           ?? cities.get(e.capital)?.original_capital_of ?? null;
         const from = victim !== null ? empire(victim) : null;
         const card = { tier: ours ? 'legendary' as const : 'major' as const, at, title: e.name, kicker: from ? `Original capital taken from ${from}` : 'Original capital taken',
-          effect: `${ours ? '+1 VP while you hold it' : `${Who} scores 1 VP while holding it`}${workVp ? ` · +${workVp} held VP from ${works.map((x) => BUILDING_NAME[x.building]).join(' and ')}` : ''}`,
+          effect: `${ours ? '+1 VP while you hold it' : `${Who} ${verbFor(who, 'score')} 1 VP while holding it`}${workVp ? ` · +${workVp} held VP from ${works.map((x) => BUILDING_NAME[x.building]).join(' and ')}` : ''}`,
           lore: ours ? `${e.name}’s gates are yours.` : `${e.name} has fallen to ${who}.`,
-          details: ['The point is lost if anyone takes the city or it is razed.',
+          details: ['The point is lost if anyone takes the city.',
             ...(workVp ? [`${works.map((x) => BUILDING_NAME[x.building]).join(' and ')} scores ${workVp} VP only while held.`] : []),
             ...(!ours && countOf(e.captor) ? [countOf(e.captor)!] : [])],
           deltas: ours ? [{ counter: 'vp' as const, amount: 1 + workVp }] : [], emblem: 'captured' as const,
           ...(victim !== null && faction(victim) && !unknown(victim) ? { frame: faction(victim)! } : {}), seal: 1, ...(ours ? {} : { loss: true }) };
-        if (ours) push(i, e.captor, { ...card, gain: { name: e.name, how: `${You(e.captor)} took ${e.name}${from ? `, the original capital of ${from}` : ', a rival’s original capital'}.${workVp ? ` ${works.map((x) => theName(BUILDING_NAME[x.building])).join(' and ')} came with it.` : ''}`, keep: heldWith(e.name) } });
+        if (ours) push(i, e.captor, { ...card, gain: { name: e.name, how: `${You(e.captor)} took ${e.name}${from ? `, the original capital of ${from}` : ', a rival’s original capital'}${workVp ? `, with ${works.map((x) => theName(BUILDING_NAME[x.building])).join(' and ')}` : ''}.${idle(e.capital)}`, keep: ownHeldWith(e.name, 1 + workVp) } });
         else {
           const player = after.players.find((p) => p.id === e.captor);
           if (player) out.push({ ...card, id: `${after.turn}:${i}:${e.captor}`, eventIndex: i,
@@ -957,19 +1008,19 @@ export function planMoments(all: readonly Moment[]): { shown: Moment[]; collapse
   const gained = moments.filter((m) => m.vp).sort((a, b) => a.eventIndex - b.eventIndex);
   const meets = moments.filter((m) => (m.meeting || m.unitIntro || m.naming || m.naturalWonder) && !m.vp);
   const rest = planOthers(moments.filter((m) => !m.meeting && !m.unitIntro && !m.naming && !m.naturalWonder && !m.vp));
-  const at = rest.shown.findIndex((m) => !m.eraUp && !m.scoreCheck);
+  const at = rest.shown.findIndex((m) => !m.eraUp && !m.scoreCheck && !m.chapter);
   const k = at < 0 ? rest.shown.length : at;
   return { shown: [...gained, ...rest.shown.slice(0, k), ...meets, ...rest.shown.slice(k)], collapsed: rest.collapsed };
 }
 
 function planOthers(moments: readonly Moment[]): { shown: Moment[]; collapsed: Moment[] } {
   // The score check is never collapsed: it plays right after your era-up, else first.
-  const checks = moments.filter((m) => m.scoreCheck);
+  const checks = moments.filter((m) => m.scoreCheck || m.chapter);
   const raid = moments.find((m) => m.raid);
   const loss = raid && moments.find((m) => !m.raid && m.loss && m.owner === raid.owner && m.eventIndex === raid.eventIndex);
   // Reserve one recap slot for the raid pair, after the era-up if there is one.
   const priority = (m: Moment) => loss ? (m.eraUp ? 2 : m === loss ? 1 : 0) : 0;
-  const ordered = moments.filter((m) => !m.scoreCheck && !(loss && m === raid))
+  const ordered = moments.filter((m) => !m.scoreCheck && !m.chapter && !(loss && m === raid))
     .sort((a, b) => priority(b) - priority(a) || TIER_ORDER[b.tier] - TIER_ORDER[a.tier] || a.eventIndex - b.eventIndex);
   // A lost point always shows: it takes one of the turn's places rather than waiting in the report.
   const lost = ordered.filter((m) => m.vpLost);
@@ -979,7 +1030,7 @@ function planOthers(moments: readonly Moment[]): { shown: Moment[]; collapsed: M
   // Several Ages can open together. Keep each check after its own era-up, or in event order for rivals.
   let next = 0;
   for (const check of checks) {
-    const up = shown.findIndex((m) => m.eraUp?.era === check.scoreCheck!.era - 1);
+    const up = shown.findIndex((m) => check.scoreCheck ? m.eraUp?.era === check.scoreCheck.era - 1 : !!m.eraUp);
     next = Math.max(next, up + 1);
     shown.splice(next, 0, check);
     next++;

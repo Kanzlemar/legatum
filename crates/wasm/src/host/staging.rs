@@ -1,6 +1,7 @@
 //! An in-memory room, independent of the running game. Seat indices are stable slot IDs:
 //! changing or closing one slot never moves an occupant into another slot.
 use crate::host::ConnectionId;
+use legatum_client::lobby::{BETA, faction_choice_index};
 use legatum_core::{AiDifficulty, Faction, GameSetup, PlayerSetup, TeamId};
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +39,9 @@ pub enum FactionChoice {
 }
 
 impl FactionChoice {
-    fn resolve(self, seed: u64, slot: usize) -> Faction {
-        match self {
+    /// The chosen faction; `None` for Random, which `Room::setup` draws.
+    fn chosen(self) -> Option<Faction> {
+        Some(match self {
             Self::Switzerland => Faction::Switzerland,
             Self::India => Faction::India,
             Self::Byzantium => Faction::Byzantium,
@@ -53,12 +55,8 @@ impl FactionChoice {
             Self::Rome => Faction::Rome,
             Self::Russia => Faction::Russia,
             Self::Inca => Faction::Inca,
-            // Standalone fallback; Room::setup rotates only the remaining factions.
-            Self::Random => {
-                let n = 9; // Preserve established seeded room rosters; Egypt and Rome are explicitly selectable.
-                Faction::ALL[((seed % n as u64) as usize + slot) % n]
-            }
-        }
+            Self::Random => return None,
+        })
     }
 }
 
@@ -95,6 +93,19 @@ pub struct StagingConfig {
     /// Off unless the host's client turns it on; omitted when off, so older rooms are unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deals: bool,
+    /// Industry (Beta) (`GameSetup::industry`, #3333): contested Coal/Oil fields, Steel & Machines,
+    /// and road corridors. Off unless the host turns it on; omitted when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub industry: bool,
+    /// Provinces & Outposts (Beta) (`RuleExperiments::provinces`, #3333). Off unless the host turns it on; omitted when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provinces: bool,
+    /// Campaign Mobilization (Beta) (`RuleExperiments::mobilization`, #3333). Off unless the host turns it on; omitted when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mobilization: bool,
+    /// Mission trees (Beta) (`RuleExperiments::missions`, #3430). Off unless the host turns it on; omitted when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missions: bool,
     pub seats: Vec<StagingSeat>,
 }
 
@@ -144,6 +155,14 @@ pub struct StagingSettings {
     pub ai_alliances: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deals: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub industry: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub provinces: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mobilization: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missions: bool,
     pub seats: Vec<StagingSeat>,
 }
 
@@ -165,12 +184,79 @@ pub struct StagingState {
     pub occupants: Vec<Option<Occupant>>,
 }
 
+/// Explicit lifecycle of one occupied slot in a staging room.
+///
+/// Makes invalid combinations (`connection: None` + `ready: true`, `Removed` with a live
+/// connection or reconnect token) unrepresentable at compile time and keeps disconnected
+/// reservations distinct from host-removed slots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReservationState {
+    Connected {
+        connection: ConnectionId,
+        ready: bool,
+        token: String,
+    },
+    Disconnected {
+        token: String,
+    },
+    /// Host removed this occupant: the slot keeps its display name/faction until the host
+    /// explicitly releases it (`Room::release`), and no credential can reclaim it.
+    Removed,
+}
+
 pub(crate) struct Reservation {
     name: String,
     faction: FactionChoice,
-    pub(crate) connection: Option<ConnectionId>,
-    ready: bool,
-    pub(crate) token: String,
+    pub(crate) state: ReservationState,
+}
+
+impl Reservation {
+    pub(crate) fn connection(&self) -> Option<ConnectionId> {
+        match self.state {
+            ReservationState::Connected { connection, .. } => Some(connection),
+            ReservationState::Disconnected { .. } | ReservationState::Removed => None,
+        }
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self.state, ReservationState::Connected { ready: true, .. })
+    }
+
+    pub(crate) fn token(&self) -> Option<&str> {
+        match &self.state {
+            ReservationState::Connected { token, .. }
+            | ReservationState::Disconnected { token } => Some(token.as_str()),
+            ReservationState::Removed => None,
+        }
+    }
+
+    fn matches_token(&self, presented: Option<&str>) -> bool {
+        self.token()
+            .is_some_and(|t| crate::host::credentials::matches(Some(t), presented))
+    }
+
+    fn set_ready(&mut self, value: bool) {
+        if let ReservationState::Connected { ready, .. } = &mut self.state {
+            *ready = value;
+        }
+    }
+
+    fn disconnect(&mut self) {
+        if matches!(self.state, ReservationState::Connected { .. }) {
+            let ReservationState::Connected { token, .. } =
+                std::mem::replace(&mut self.state, ReservationState::Removed)
+            else {
+                unreachable!()
+            };
+            self.state = ReservationState::Disconnected { token };
+        }
+    }
+
+    fn remove(&mut self) -> Option<ConnectionId> {
+        let old = self.connection();
+        self.state = ReservationState::Removed;
+        old
+    }
 }
 
 pub(crate) struct Room {
@@ -179,6 +265,7 @@ pub(crate) struct Room {
     pub(crate) occupants: Vec<Option<Reservation>>,
 }
 
+#[derive(Debug)]
 pub(crate) struct RoomError {
     pub(crate) code: &'static str,
     pub(crate) message: &'static str,
@@ -244,6 +331,10 @@ impl Room {
                 barbarians: self.config.barbarians,
                 ai_alliances: self.config.ai_alliances,
                 deals: self.config.deals,
+                industry: self.config.industry,
+                provinces: self.config.provinces,
+                mobilization: self.config.mobilization,
+                missions: self.config.missions,
                 seats: self.config.seats.clone(),
             },
             seed: host.then(|| self.config.seed.clone()),
@@ -255,8 +346,8 @@ impl Room {
                     o.as_ref().map(|o| Occupant {
                         name: o.name.clone(),
                         faction: o.faction,
-                        connected: o.connection.is_some(),
-                        ready: o.ready,
+                        connected: o.connection().is_some(),
+                        ready: o.is_ready(),
                         is_host: self.config.seats[i].kind == SeatKind::Host,
                     })
                 })
@@ -277,10 +368,10 @@ impl Room {
                     .get(i)
                     .is_none_or(|s| !s.kind.human() || s.kind != self.config.seats[i].kind)
                 {
-                    lost.extend(o.connection);
+                    lost.extend(o.connection());
                     *occupant = None;
                 } else {
-                    o.ready = false;
+                    o.set_ready(false);
                 }
             }
         }
@@ -293,13 +384,12 @@ impl Room {
         self.occupants
             .iter_mut()
             .flatten()
-            .find(|o| o.connection == Some(connection))
+            .find(|o| o.connection() == Some(connection))
     }
 
     pub(crate) fn detach(&mut self, connection: ConnectionId) {
         if let Some(o) = self.mine(connection) {
-            o.connection = None;
-            o.ready = false;
+            o.disconnect();
         }
     }
 
@@ -307,7 +397,7 @@ impl Room {
         for occupant in &mut self.occupants {
             if occupant
                 .as_ref()
-                .is_some_and(|o| o.connection == Some(connection))
+                .is_some_and(|o| o.connection() == Some(connection))
             {
                 *occupant = None;
             }
@@ -335,7 +425,7 @@ impl Room {
         }
         if self.occupants[slot]
             .as_ref()
-            .is_some_and(|o| o.connection.is_some())
+            .is_some_and(|o| o.connection().is_some())
         {
             return Err(RoomError {
                 code: "seat_connected",
@@ -351,7 +441,7 @@ impl Room {
         self.occupants
             .get(slot)
             .and_then(|o| o.as_ref())
-            .is_some_and(|o| crate::host::credentials::matches(Some(&o.token), token))
+            .is_some_and(|o| o.matches_token(token))
     }
 
     /// Whether `connection` holds a seat here.
@@ -359,12 +449,12 @@ impl Room {
         self.occupants
             .iter()
             .flatten()
-            .any(|o| o.connection == Some(connection))
+            .any(|o| o.connection() == Some(connection))
     }
 
-    /// Removes the player in a network seat: the seat keeps the name but gets a new credential
-    /// nobody holds, so it stays closed to everyone until the host opens it with [`Room::release`].
-    /// Returns the connection that held it.
+    /// Removes the player in a network seat: the seat keeps its display name/faction in the
+    /// `Removed` state with no live credential, so it stays closed to everyone until the host
+    /// opens it with [`Room::release`]. Returns the connection that held it.
     pub(crate) fn remove(&mut self, slot: usize) -> Result<Option<ConnectionId>, RoomError> {
         if self
             .config
@@ -377,20 +467,13 @@ impl Room {
                 message: "Choose a network player seat.",
             });
         }
-        let token = crate::host::credentials::token().map_err(|_| RoomError {
-            code: "credential_failed",
-            message: "Cannot create seat credential.",
-        })?;
         let Some(o) = self.occupants[slot].as_mut() else {
             return Err(RoomError {
                 code: "not_removable",
                 message: "Nobody is in that seat.",
             });
         };
-        let old = o.connection.take();
-        o.ready = false;
-        o.token = token;
-        Ok(old)
+        Ok(o.remove())
     }
 
     pub(crate) fn take(
@@ -413,11 +496,10 @@ impl Room {
             });
         };
         let occupant = self.occupants[slot].as_ref();
-        let owns =
-            occupant.is_some_and(|o| crate::host::credentials::matches(Some(&o.token), token));
+        let owns = occupant.is_some_and(|o| o.matches_token(token));
         if occupant.is_some() && !owns && !local {
             return Err(RoomError {
-                code: if occupant.is_some_and(|o| o.connection.is_some()) {
+                code: if occupant.is_some_and(|o| o.connection().is_some()) {
                     "seat_occupied"
                 } else {
                     "seat_reserved"
@@ -435,10 +517,13 @@ impl Room {
         }
         let faction = occupant.map_or(seat.faction, |o| o.faction);
         let old = occupant
-            .and_then(|o| o.connection)
+            .and_then(Reservation::connection)
             .filter(|c| *c != connection);
         let token = if owns {
-            occupant.expect("credential owner").token.clone()
+            occupant
+                .and_then(Reservation::token)
+                .expect("credential owner")
+                .to_owned()
         } else {
             crate::host::credentials::token().map_err(|_| RoomError {
                 code: "credential_failed",
@@ -449,9 +534,11 @@ impl Room {
         self.occupants[slot] = Some(Reservation {
             name: name(player_name),
             faction,
-            connection: Some(connection),
-            ready: false,
-            token: token.clone(),
+            state: ReservationState::Connected {
+                connection,
+                ready: false,
+                token: token.clone(),
+            },
         });
         Ok((token, old))
     }
@@ -469,13 +556,13 @@ impl Room {
             if let Some(f) = faction {
                 o.faction = f;
             }
-            o.ready = false;
+            o.set_ready(false);
         }
     }
 
     pub(crate) fn ready(&mut self, connection: ConnectionId, ready: bool) {
         if let Some(o) = self.mine(connection) {
-            o.ready = ready;
+            o.set_ready(ready);
         }
     }
 
@@ -484,7 +571,7 @@ impl Room {
             s.kind == SeatKind::Open
                 && !self.occupants[i]
                     .as_ref()
-                    .is_some_and(|o| o.connection.is_some() && o.ready)
+                    .is_some_and(Reservation::is_ready)
         }) {
             return Err(RoomError {
                 code: "not_ready",
@@ -506,26 +593,20 @@ impl Room {
     pub(crate) fn setup(&self) -> GameSetup {
         let seed = self.config.seed.parse().expect("validated seed");
         let mut teams = Vec::new();
-        let slots = self.player_slots();
-        let used: Vec<Faction> = slots
-            .iter()
-            .filter_map(|&i| {
-                let choice = self.occupants[i]
-                    .as_ref()
-                    .map_or(self.config.seats[i].faction, |o| o.faction);
-                (choice != FactionChoice::Random).then(|| choice.resolve(seed, i))
-            })
+        let chosen = |i: usize| {
+            self.occupants[i]
+                .as_ref()
+                .map_or(self.config.seats[i].faction, |o| o.faction)
+                .chosen()
+        };
+        let used: Vec<Faction> = self.player_slots().into_iter().filter_map(chosen).collect();
+        // The lobby's own draw (`lobby::resolve_factions`), so the seat colours the host saw hold
+        // (the paid lock, off by default, is not applied here).
+        // A room has at most eight seats, so the pool never runs out.
+        let mut pool: Vec<Faction> = Faction::ALL
+            .into_iter()
+            .filter(|f| !BETA.contains(f) && !used.contains(f))
             .collect();
-        let mut pool: Vec<_> = Faction::ALL[..9]
-            .iter()
-            .copied()
-            .filter(|f| !used.contains(f))
-            .collect();
-        if !pool.is_empty() {
-            let offset = (seed % pool.len() as u64) as usize;
-            pool.rotate_left(offset);
-        }
-        let mut remaining = pool.into_iter();
         let players = self
             .player_slots()
             .into_iter()
@@ -541,14 +622,8 @@ impl Room {
                 };
                 PlayerSetup {
                     name: o.map_or_else(|| name(&s.name), |o| o.name.clone()),
-                    faction: {
-                        let choice = o.map_or(s.faction, |o| o.faction);
-                        if choice != FactionChoice::Random {
-                            choice.resolve(seed, i)
-                        } else {
-                            remaining.next().unwrap_or_else(|| choice.resolve(seed, i))
-                        }
-                    },
+                    faction: chosen(i)
+                        .unwrap_or_else(|| pool.remove(faction_choice_index(seed, i, pool.len()))),
                     team: TeamId(team as u8),
                     is_human: s.kind.human(),
                     difficulty: s.difficulty,
@@ -566,9 +641,15 @@ impl Room {
             legacy_all_war: false,
             barbarians: self.config.barbarians,
             ai_alliances: self.config.ai_alliances,
-            rule_experiments: legatum_core::experiments::RuleExperiments::default(),
+            rule_experiments: legatum_core::experiments::RuleExperiments {
+                provinces: self.config.provinces,
+                mobilization: self.config.mobilization,
+                missions: self.config.missions,
+                ..legatum_core::experiments::RuleExperiments::default()
+            },
             deals: self.config.deals,
             blitz: false,
+            industry: self.config.industry,
         }
     }
 }
@@ -583,7 +664,7 @@ mod faction_tests {
         for faction in Faction::ALL {
             let name = serde_json::to_value(faction).unwrap();
             let choice: FactionChoice = serde_json::from_value(name).unwrap();
-            assert_eq!(choice.resolve(0, 0), faction);
+            assert_eq!(choice.chosen(), Some(faction));
         }
     }
 
@@ -615,6 +696,10 @@ mod faction_tests {
                 barbarians: true,
                 ai_alliances: false,
                 deals: false,
+                industry: false,
+                provinces: false,
+                mobilization: false,
+                missions: false,
                 seats,
             },
         );
@@ -632,17 +717,44 @@ mod faction_tests {
     }
 
     #[test]
-    fn random_rotates_legacy_factions_without_seed_overflow() {
-        // The modulo is taken before adding the slot so u64::MAX never overflows.
-        assert_eq!(FactionChoice::Random.resolve(3, 0), Faction::Germany);
-        assert_eq!(
-            FactionChoice::Random.resolve(u64::MAX, 1),
-            Faction::ALL[((u64::MAX % 9) as usize + 1) % 9]
-        );
-        let picks: std::collections::BTreeSet<_> = (0..8)
-            .map(|slot| FactionChoice::Random.resolve(5, slot))
-            .collect();
-        assert_eq!(picks.len(), 8);
+    fn random_seats_draw_what_the_lobby_shows_and_every_people_but_the_beta_ones() {
+        use legatum_client::lobby::{self, LobbyMode, MapSizeId, SlotKind};
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in (0..40).chain([u64::MAX]) {
+            let lobby = lobby::new_lobby(LobbyMode::Host, seed.to_string(), Default::default());
+            let mut lobby = lobby::set_map_size(&lobby, MapSizeId::Large);
+            for slot in &mut lobby.slots {
+                slot.faction = lobby::FactionChoice::Random;
+            }
+            lobby.slots[2].faction = lobby::FactionChoice::Is(Faction::Aztecs);
+            let seats: Vec<_> = lobby
+                .slots
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "kind": match s.kind {
+                            SlotKind::You => "host",
+                            SlotKind::Human => "open",
+                            SlotKind::Ai => "ai",
+                            SlotKind::Closed => "closed",
+                        },
+                        "name": s.name, "faction": s.faction, "team": s.team,
+                    })
+                })
+                .collect();
+            let config = serde_json::from_value(serde_json::json!({
+                "seed": lobby.seed, "width": 48, "height": 32, "seats": seats,
+            }))
+            .unwrap();
+            let factions = |setup: legatum_core::GameSetup| {
+                setup.players.iter().map(|p| p.faction).collect::<Vec<_>>()
+            };
+            let room = factions(Room::new("t".into(), config).setup());
+            assert_eq!(room, factions(lobby::build_setup(&lobby).unwrap()));
+            seen.extend(room);
+        }
+        assert_eq!(seen.len(), Faction::ALL.len() - 2, "{seen:?}");
+        assert!(!seen.contains(&Faction::Russia) && !seen.contains(&Faction::Inca));
     }
 
     #[test]
@@ -672,5 +784,99 @@ mod faction_tests {
             ages.setup().rule_experiments,
             legatum_core::experiments::RuleExperiments::default()
         );
+    }
+
+    #[test]
+    fn reservation_state_distinguishes_connected_disconnected_and_removed() {
+        use super::{ReservationState, SeatKind, StagingSeat};
+        use legatum_core::AiDifficulty;
+
+        let config = StagingConfig {
+            seed: "42".into(),
+            width: 24,
+            height: 20,
+            turn_limit: None,
+            turn_timer_seconds: 0,
+            barbarians: true,
+            ai_alliances: false,
+            deals: false,
+            industry: false,
+            provinces: false,
+            mobilization: false,
+            missions: false,
+            seats: vec![
+                StagingSeat {
+                    kind: SeatKind::Host,
+                    name: "Host".into(),
+                    faction: FactionChoice::Rome,
+                    team: 0,
+                    difficulty: AiDifficulty::Hard,
+                    search: false,
+                },
+                StagingSeat {
+                    kind: SeatKind::Open,
+                    name: "Guest".into(),
+                    faction: FactionChoice::Random,
+                    team: 1,
+                    difficulty: AiDifficulty::Hard,
+                    search: false,
+                },
+            ],
+        };
+        let mut room = Room::new("state-test".into(), config);
+        let (token, displaced) = room.take(10, false, 1, "Alice", None).unwrap();
+        assert!(displaced.is_none());
+        room.ready(10, true);
+        assert!(matches!(
+            room.occupants[1].as_ref().unwrap().state,
+            ReservationState::Connected {
+                connection: 10,
+                ready: true,
+                ..
+            }
+        ));
+        assert!(room.can_start().is_ok());
+
+        // Detach transitions Connected -> Disconnected: not ready, keeps token for reconnect.
+        room.detach(10);
+        assert!(matches!(
+            room.occupants[1].as_ref().unwrap().state,
+            ReservationState::Disconnected { .. }
+        ));
+        assert!(!room.occupants[1].as_ref().unwrap().is_ready());
+        assert!(room.owns(1, Some(&token)));
+        assert!(room.can_start().is_err());
+        // Stale ready call from the detached connection cannot mark it ready.
+        room.ready(10, true);
+        assert!(!room.occupants[1].as_ref().unwrap().is_ready());
+
+        // Reconnect with the same token restores Connected (with ready reset to false).
+        let (rejoined_token, _) = room.take(11, false, 1, "Alice", Some(&token)).unwrap();
+        assert_eq!(rejoined_token, token);
+        assert!(matches!(
+            room.occupants[1].as_ref().unwrap().state,
+            ReservationState::Connected {
+                connection: 11,
+                ready: false,
+                ..
+            }
+        ));
+
+        // Remove transitions Connected -> Removed: distinct from Disconnected, no live credential.
+        let removed_conn = room.remove(1).unwrap();
+        assert_eq!(removed_conn, Some(11));
+        let occupant = room.occupants[1].as_ref().expect("slot stays occupied");
+        assert_eq!(occupant.state, ReservationState::Removed);
+        assert!(occupant.connection().is_none());
+        assert!(!occupant.is_ready());
+        assert!(occupant.token().is_none());
+        assert!(!room.owns(1, Some(&token)));
+        assert!(room.take(12, false, 1, "Alice", Some(&token)).is_err());
+        assert!(room.take(12, false, 1, "Bob", None).is_err());
+
+        // Release clears a Removed slot so a newcomer can take it.
+        room.release(true, 1).unwrap();
+        assert!(room.occupants[1].is_none());
+        assert!(room.take(12, false, 1, "Bob", None).is_ok());
     }
 }

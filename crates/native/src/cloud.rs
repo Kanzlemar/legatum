@@ -48,7 +48,7 @@ const SESSION_ENDED: &str = "You were signed out. Sign in again.";
 const OPEN_EXPIRED: &str = "You were signed out. Sign in again to open your synced games.";
 const OPEN_EXPIRED_TITLE: &str =
     "You were signed out. Sign in again in Settings to open your synced games.";
-const DELETE_EXPIRED: &str = "Your session expired. Sign in again to delete your account.";
+const DELETE_EXPIRED: &str = "You were signed out. Sign in again to delete your account.";
 const MAYBE_DELETED: &str = "You have been signed out. Your account may already be deleted.";
 const DELETE_UNCONFIRMED: &str =
     "We could not confirm your account was deleted. Check your connection and try again.";
@@ -57,10 +57,12 @@ const LOCAL_INSTEAD: &str =
     "Could not download your synced game. Continue opens this phone's save.";
 const DOWNLOAD_FAILED: &str =
     "Could not download your synced game. Check your connection and try again.";
-const SAVE_UNREADABLE: &str = "Your synced save could not be read.";
+const SAVE_UNREADABLE: &str =
+    "Your synced game could not be read. Try the device you last played it on.";
 const OTHER_VERSION: &str =
     "This synced game was made by a different version of Legatum and can't be loaded.";
-const OTHER_PLAYERS: &str = "This game has other players. Tap Classic screens on the title screen, then host it from Account.";
+const OTHER_PLAYERS: &str =
+    "This game has other players. Choose it on Account, then tap Host turn.";
 const REMOVE_FAILED: &str = "Could not remove this synced game. Try again in a moment.";
 const DELETE_FAILED: &str = "Could not delete your account. Try again.";
 const NOT_REFRESHED: &str = "Could not refresh";
@@ -288,6 +290,8 @@ pub struct Page {
     /// Games only this phone has, each with its Sync.
     pub local: Vec<LocalRow>,
     pub offer: Option<Offer>,
+    /// A newer synced turn held back from Continue because this phone's newest game has orders not ended yet.
+    pub held_offer: Option<String>,
     /// What to say before another game is opened, when this phone's newest one could not be opened again here.
     pub strands: Option<&'static str>,
 }
@@ -303,8 +307,8 @@ pub struct GameRow {
     pub forecast: Option<String>,
     /// It is the newest game on this phone, so opening it takes that one's place.
     pub newest_here: bool,
-    /// Why this phone cannot open it.
-    pub blocked: Option<&'static str>,
+    /// It has other human players: it is hosted online (Multiplayer's Host a saved game), not opened.
+    pub host: bool,
     /// What its × says once tapped, on a row that tells the player to remove it: the turn the account then loses.
     pub removal: Option<String>,
 }
@@ -332,6 +336,7 @@ pub struct Cloud {
     ledger: Ledger,
     account: Option<Account>,
     list: Vec<CloudSave>,
+    /// The last try to read the list worked: otherwise an empty `list` does not mean there are none.
     listed: bool,
     /// The server could not be reached last time.
     offline: bool,
@@ -763,6 +768,7 @@ impl Cloud {
         let Some(saves) = ok(status).then(|| account::read_saves(body)).flatten() else {
             self.offline = status == 0;
             self.unrefreshed = !self.offline;
+            self.listed = false;
             return Ok(json!({ "stop": true }));
         };
         self.offline = false;
@@ -1004,6 +1010,9 @@ impl Cloud {
 
     /// A downloaded game was opened (`legatum_client_open_synced`): this phone's copy now goes on from the server's.
     fn opened(&mut self, campaign: &str, ok: bool) -> Result<Value, String> {
+        if !account::is_id(campaign) {
+            return Ok(json!({}));
+        }
         let asked = self.downloading.take().filter(|(c, _)| c == campaign);
         let revision = asked.and_then(|(_, revision)| revision);
         if !ok && self.arrived {
@@ -1104,6 +1113,18 @@ impl Cloud {
         self.lost_downloads >= 2 && self.newest_here().is_some()
     }
 
+    /// Whether a listed synced copy is newer than this phone's local copy of the same game.
+    fn is_newer_same_game(&self, listed: &CloudSave, local: &SaveMeta) -> bool {
+        let known = self.games().find(|g| g.campaign == listed.campaign);
+        match (listed.revision, known.and_then(|g| g.revision)) {
+            (Some(t), Some(k)) => t > k,
+            _ => {
+                listed.turn > local.turn
+                    || (listed.turn == local.turn && listed.saved_ms > local.when())
+            }
+        }
+    }
+
     /// TS TitleScreen `newestCloud`: the synced game Continue opens when it is newer than what this phone keeps.
     /// Never one that would drop progress or orders only this phone has, or `strands` a game: the Account page says what
     /// that costs. The next one that costs nothing is taken instead.
@@ -1119,16 +1140,7 @@ impl Cloud {
         })?;
         let newer = match saves::latest(&self.saves) {
             None => true,
-            Some(local) if local.campaign == top.campaign => {
-                let known = self.games().find(|g| g.campaign == top.campaign);
-                match (top.revision, known.and_then(|g| g.revision)) {
-                    (Some(t), Some(k)) => t > k,
-                    _ => {
-                        top.turn > local.turn
-                            || (top.turn == local.turn && top.saved_ms > local.when())
-                    }
-                }
-            }
+            Some(local) if local.campaign == top.campaign => self.is_newer_same_game(top, &local),
             // The Account page opens the phone's game again as it was synced, so without its orders.
             Some(local) => top.saved_ms > local.when() && !local.orders && self.strands().is_none(),
         };
@@ -1136,6 +1148,34 @@ impl Cloud {
             campaign: top.campaign.clone(),
             name: self.name(top),
             turn: top.turn,
+        })
+    }
+
+    /// A newer synced turn of this phone's newest game held back from Continue because that game has orders not ended
+    /// yet.
+    fn held_offer(&self) -> Option<String> {
+        if self.local_takes_over() || self.offer().is_some() {
+            return None;
+        }
+        let local = self.newest_here().filter(|m| m.orders)?;
+        let same = self.list.iter().find(|s| {
+            s.campaign == local.campaign
+                && !s.has_other_players()
+                && !self.failed.contains(&(s.campaign.clone(), s.revision))
+                && !self.only_here(&s.campaign)
+        })?;
+        self.is_newer_same_game(same, &local).then(|| {
+            if same.turn == local.turn {
+                format!(
+                    "A newer turn {} is synced. Open it in Settings, under Account.",
+                    same.turn
+                )
+            } else {
+                format!(
+                    "Turn {} is synced. Open it in Settings, under Account.",
+                    same.turn
+                )
+            }
         })
     }
 
@@ -1164,7 +1204,7 @@ impl Cloud {
         } else if self.unrefreshed {
             (NOT_REFRESHED.into(), NOT_REFRESHED.into())
         } else if left > 0 {
-            (waiting, KEPT.into())
+            (waiting.clone(), waiting)
         } else {
             ("Synced".into(), KEPT.into())
         };
@@ -1195,20 +1235,32 @@ impl Cloud {
                     ),
                 },
                 forecast: here.and_then(|h| match h.cmp(&s.turn) {
-                    Ordering::Greater => Some(savefile::earlier_turn_forecast(s.turn, h)),
-                    Ordering::Equal => Some(format!(
-                        "Turn {h} opens as it was synced. Orders you gave on this phone are lost."
+                    Ordering::Greater => Some(savefile::earlier_turn_forecast(
+                        s.turn,
+                        h,
+                        self.orders_here(&s.campaign),
                     )),
+                    Ordering::Equal if self.only_here(&s.campaign) => Some(format!(
+                        "Turn {h} on this phone is not synced. Opening the synced copy replaces it."
+                    )),
+                    Ordering::Equal => self.orders_here(&s.campaign).then(|| {
+                        format!(
+                            "Turn {h} opens as it was synced. Orders you gave on this phone are lost."
+                        )
+                    }),
                     Ordering::Less if self.only_here(&s.campaign) => Some(format!(
                         "Turn {h} on this phone is not synced. Opening turn {} replaces it.",
                         s.turn
                     )),
                     Ordering::Less => self.orders_here(&s.campaign).then(|| {
-                        format!("Opening turn {} loses the orders you gave here in turn {h}.", s.turn)
+                        format!(
+                            "Opening turn {} loses the orders you gave here in turn {h}.",
+                            s.turn
+                        )
                     }),
                 }),
                 newest_here: newest.as_ref() == Some(&s.campaign),
-                blocked: s.has_other_players().then_some(OTHER_PLAYERS),
+                host: s.has_other_players(),
                 removal: advised.then(|| {
                     format!(
                         "Tap × again. The synced game at turn {} is removed from your account.",
@@ -1239,6 +1291,7 @@ impl Cloud {
                 })
                 .collect(),
             offer: self.offer(),
+            held_offer: self.held_offer(),
             strands: self.strands(),
         }
     }
@@ -1273,9 +1326,9 @@ pub unsafe extern "C" fn legatum_cloud_new(
             crate::session::c_dir(state_dir),
         )
     };
-    match dirs {
-        (Ok(saves), Ok(state)) => Box::into_raw(Box::new(Cloud::new(&saves, &state))),
-        _ => std::ptr::null_mut(),
+    match crate::session::guarded(|| Ok(Cloud::new(&dirs.0?, &dirs.1?))) {
+        Ok(cloud) => Box::into_raw(Box::new(cloud)),
+        Err(_) => std::ptr::null_mut(),
     }
 }
 
@@ -1300,4 +1353,192 @@ pub unsafe extern "C" fn legatum_cloud_call(
     crate::session::c_text(
         answer.unwrap_or_else(|_| json!({ "ok": false, "e": FAILED }).to_string()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legatum_client::envelope::{EnvelopeInfo, build_envelope};
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct Sandbox {
+        root: PathBuf,
+        cloud: Cloud,
+    }
+
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            let id = NEXT_DIR.fetch_add(1, AtomicOrdering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "legatum-cloud-unit-{name}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let cloud = Cloud::new(&root.join("Autosaves"), &root.join("Cloud"));
+            Self { root, cloud }
+        }
+
+        fn saves(&self) -> PathBuf {
+            self.root.join("Autosaves")
+        }
+
+        fn keep_local(&self, campaign: &str, turn: u32, ms: i64, faction: &str, with_orders: bool) {
+            let pending = with_orders.then(|| {
+                vec![vec![legatum_core::Order::SkipUnit {
+                    unit: legatum_core::UnitId(1),
+                }]]
+            });
+            let text = build_envelope(
+                "{}".into(),
+                EnvelopeInfo {
+                    turn,
+                    names: vec!["Player".into()],
+                    saved_at_ms: ms,
+                    pending_orders: pending,
+                    ..Default::default()
+                },
+            )
+            .to_text();
+            let meta = SaveMeta {
+                campaign: campaign.into(),
+                turn,
+                saved_at: legatum_client::envelope::iso_timestamp(ms),
+                label: "Player".into(),
+                faction: Some(faction.into()),
+                humans: None,
+                orders: false,
+                finished: false,
+            };
+            saves::keep(&self.saves(), &meta, &text).unwrap();
+        }
+
+        fn sign_in(&mut self) {
+            self.cloud.set_account(Some(Account {
+                id: "acc-1".into(),
+                email: "a@example.com".into(),
+            }));
+        }
+
+        fn set_synced(&mut self, campaign: &str, revision: u64, unsent: bool) {
+            self.cloud.ledger.games.retain(|g| g.campaign != campaign);
+            self.cloud.ledger.games.push(Game {
+                campaign: campaign.into(),
+                account: "acc-1".into(),
+                revision: Some(revision),
+                pending: unsent.then(Pending::default),
+                sending: None,
+                removed: false,
+            });
+        }
+
+        fn set_list(&mut self, saves: Vec<CloudSave>) {
+            self.cloud.listed = true;
+            self.cloud.list = saves;
+            self.cloud.sort_list();
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn listed(campaign: &str, turn: u32, revision: u64, ms: i64, faction: &str) -> CloudSave {
+        CloudSave {
+            campaign: campaign.into(),
+            revision: Some(revision),
+            turn,
+            saved_ms: ms,
+            label: "Player".into(),
+            faction: faction.into(),
+        }
+    }
+
+    #[test]
+    fn same_turn_forecast_warns_only_when_orders_or_unsent_progress_exist() {
+        let mut box_ = Sandbox::new("same-turn-forecast");
+        box_.sign_in();
+        box_.keep_local("c1", 20, 1_000, "Egypt", false);
+        box_.set_synced("c1", 2, false);
+        box_.set_list(vec![listed("c1", 20, 2, 1_000, "Egypt")]);
+
+        // Synced at the same turn with no orders: opening it loses nothing.
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.games[0].forecast, None);
+
+        // Orders given on this phone at the same turn: warn that those orders are lost.
+        box_.keep_local("c1", 20, 2_000, "Egypt", true);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(
+            page.games[0].forecast.as_deref(),
+            Some("Turn 20 opens as it was synced. Orders you gave on this phone are lost.")
+        );
+
+        // Unsent local turn at the same turn number (even without orders): warn it is replaced.
+        box_.keep_local("c1", 20, 3_000, "Egypt", false);
+        box_.set_synced("c1", 2, true);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(
+            page.games[0].forecast.as_deref(),
+            Some("Turn 20 on this phone is not synced. Opening the synced copy replaces it.")
+        );
+    }
+
+    #[test]
+    fn title_held_offer_notice_shows_only_when_orders_hold_back_a_newer_synced_turn() {
+        let mut box_ = Sandbox::new("held-offer");
+        box_.sign_in();
+        box_.keep_local("c1", 20, 1_000, "Egypt", false);
+        box_.set_synced("c1", 2, false);
+        box_.set_list(vec![listed("c1", 40, 5, 5_000, "Egypt")]);
+
+        // No orders on this phone: Continue offers the newer synced turn directly; no held notice.
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer.as_ref().map(|o| o.turn), Some(40));
+        assert_eq!(page.held_offer, None);
+
+        // Orders on this phone while Turn 40 is synced: Continue stays local and shows the notice.
+        box_.keep_local("c1", 20, 2_000, "Egypt", true);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer, None);
+        assert_eq!(
+            page.held_offer.as_deref(),
+            Some("Turn 40 is synced. Open it in Settings, under Account.")
+        );
+
+        // Newer synced revision at the same turn while orders exist on this phone.
+        box_.set_list(vec![listed("c1", 20, 3, 5_000, "Egypt")]);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer, None);
+        assert_eq!(
+            page.held_offer.as_deref(),
+            Some("A newer turn 20 is synced. Open it in Settings, under Account.")
+        );
+
+        // Same revision (no newer synced turn): no notice.
+        box_.set_list(vec![listed("c1", 20, 2, 1_000, "Egypt")]);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer, None);
+        assert_eq!(page.held_offer, None);
+
+        // A different synced game is newer while this phone's game has orders: do not recommend
+        // switching away from local orders without warning.
+        box_.set_list(vec![
+            listed("c1", 20, 2, 1_000, "Egypt"),
+            listed("c2", 15, 1, 6_000, "Rome"),
+        ]);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer, None);
+        assert_eq!(page.held_offer, None);
+
+        // Unsent local progress (not just orders): no held_offer notice.
+        box_.set_synced("c1", 2, true);
+        box_.set_list(vec![listed("c1", 40, 5, 5_000, "Egypt")]);
+        let page = box_.cloud.page(9_000, 0, false);
+        assert_eq!(page.offer, None);
+        assert_eq!(page.held_offer, None);
+    }
 }

@@ -98,7 +98,7 @@ fn native(gpu: &mut Headless, art: &Arc<TerrainArt>, case: &Value) -> (Vec<u8>, 
     let t = case["t"].as_f64().unwrap();
     let cues = battle_cues(&seen_events(&case["events"]), &view);
     let delay = |hex: Hex| plan.cue_delay.get(&hex).copied().unwrap_or(0.0);
-    let cues = cues_at(&cues, t, false, Some(&delay));
+    let cues = cues_at(&cues, t, false, Some(&delay), Some(&|h| plan.cue_leave(h)));
     let mut effects = Effects::new(art.clone(), dpr);
     let frame = effects.frame(
         Some((&plan, t)),
@@ -228,6 +228,75 @@ const WE: u8 = 0;
 fn rival(view: &PlayerView) -> u8 {
     let not_ours = |p: &&legatum_core::view::PlayerPublic| p.team != view.team;
     view.players.iter().find(not_ours).unwrap().id.0
+}
+
+/// The cues of `case` at `t`, each put where the pieces of that moment say.
+fn figures_at(case: &Value, t: f64) -> Vec<(String, f64, f64)> {
+    let view = case_view(case);
+    let plan = plan_of(case, &view);
+    let (cam, w, h, dpr) = camera(case);
+    let mut pieces = Pieces::new(common::art(), dpr, false);
+    pieces.update(&view);
+    pieces.set_fx(Some(PieceFx::at(&plan, t)));
+    pieces.visible(&cam, w as f32, h as f32);
+    let mut cues = battle_cues(&seen_events(&case["events"]), &view);
+    pieces.place_cues(&mut cues, &cam, w as f32, h as f32);
+    cues.into_iter()
+        .map(|c| (c.text, c.spot.unwrap().x, c.spot.unwrap().y))
+        .collect()
+}
+
+#[test]
+fn a_damage_figure_goes_with_what_lost_the_health() {
+    let foe = rival(&common::view(SAVE));
+    let minus = |n: i32| json!(n);
+    let mut s = Scene::new(3);
+    s.fight(foe, "Knight", at(19, 20), at(20, 20), false);
+    s.events[0]["damage_to_attacker"] = minus(12);
+    let city = s.city(foe, at(20, 24), 40, false);
+    // A small town's banner hangs low.
+    s.cities[0]["population"] = json!(1);
+    s.storm(foe, "Pikeman", at(21, 24), city, at(20, 24), false);
+    s.events[1]["damage_to_defender"] = minus(8);
+    s.events[1]["damage_to_attacker"] = minus(10);
+    // One of theirs fell behind the banner.
+    s.events.push(json!({
+        "type": "UnitDestroyed", "unit": 99, "owner": foe, "unit_kind": "Spearman", "at": at(20, 23),
+    }));
+    let case = s.case("figures", at(20, 22), 1.2, 1.0, |p| p.clashes[0].t);
+    let clash = case["t"].as_f64().unwrap();
+    let fallen = figures_at(&case, clash);
+    let fallen = fallen.iter().find(|c| c.0 == "Destroyed").unwrap();
+    let of = |t: f64, n: i32| {
+        let all = figures_at(&case, t);
+        let one = all.iter().find(|c| c.0 == format!("\u{2212}{n}")).unwrap();
+        (one.1, one.2)
+    };
+    let pieces = pieces_at(&case, 0.0).0;
+    let units = || pieces.iter().filter(|p| matches!(p.piece, Piece::Unit(_)));
+    // On open ground: over the unit, and steady while it lunges.
+    let is_knight = |p: &&Placed| matches!(&p.piece, Piece::Unit(u) if u.slug.is_some_and(|s| s.contains("knight")));
+    let knight = units().find(is_knight).unwrap();
+    assert!((of(0.0, 12).0 - knight.x).abs() < 0.01 && of(0.0, 12).1 < knight.y - 30.0);
+    assert_eq!(of(0.0, 12), of(clash, 12));
+    // The city's is above its banner; the unit beside the city wears its own underneath, clear of the banner.
+    let mut banners = pieces.iter();
+    let banner = banners
+        .find(|p| matches!(p.piece, Piece::Banner(_)))
+        .unwrap();
+    assert!(of(clash, 8).1 < banner.y - 10.0);
+    assert!(fallen.2 < banner.y - 10.0, "over where it fell: {fallen:?}");
+    // And no figure covers another.
+    let all = figures_at(&case, clash);
+    let half = |f: &(String, f64, f64)| f.0.chars().count() as f64 * 18.0 * 0.3;
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            let apart = (a.2 - b.2).abs() >= 18.0 || (a.1 - b.1).abs() >= half(a) + half(b);
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+    let lowest = units().map(|p| p.y).fold(f64::MIN, f64::max);
+    assert!(of(clash, 10).1 > lowest + 30.0, "{:?}", of(clash, 10));
 }
 
 fn battle(over: Value) -> Value {
@@ -545,7 +614,7 @@ fn play(effects: &mut Effects, case: &Value, mut each: impl FnMut(f64)) {
     let mut t = 0.0;
     while t < plan.total.max(CUE_HOLD_MS + CUE_FADE_MS) {
         let a = Instant::now();
-        let now = cues_at(&cues, t, false, Some(&delay));
+        let now = cues_at(&cues, t, false, Some(&delay), Some(&|h| plan.cue_leave(h)));
         let frame = effects.frame(Some((&plan, t)), &now, &seats, &cam, w as f32, h as f32);
         std::hint::black_box(frame);
         each(a.elapsed().as_secs_f64() * 1e3);
@@ -697,7 +766,7 @@ fn frame_cost_of_many_fights() {
             let moving = a.elapsed();
             let a = Instant::now();
             let delay = |hex: Hex| plan.cue_delay.get(&hex).copied().unwrap_or(0.0);
-            let now = cues_at(&cues, t, false, Some(&delay));
+            let now = cues_at(&cues, t, false, Some(&delay), Some(&|h| plan.cue_leave(h)));
             let seats = Seats::of(&view);
             std::hint::black_box(effects.frame(Some((&plan, t)), &now, &seats, &cam, w, h));
             let drawn = a.elapsed();

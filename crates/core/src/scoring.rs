@@ -119,10 +119,21 @@ pub fn refresh_decadence(state: &mut GameState) {
 
 /// An empire's public economy value: Gold plus Production across its cities.
 pub fn economy_value(state: &GameState, p: PlayerId) -> i32 {
+    let wonders = economy::map_wonders(state);
+    economy_value_with_wonders(state, p, &wonders)
+}
+
+/// [`economy_value`] reusing a pre-collected `economy::map_wonders(state)` list.
+pub(crate) fn economy_value_with_wonders(
+    state: &GameState,
+    p: PlayerId,
+    wonders: &[(usize, crate::wonders::Wonder)],
+) -> i32 {
+    let denials = economy::denial_sources(state, p);
     state
         .cities_of(p)
         .map(|c| {
-            let y = economy::city_totals(state, c);
+            let y = economy::city_totals_with_wonders_and_denials(state, c, wonders, &denials);
             y.gold.saturating_add(y.production)
         })
         .fold(0_i32, i32::saturating_add)
@@ -150,39 +161,59 @@ pub fn army_strength(state: &GameState, p: PlayerId) -> i32 {
         .fold(0_i32, i32::saturating_add)
 }
 
-/// A player's victory points, by source.
-pub fn vp(state: &GameState, p: PlayerId) -> Vec<(VpSource, u32)> {
-    let mut out = Vec::new();
-    if let Some(building) = state.player(p).great_work_completed {
+/// Visit each victory point source held by `p` without intermediate allocations.
+fn each_vp(state: &GameState, p: PlayerId, mut add: impl FnMut(VpSource, u32)) {
+    let player = state.player(p);
+    if let Some(building) = player.great_work_completed {
         for tile in &state.map.tiles {
             if tile
                 .landmark
                 .is_some_and(|s| s.of == p && s.building == building)
                 && tile.owner == Some(p)
             {
-                out.push((VpSource::GreatWork { of: p }, GREAT_WORK_VP));
+                add(VpSource::GreatWork { of: p }, GREAT_WORK_VP);
             }
         }
     }
-    for (era, record) in &state.player(p).eras {
-        if record.scored.is_some() {
-            out.push((
+    let missions = crate::missions::enabled(state);
+    if missions {
+        crate::missions::each_vp(state, p, &mut add);
+    }
+    for (era, record) in &player.eras {
+        if record.scored.is_some() && !missions {
+            add(
                 VpSource::EraObjective { era: *era },
                 crate::objectives::card_vp(*era),
-            ));
+            );
         }
     }
-    for (capital, _) in capitals_held(state, p) {
-        out.push((VpSource::CapitalTaken { capital }, CAPITAL_VP));
-    }
-    for (of, holder) in goals::holders(state) {
-        if holder == p {
-            out.push((
-                VpSource::FactionGoal { of },
-                goals::spec(state.player(of).faction).vp,
-            ));
+    let team = state.team_of(p);
+    for c in state.cities.values() {
+        if c.owner == p && c.original_capital && state.team_of(c.founder) != team {
+            add(VpSource::CapitalTaken { capital: c.id }, CAPITAL_VP);
         }
     }
+    if missions {
+        return;
+    }
+    for other in &state.players {
+        let holder = match goals::spec_of(state, other.id).kind {
+            goals::GoalKind::Held => goals::held_by(state, other.id),
+            _ => other.faction_goal_done.then_some(other.id),
+        };
+        if holder == Some(p) {
+            add(
+                VpSource::FactionGoal { of: other.id },
+                goals::spec(other.faction).vp,
+            );
+        }
+    }
+}
+
+/// A player's victory points, by source.
+pub fn vp(state: &GameState, p: PlayerId) -> Vec<(VpSource, u32)> {
+    let mut out = Vec::new();
+    each_vp(state, p, |source, pts| out.push((source, pts)));
     out
 }
 
@@ -316,7 +347,9 @@ pub fn team_score(state: &GameState, team: TeamId) -> u32 {
 }
 
 pub fn vp_total(state: &GameState, p: PlayerId) -> u32 {
-    vp(state, p).iter().map(|(_, v)| v).sum()
+    let mut total = 0u32;
+    each_vp(state, p, |_, pts| total += pts);
+    total
 }
 
 pub fn team_vp(state: &GameState, team: TeamId) -> u32 {
@@ -385,8 +418,11 @@ pub fn update_with_capture_snapshot(
                 at: c.pos,
             });
         }
-        check_faction_goal(state, id, events);
+        if !crate::missions::enabled(state) {
+            check_faction_goal(state, id, events);
+        }
     }
+    crate::missions::update(state, events);
     for id in (0..state.players.len()).map(|i| PlayerId(i as u8)) {
         check_great_work(state, id, events);
     }

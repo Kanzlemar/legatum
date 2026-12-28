@@ -8,13 +8,17 @@ only in the repository's Actions settings (Settings → Secrets and variables �
 
 `.github/workflows/deploy-web.yml` runs on manual dispatch (`workflow_dispatch`) and on pushes to `master` that
 touch web-build inputs (`app/**` excluding `*.test.ts(x)` and `app/e2e/tour/**`, `crates/core/**`, `crates/ai/**`,
-`crates/wasm/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.nvmrc`, `scripts/build-wasm.sh`,
-`scripts/build-web.sh`, `tools/release/**`, `docs/media/legatum-teaser.mp4`, or `.github/workflows/deploy-web.yml`).
+`crates/wasm/**`, `crates/render/**`, `crates/map-web/**`, `assets/tabletop/**`, `Cargo.toml`, `Cargo.lock`,
+`rust-toolchain.toml`, `.nvmrc`, `scripts/build-wasm.sh`, `scripts/build-map-web.sh`, `scripts/build-web.sh`,
+`tools/release/**`, `docs/media/legatum-teaser.mp4`, or `.github/workflows/deploy-web.yml`).
 Docs-only, skill, sim/analysis, and non-hosted test pushes to `master` intentionally create no deploy run, so they
-neither rebuild an identical bundle nor cancel an in-flight deploy. When checking deploy health against a newer
-`master` commit that has no run of its own, compare the last green deployed commit against the intervening diff
-(confirming no web-build input changed) or report it unverified rather than assuming a missing run is healthy; use
-`workflow_dispatch` whenever you need an explicit recovery or forced deploy.
+do not rebuild an identical bundle. New pushes no longer cancel a running deploy. GitHub keeps only the last run to
+enter the pending slot, so a `cancelled` run usually means a later one carries its commit. When checking deploy health
+against a newer `master` commit that has no run of its own, compare the last green deployed commit against the
+intervening diff (confirming no web-build input changed) or report it unverified rather than assuming a missing run is
+healthy. For recovery or a forced deploy, start a fresh manual run (`workflow_dispatch`) on `master` and verify the
+deployed SHA. Don't rerun an old run, which publishes its old commit, and don't dispatch from another branch, which can
+displace a waiting `master` run and then deploy nothing.
 
 When triggered, the workflow builds the engine as WebAssembly and the web UI (`scripts/build-web.sh`), plays a short
 game against the result on a plain static server (`npm run e2e:hosted` in `app/`), creates the Cloudflare Pages
@@ -111,6 +115,8 @@ as before.
 
 Every web build, and CI's app build, also runs `tools/release/check-dist-refs.mjs`: it fails if the JS, CSS or HTML
 points to a file the build does not contain (a link to a folder, such as `/`, counts when the folder has an `index.html`).
+A file that only a kept older build's scripts or styles name, and that the live site had already lost, is listed as
+a warning (`unavailable` in `asset-history.json`) and does not stop the build.
 
 ## The iPhone test build (TestFlight)
 
@@ -118,17 +124,19 @@ Testers on iPhones get the game as an app through TestFlight. The app is the web
 (`mobile/`, see its README): the game files are copied into it when it is built, so it does not follow the
 website. A phone change reaches testers only when a new build is cut.
 
-A build is cut on its own (maintainer, 2026-12-16):
+The maintainer paused automatic iPhone builds on 2026-12-27 (#3379). Only a separate, explicitly
+requested iPhone session runs **Actions → iPhone test build → Run workflow**. Pull requests, labels,
+merges and schedules cannot trigger it. Web releases proceed independently.
 
-- when a merge to `master` changes the phone interface (`app/src/mobile/`), the shell (`mobile/`) or the phone's
-  native engine (`crates/native/` and the `crates/render/`, `crates/client/` and `crates/wasm/` it builds on,
-  `app/src/platform/nativeEngine.ts`, `tools/release/ios-engine.sh`);
-- every night at 08:17 UTC, if anything under `app/`, `crates/` or `mobile/` changed in the last 25 hours, so
-  phone work that lives elsewhere in `app/` reaches testers within a day. A failed nightly run is not retried: the
-  next night looks back 25 hours again, so run the workflow by hand after fixing it.
+- For an unsigned check, select the branch and leave both **upload** and **screens_of** unset.
+- For Simulator pictures, follow [the native tour instructions](../../mobile/README.md#screenshots-of-the-native-screens).
+- For an explicitly requested TestFlight release, select `master`, leave **screens_of** blank and check
+  **upload**. The optional version defaults to the version in `app/package.json`. Check the release notes
+  and confirm the intended commit before dispatch.
 
-To cut one by hand: Actions → **iPhone test build** → Run workflow, on `master`. The version field is optional
-(default: `version` in `app/package.json`). `.github/workflows/ios-testflight.yml` then runs five jobs:
+Ordinary CI still builds and tests shared Rust code on Linux, including `crates/native`, `crates/client`,
+`crates/render` and `crates/wasm`. Grouped Dependabot npm updates still include `/mobile` and do not
+require a Mac build. The hosted native engine test below runs only during a manual full iPhone build.
 
 1. `web` builds `app/dist` through the shared `app-dist.yml` workflow (`tools/release/app-dist.sh`, the same files
    the desktop app gets): `scripts/build-web.sh` as the website's deploy runs it, less the files only the website
@@ -148,11 +156,13 @@ To cut one by hand: Actions → **iPhone test build** → Run workflow, on `mast
    notices (`mobile/scripts/add-licenses.mjs`) and builds an unsigned archive, failing if any film is missing. The build number is the UTC minute
    (`202612151530`), so each upload is higher than the last.
 5. `upload` signs the archive and sends it to TestFlight, once `native-engine` has passed too. It is the only job that reads the App Store Connect key,
-   and it checks out and installs nothing. It runs only on `master` (a merge, the nightly run or a manual run),
-   never for a pull request.
+   and it checks out and installs nothing. Only an explicit upload on `master` can run this job.
 
-Apple processes an upload for a few minutes before it shows in TestFlight. A pull request that changes `mobile/`,
-the workflow, `app-dist.yml`, `tools/release/app-dist.sh`, `tools/release/bundle-films.mjs` or the native engine runs jobs 1 to 4 only, as a build check. Without the secrets below the upload is skipped with a
+A manual `screens_of` run checks the branch, builds the engine and captures the Simulator tour. It
+keeps `native-screens` for a week. It refuses to run on `master` and skips private repositories.
+It never signs or uploads an app.
+
+Apple processes an upload for a few minutes before it shows in TestFlight. Without the secrets below the upload is skipped with a
 notice.
 
 ### One-time setup
@@ -164,7 +174,7 @@ notice.
    Issuer ID shown on that page. An existing key works too: its file is `AuthKey_<Key ID>.p8`, usually in
    `~/.appstoreconnect/private_keys/` on the Mac that last uploaded.
 3. Add the secrets and variables below (Settings → Secrets and variables → Actions).
-4. Run the workflow from `master`.
+4. For an authorized TestFlight release, run the workflow from `master` with **upload** checked and **screens_of** blank. Leave **upload** unchecked for an unsigned build.
 
 | Name | Kind | What it is |
 | --- | --- | --- |

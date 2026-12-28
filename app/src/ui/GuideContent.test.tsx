@@ -16,6 +16,11 @@ it('distinguishes routine plans from situational advice', () => {
   expect(controls).toContain('If the problem is still there, the same advice can come back later, with a longer wait each time.');
 });
 
+it('says that a new game or a saved file asks before replacing the saved game', () => {
+  const controls = renderToStaticMarkup(<GuideContent section="controls" />);
+  expect(controls).toContain('Starting a new game or opening a saved file asks before replacing your saved game.');
+});
+
 it('explains Peace, Alliance and War with Gold costs from the core snapshot', () => {
   const start = renderToStaticMarkup(<GuideContent section="start" />);
   const turns = renderToStaticMarkup(<GuideContent section="turns" />);
@@ -28,7 +33,7 @@ it('explains Peace, Alliance and War with Gold costs from the core snapshot', ()
   expect(turns).toContain('Declaring War on an ally is always a betrayal');
   expect(turns).toContain(`A betrayed team won’t ally with the betrayer for ${terms.betrayalTurns} turns`);
   expect(turns).toContain(`starts a ${RULES.treaty.guaranteeTurns}-turn truce`);
-  expect(turns).toContain('Quick deals</b> in Diplomacy shows every met empire’s price for each agreement');
+  expect(turns).toContain('Quick deals</b> in Diplomacy shows available prices for Open Borders, Peace and an Alliance');
   expect(cities).toContain('After you have researched every technology');
   expect(start + turns).not.toMatch(/Every other team is at war|no diplomacy|Pact|trust|exit notice/);
 });
@@ -77,11 +82,13 @@ it('uses the generated Library, Agoge and resource-specific Deep Mine rules', ()
 
 it('teaches the exported era curve, pre-Modern class bonus, Keshig upgrade and barbarian XP cap', () => {
   const combat = renderToStaticMarkup(<GuideContent section="combat" />);
-  expect(combat).toContain(RULES.eraCurve.stepPercent.map((p) => `${p}%`).join(', '));
+  // The Guide gives one figure, so every step must be equal.
+  expect(new Set(RULES.eraCurve.stepPercent).size).toBe(1);
+  expect(combat).toContain(`The melee line grows about ${RULES.eraCurve.stepPercent[0]}% stronger each era.`);
   expect(combat).toContain(`before the ${RULES.eraNames[RULES.triangleEndsAtEraTier]} era`);
   expect(combat).toContain(`+${RULES.classBonusPercent}% of its strength`);
-  expect(combat).toContain('a counter one era behind is reliable only in the early eras');
-  expect(combat).not.toMatch(/two fights in three|class bonus is larger than one era|bites the same in every era/);
+  expect(combat).toContain('bonus, so keep your counter units up to date.');
+  expect(combat).not.toMatch(/two fights in three|class bonus is larger than one era|bites the same in every era|reliable only in the early eras/);
   expect(combat).toContain(`next upgrade is a ${UNIT_NAME[UNIT_STATS.Cataphract.upgradesTo!]}`);
   expect(combat).toContain(`first promotion, at ${RULES.promotion.xp[0]} experience, and half experience after that`);
   expect(combat).toContain('A kill earns extra experience');
@@ -105,6 +112,17 @@ it('names every scoring category and the current-era research queue controls', (
   expect(cities).toContain('The Aztecs skip Chivalry because they have no horses. They still research Horsemanship because it improves Pastures and Ranches.');
   expect(cities).toContain('Ballistics unlocks Field Cannons and gives ranged land units 1 more experience per shot at a unit.');
   expect(renderToStaticMarkup(<GuideContent section="combat" />)).toContain('Once you know Ballistics, a ranged land unit earns 1 more experience for each shot at a unit.');
+});
+
+it('explains how roads feed cities and when trade stops', () => {
+  const turns = renderToStaticMarkup(<GuideContent section="turns" />);
+  const cities = renderToStaticMarkup(<GuideContent section="cities" />);
+  const combat = renderToStaticMarkup(<GuideContent section="combat" />);
+  expect(turns).toContain('Food a turn for 30 turns');
+  expect(turns).toContain('Gold paid up front for Peace needs no road');
+  expect(cities).toContain('automatically share half the Food left after feeding their people');
+  expect(cities).toContain('Shared Food gets a 10% bonus. Railways raises it to 20% and Refrigeration to 30%');
+  expect(combat).toContain('Food and trade can cross neutral territory without Open Borders');
 });
 
 it('locates city totals, next-tile yields, and city comparison', () => {
@@ -147,7 +165,8 @@ it('explains map resources, reveals, supply and idle buildings and units (G11)',
   expect(cities).toContain('A unit that upgrades switches to the final unit’s resource');
   expect(cities).toContain('supplies 2 of its resource, whether or not you work it. Improved, it supplies 3 (a Mine, Saltpetre Works, Oil Well or Quartz Mine)');
   expect(cities).toContain('the newest go idle until supply returns');
-  expect(cities).toContain('an idle unit fights 25% weaker');
+  expect(cities).toContain('An idle unit fights 25% weaker');
+  expect(cities).toContain('its city can’t start an upgrade of it that needs a resource');
   expect(cities).not.toMatch(/stockpile|refunded/i);
   expect(cities).toContain('Every start has a Copper deposit two tiles away and an Iron deposit three to five tiles away');
 });
@@ -229,7 +248,7 @@ it('always shows the occupation lock, and the World Ages entry only when that op
   };
   const on = render();
   expect(on).toContain('Occupation lock.');
-  expect(on).toContain('holding it down');
+  expect(on).toContain('stays as its garrison');
   expect(on).toContain('it cannot move, shoot, or disband');
   expect(on).toContain('it builds nothing and buys nothing');
   expect(on).toContain('as soon as you make Peace with the empire you took the city from');
@@ -292,6 +311,14 @@ it('teaches Age cards as prices: Pay, the seven kinds, 1 VP and 2 VP Ages, risin
   for (const gone of ['Monument', 'Patrons', 'Prosperity', 'Frontier', 'Dominion', 'Veterans', 'hold the card', 'holding']) {
     expect(ages).not.toContain(gone);
   }
+});
+
+it('lists the nine world wonders one per line, in era order', () => {
+  const doc = document.createElement('div');
+  doc.innerHTML = renderToStaticMarkup(<GuideContent section="victory" />);
+  const lines = [...doc.querySelectorAll('[data-testid="guide-wonder-list"] li')].map(li => li.textContent ?? '');
+  expect(lines.map(l => l.split(':')[0])).toEqual(['Ancient', 'Classical', 'Medieval', 'Renaissance', 'Industrial', 'Machine Age', 'World War', 'Modern', 'Future']);
+  expect(lines[2]).toBe('Medieval: the Grand Canal (Guilds, +2 Gold, or +2 Food for the Inca).');
 });
 
 it('says barbarian guns fire over terrain once camps know Steel', () => {

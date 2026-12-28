@@ -25,9 +25,22 @@ impl ZoomLimits {
     /// For a `map_w` x `map_h` map on a `vw` x `vh` pixel viewport with `dpr` pixels per point. On a screen too
     /// small to show the whole map at the web's far limit, the player may zoom out until it fits.
     pub fn of(map_w: i32, map_h: i32, vw: f32, vh: f32, dpr: f64) -> ZoomLimits {
+        let dpr = if dpr.is_finite() && dpr > 0.0 {
+            dpr
+        } else {
+            1.0
+        };
+        let max = (NEAR_ZOOM * dpr) as f32;
+        let fit = Camera::fit(map_w, map_h, vw, vh).zoom;
+        let far = (FAR_ZOOM * dpr) as f32;
+        let min = if fit.is_finite() && fit > 0.0 {
+            far.min(fit)
+        } else {
+            far
+        };
         ZoomLimits {
-            min: ((FAR_ZOOM * dpr) as f32).min(Camera::fit(map_w, map_h, vw, vh).zoom),
-            max: (NEAR_ZOOM * dpr) as f32,
+            min: min.min(max),
+            max,
         }
     }
 }
@@ -35,7 +48,9 @@ impl ZoomLimits {
 impl Camera {
     /// The whole map, centred, fitted inside a `vw` x `vh` viewport.
     pub fn fit(map_w: i32, map_h: i32, vw: f32, vh: f32) -> Camera {
-        let [x0, y0, x1, y1] = geom::map_bounds(map_w, map_h);
+        let [x0, y0, x1, y1] = geom::map_bounds(map_w.max(1), map_h.max(1));
+        let vw = if vw.is_finite() { vw.max(0.0) } else { 0.0 };
+        let vh = if vh.is_finite() { vh.max(0.0) } else { 0.0 };
         let zoom = (vw / (x1 - x0)).min(vh / (y1 - y0));
         Camera {
             center: [(x0 + x1) / 2.0, (y0 + y1) / 2.0],
@@ -53,6 +68,22 @@ impl Camera {
 
     /// Column-major 4x4 matrix taking world pixels to clip space for a `vw` x `vh` viewport.
     pub fn matrix(&self, vw: f32, vh: f32) -> [[f32; 4]; 4] {
+        if !self.zoom.is_finite()
+            || self.zoom <= 0.0
+            || !vw.is_finite()
+            || vw <= 0.0
+            || !vh.is_finite()
+            || vh <= 0.0
+            || !self.center[0].is_finite()
+            || !self.center[1].is_finite()
+        {
+            return [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ];
+        }
         let sx = 2.0 * self.zoom / vw;
         let sy = -2.0 * self.zoom / vh;
         [
@@ -65,6 +96,28 @@ impl Camera {
 
     /// The world point under screen point (`sx`, `sy`), top-left origin.
     pub fn screen_to_world(&self, sx: f32, sy: f32, vw: f32, vh: f32) -> [f32; 2] {
+        if !self.zoom.is_finite()
+            || self.zoom <= 0.0
+            || !sx.is_finite()
+            || !sy.is_finite()
+            || !vw.is_finite()
+            || !vh.is_finite()
+            || !self.center[0].is_finite()
+            || !self.center[1].is_finite()
+        {
+            return [
+                if self.center[0].is_finite() {
+                    self.center[0]
+                } else {
+                    0.0
+                },
+                if self.center[1].is_finite() {
+                    self.center[1]
+                } else {
+                    0.0
+                },
+            ];
+        }
         [
             self.center[0] + (sx - vw / 2.0) / self.zoom,
             self.center[1] + (sy - vh / 2.0) / self.zoom,
@@ -73,6 +126,16 @@ impl Camera {
 
     /// The screen point (top-left origin) world point (`x`, `y`) is drawn at.
     pub fn world_to_screen(&self, x: f32, y: f32, vw: f32, vh: f32) -> [f32; 2] {
+        if !self.zoom.is_finite()
+            || !x.is_finite()
+            || !y.is_finite()
+            || !vw.is_finite()
+            || !vh.is_finite()
+            || !self.center[0].is_finite()
+            || !self.center[1].is_finite()
+        {
+            return [0.0, 0.0];
+        }
         [
             (x - self.center[0]) * self.zoom + vw / 2.0,
             (y - self.center[1]) * self.zoom + vh / 2.0,
@@ -88,6 +151,13 @@ impl Camera {
 
     /// Move the map with a finger: the world point under the finger follows it.
     pub fn pan_by(&mut self, dx_screen: f32, dy_screen: f32) {
+        if !self.zoom.is_finite()
+            || self.zoom <= 0.0
+            || !dx_screen.is_finite()
+            || !dy_screen.is_finite()
+        {
+            return;
+        }
         self.center[0] -= dx_screen / self.zoom;
         self.center[1] -= dy_screen / self.zoom;
     }
@@ -100,11 +170,53 @@ impl Camera {
         [vw, vh]: [f32; 2],
         limits: ZoomLimits,
     ) {
+        if !limits.min.is_finite() || !limits.max.is_finite() || limits.min <= 0.0 {
+            return;
+        }
+        let max = limits.max.max(limits.min);
+        if !self.zoom.is_finite() || self.zoom <= 0.0 {
+            self.zoom = limits.min;
+            return;
+        }
+        if !factor.is_finite() || factor <= 0.0 {
+            self.zoom = self.zoom.clamp(limits.min, max);
+            return;
+        }
         let before = self.screen_to_world(sx, sy, vw, vh);
-        self.zoom = (self.zoom * factor).max(limits.min).min(limits.max);
+        self.zoom = (self.zoom * factor).max(limits.min).min(max);
         let after = self.screen_to_world(sx, sy, vw, vh);
         self.center[0] += before[0] - after[0];
         self.center[1] += before[1] - after[1];
+    }
+
+    /// Keep a `map_w` x `map_h` map in view on a `vw` x `vh` viewport (the web's `clampCamera` in `gestures.ts`): the
+    /// view may pass the map's edge a little, so that an edge tile can be brought clear of the panels.
+    pub fn keep_on_map(&mut self, map_w: i32, map_h: i32, vw: f32, vh: f32) {
+        let [x0, y0, x1, y1] = geom::map_bounds(map_w.max(1), map_h.max(1));
+        if !self.zoom.is_finite() || self.zoom <= 0.0 || !vw.is_finite() || !vh.is_finite() {
+            let safe = |v: f32, lo: f32, hi: f32| {
+                if v.is_finite() {
+                    v.clamp(lo, hi)
+                } else {
+                    (lo + hi) / 2.0
+                }
+            };
+            self.center = [safe(self.center[0], x0, x1), safe(self.center[1], y0, y1)];
+            return;
+        }
+        let clamp = |v: f32, lo: f32, hi: f32, view: f32| {
+            let past = view / 2.0 / self.zoom * 0.6 - 40.0;
+            let (lo, hi) = (lo - past, hi + past);
+            if !v.is_finite() || lo > hi {
+                (lo + hi) / 2.0
+            } else {
+                v.clamp(lo, hi)
+            }
+        };
+        self.center = [
+            clamp(self.center[0], x0, x1, vw),
+            clamp(self.center[1], y0, y1, vh),
+        ];
     }
 }
 
@@ -146,6 +258,42 @@ mod tests {
             // A big screen stops at the web's far limit, though the whole map would fit closer in.
             let wide = ZoomLimits::of(20, 12, 1440.0 * dpr as f32, 900.0 * dpr as f32, dpr);
             assert!((wide.min as f64 / dpr - 0.28).abs() < 1e-5);
+        }
+    }
+
+    /// However far the player drags, part of the map stays on the screen, and as much of it in points at every density.
+    #[test]
+    fn a_drag_never_takes_the_map_off_the_screen() {
+        let [x0, y0, x1, y1] = geom::map_bounds(80, 50);
+        for dpr in [1.0f32, 2.0, 3.0] {
+            let (vw, vh) = (390.0 * dpr, 844.0 * dpr);
+            let far = ZoomLimits::of(80, 50, vw, vh, dpr as f64).min / dpr;
+            for zoom in [far, 0.28, 0.9, 2.4] {
+                for (dx, dy) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+                    let mut cam = Camera::on_tile(40, 25, zoom * dpr);
+                    cam.pan_by(dx * 1e6, dy * 1e6);
+                    cam.keep_on_map(80, 50, vw, vh);
+                    let [left, top] = cam.world_to_screen(x0, y0, vw, vh);
+                    let [right, bottom] = cam.world_to_screen(x1, y1, vw, vh);
+                    // A fifth of the screen, and 40 world pixels more.
+                    let (sx, sy) = (vw * 0.2 + 39.0 * cam.zoom, vh * 0.2 + 39.0 * cam.zoom);
+                    let at = format!("{zoom} at {dpr}x, dragged {dx},{dy}");
+                    assert!(left <= vw - sx && right >= sx, "{at}: {left}..{right}");
+                    assert!(top <= vh - sy && bottom >= sy, "{at}: {top}..{bottom}");
+                }
+            }
+        }
+    }
+
+    /// A tile at the very edge can still be centred, and a view already on the map does not move.
+    #[test]
+    fn keeping_to_the_map_leaves_a_tile_in_the_centre_alone() {
+        for (c, r) in [(0, 0), (79, 0), (0, 49), (79, 49), (40, 25)] {
+            for zoom in [0.9, 1.8, 2.7] {
+                let mut cam = Camera::on_tile(c, r, zoom);
+                cam.keep_on_map(80, 50, 390.0 * zoom / 0.9, 844.0 * zoom / 0.9);
+                assert_eq!(cam, Camera::on_tile(c, r, zoom), "{c},{r} at {zoom}");
+            }
         }
     }
 

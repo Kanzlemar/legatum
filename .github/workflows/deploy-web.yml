@@ -20,11 +20,15 @@ on:
       - 'crates/core/**'
       - 'crates/ai/**'
       - 'crates/wasm/**'
+      - 'crates/render/**'
+      - 'crates/map-web/**'
+      - 'assets/tabletop/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.nvmrc'
       - 'scripts/build-wasm.sh'
+      - 'scripts/build-map-web.sh'
       - 'scripts/build-web.sh'
       - 'tools/release/**'
       - 'docs/media/legatum-teaser.mp4'
@@ -34,11 +38,15 @@ on:
 permissions:
   contents: read
 
+# Merges can come faster than a deploy takes (typically 14 to 18 minutes), so a newer push never cancels the running
+# one. It waits, and GitHub keeps only the last run to start waiting.
 concurrency:
   group: deploy-web
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
+  # The optional 3D map (Settings > Map view). 0 takes it out of the site again.
+  LEGATUM_WEB_MAP: 1
   PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'legatum-game' }}
   # Optional: the public address for the link-preview tags, when it is not the one in app/package.json (`homepage`).
   LEGATUM_SITE_URL: ${{ vars.LEGATUM_SITE_URL }}
@@ -88,7 +96,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         if: steps.gate.outputs.deploy == 'true'
         with:
           tool: wasm-pack@0.15.0

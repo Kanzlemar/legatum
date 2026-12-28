@@ -56,7 +56,7 @@ it.each([false, true])('inspects an action separately without executing it (disa
   }
 });
 
-it('touch: one tap on a faction picks it and shows its sheet, and the dialog stays open until Close', () => {
+it('touch: one tap on a faction picks it and shows its sheet, and the dialog stays open until its button is pressed', () => {
   const change = vi.fn();
   render(createElement(FactionPicker, { value: 'India', onChange: change, label: 'Faction' }));
   tap(host.querySelector('.faction-current')!);
@@ -66,7 +66,25 @@ it('touch: one tap on a faction picks it and shows its sheet, and the dialog sta
   expect(host.querySelector<HTMLDialogElement>('[data-testid="faction-stage"]')!.open).toBe(true);
   expect(host.querySelector('.fs-play')).toBeNull();
   // Closing is a separate, explicit step.
-  tap(host.querySelector<HTMLElement>('.fs-close')!);
+  tap(host.querySelector<HTMLElement>('.fs-confirm')!);
   expect(host.querySelector<HTMLDialogElement>('[data-testid="faction-stage"]')!.open).toBe(false);
   expect(change).toHaveBeenCalledOnce();
+});
+
+it('phone: a tip opened while a sheet slides in moves clear of the sheet\'s foot once it stops', () => {
+  const box = (el: Element, top: number, height: number) => { el.getBoundingClientRect = () => new DOMRect(0, top, 300, height); };
+  const row = document.body.appendChild(document.createElement('div')), sheet = document.body.appendChild(document.createElement('div'));
+  row.className = 'm-top'; box(row, 0, 40);
+  sheet.className = 'm-sheet'; sheet.innerHTML = '<div class="m-sheet-foot"></div>';
+  const foot = sheet.firstElementChild!;
+  box(foot, 412, 50); // 12 px low: still sliding
+  render(createElement(Tip, { children: '12 Gold', content: 'A long breakdown' }));
+  const trigger = host.firstElementChild as HTMLElement;
+  box(trigger, 10, 20);
+  tap(trigger);
+  const room = () => parseFloat(open().style.maxHeight);
+  const before = room();
+  box(foot, 400, 50);
+  act(() => { sheet.dispatchEvent(new Event('animationend', { bubbles: true })); });
+  expect(before - room()).toBe(12);
 });

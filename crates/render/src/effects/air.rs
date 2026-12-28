@@ -9,7 +9,7 @@ use legatum_core::types::UnitKind;
 
 use super::brush::{Brush, Wash};
 use super::combat::{AIR_HEIGHT, Cloud, SIZE, cloud, debris, ease_out, flash, pt, rays, ring};
-use super::{Fx, GOOD};
+use super::{Fx, GOOD, HEX_SIZE};
 use crate::noise::js_round;
 use crate::pieces::ink::atlas::{INK, INK2, RED, VELLUM};
 
@@ -67,6 +67,7 @@ fn intercept_caption(x: &Intercept) -> String {
         (true, true, _) => "Both aircraft shot down".into(),
         (true, false, _) => whose(x.striker_mine, x.striker),
         (false, true, Some(f)) => whose(x.fighter_mine, f),
+        _ if x.fighter_hit => "Both Fighters engaged".into(),
         _ => "The strike did not land".into(),
     }
 }
@@ -76,7 +77,7 @@ fn intercept_bad(x: &Intercept) -> bool {
     if x.striker_down || x.fighter_down {
         (x.striker_down && x.striker_mine) || (x.fighter_down && x.fighter_mine)
     } else {
-        x.striker_mine && !x.fighter_mine
+        !x.fighter_hit && x.striker_mine && !x.fighter_mine
     }
 }
 
@@ -295,28 +296,35 @@ impl Fx<'_> {
         let (side, up) = if self.far {
             (0.0, r * 1.1)
         } else {
-            (away * r * 0.9, r * AIR_HEIGHT + r * 1.45)
+            // And above them both: a Fighter on the striker's upper flank flies over the meeting.
+            let over = (fighter_rise(x) + 0.65 + size / r).max(1.45);
+            (away * r * 0.9, r * (AIR_HEIGHT + over))
         };
         let c = pt(c.x + side, c.y - up - (1.0 - shown) * 5.0);
         let caption = intercept_caption(x);
-        let title = "Intercepted";
+        let title = if x.fighter_hit {
+            "Dogfight"
+        } else {
+            "Intercepted"
+        };
         let Some(width) = self.art.display_width(title, size) else {
             return;
         };
-        let tw = width.max(self.art.display_width(&caption, sub).unwrap_or(0.0));
+        // What came of it, once the exchange is over: until then the slip is no bigger than its title.
+        let told = ease_out(((t - x.t_out) / 300.0).clamp(0.0, 1.0));
+        let more = self.art.display_width(&caption, sub).unwrap_or(0.0) - width;
+        let tw = width + more.max(0.0) * told;
         let pad = size * 0.55;
         let (x0, x1) = (c.x - tw / 2.0 - pad, c.x + tw / 2.0 + pad);
         let (y0, y1) = (
             c.y - size * 0.9,
-            c.y - size * 0.9 + size * 1.12 + sub * 1.15,
+            c.y - size * 0.9 + size * 1.25 + (sub * 1.15 - size * 0.13) * told,
         );
         let slip = [pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)];
         self.brush.polygon(&slip, VELLUM, alpha * 0.92);
         let edge = [pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1), pt(x0, y0)];
         self.brush.line(&edge, 0.75, INK, alpha * 0.55);
         self.display(title, size, INK, c, alpha);
-        // What came of it, once the exchange is over.
-        let told = ease_out(((t - x.t_out) / 300.0).clamp(0.0, 1.0));
         let ink = if intercept_bad(x) {
             RED
         } else if x.striker_down || x.fighter_down {
@@ -325,6 +333,14 @@ impl Fx<'_> {
             INK2
         };
         let c = pt(c.x, c.y + sub * 1.15);
-        self.display(&caption, sub, ink, c, alpha * told);
+        // The words wait until the slip has room for them.
+        let words = (told * 4.0 - 3.0).max(0.0);
+        self.display(&caption, sub, ink, c, alpha * words);
     }
+}
+
+/// How far above the meeting the Fighter flies while it is on the striker's tail (hexes).
+fn fighter_rise(x: &Intercept) -> f64 {
+    let up = |t: f64| intercept_poses(x, t).1.map_or(0.0, |f| x.meet.y - f.y) / HEX_SIZE;
+    up(x.t_meet).max(up(x.t_out)).max(0.0)
 }

@@ -5,6 +5,7 @@ import type {
   BuildingKind,
   Faction,
   ImprovementKind,
+  PlayerView,
   ProductionItem,
   RuleSwitches,
   TechId,
@@ -36,7 +37,7 @@ const factionBuildingStats = RULES.factionBuildingStats as Record<Faction, Recor
 const standardBuildingStats = RULES.standardBuildingStats as Record<Faction, Record<BuildingKind, BuildingNumbers>>;
 /** What a Fighter on guard does, in the one wording every surface uses (build card, ready card, Air wing, Guide). */
 export const interceptRule = (kind: UnitKind = 'Fighter'): string =>
-  `intercepts enemy air strikes within ${RULES.unitStats[kind].range} tiles of its city, ${kind === 'StealthFighter' ? 'a Stealth Bomber\u2019s included' : 'except a Stealth Bomber\u2019s'}: the strike fails and the two aircraft trade damage`;
+  `intercepts enemy air strikes within ${RULES.unitStats[kind].range} tiles of its city, ${kind === 'StealthFighter' ? 'a Stealth Bomber\u2019s included' : 'except a Stealth Bomber\u2019s'}. Fighters duel first. Each remaining Fighter stops one Bomber without taking damage`;
 const CALENDAR_LABELS = RULES.calendarLabels as readonly string[];
 /** The display year of a turn, "1040 AD" (core `calendar::calendar_label`, exported with the rules; display only, never a rule). */
 export const calendarLabel = (turn: number): string => CALENDAR_LABELS[Math.min(Math.max(0, Math.floor(turn)), CALENDAR_LABELS.length - 1)];
@@ -96,6 +97,8 @@ export const BUILDING_KINDS: BuildingKind[] = [
   'WallsOfConstantinople',
   'BletchleyPark',
   'KennedySpaceCenter',
+  'FertilizerWorks',
+  'HaberBoschPlant',
 ];
 /** Every technology in research order: five or six per era, nine eras (core `eras::TECHS`, exported with the rules). */
 export const TECHS: TechId[] = RULES.techOrder as TechId[];
@@ -268,6 +271,8 @@ export const BUILDING_STATS: Record<
   ImperialDiwan: { cost: 300, yields: {}, cityStrength: 0, requires: 'Currency', summary: 'Build after every city has a Revenue Office; whoever holds its city scores 2 VP', blurb: 'India only: build after every owned city has a Revenue Office. Whoever holds its city scores 2 VP.' },
   Library: { cost: 80, yields: { science: 3 }, cityStrength: 0, requires: 'Writing', summary: '+3 Science', blurb: '+3 Science' },
   Walls: { cost: 100, yields: {}, cityStrength: 10, requires: 'Masonry', warBuilding: true, summary: '+10 city strength and a Walls bar of 100 that takes hits first. Fires at enemies', blurb: '+10 city strength. Hits land on the Walls first; the city fires at enemies within 2 tiles.' },
+  FertilizerWorks: { cost: 220, yields: {}, cityStrength: 0, requires: 'Industrialization', summary: 'Uses 1 Niter. Each working Farm here adds 2 extra Food per turn.', blurb: 'Requires a Mill and a working Farm. All worked, unpillaged Farms benefit, including Wheat Farms. There is no limit. Losing Niter stops the bonus.' },
+  HaberBoschPlant: { cost: 360, yields: {}, cityStrength: 0, requires: 'MassMobilisation', summary: 'Permanently converts 1 Steel to 2 Niter at a working Factory.', blurb: 'Construction reserves the Steel and ends road support. The Factory supplies Niter for domestic use only.' },
   Supermarket: { cost: 360, yields: { food: 4 }, cityStrength: 0, requires: 'GreenRevolution', predecessor: 'Mill', summary: '+4 Food; upgrades your Mill', blurb: '+4 Food, on top of the Granary and Mill' },
   WallsOfConstantinople: { cost: 600, yields: {}, cityStrength: 0, requires: 'Engineering', summary: `First capital only: Walls that grow and mend; ${RULES.factionGoals.Byzantium.vp} VP while they stand`, blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. ${RULES.factionGoals.Byzantium.vp} VP while they stand; lost with the city.` },
   AirDefence: { cost: 320, yields: {}, cityStrength: 0, requires: 'GuidedMissiles', summary: 'Meets enemy air strikes on this city', blurb: 'Stops one enemy air strike on this city each turn. Stealth Bombers pass it.' },
@@ -290,7 +295,7 @@ export const BUILDING_STATS: Record<
   KennedySpaceCenter: { cost: 840, yields: { science: 3 }, cityStrength: 0, requires: 'GuidedMissiles', summary: 'World wonder: +3 Science and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +3 Science, and its builder scores +1 VP while holding it.' },
   Fab18: { cost: 900, yields: { production: 4 }, cityStrength: 0, requires: 'Robotics', summary: 'World wonder: +4 Production and +1 VP (builder only)', blurb: 'Only one can exist. Its city gains +4 Production, and its builder scores +1 VP while holding it.' },
   YamRelayStation: { cost: 600, yields: {}, cityStrength: 0, requires: null, summary: `Links cities by road; whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP`, blurb: `Each Mongol empire gets one. It lays roads to every city on the map, and whoever holds its tile scores ${RULES.factionGoals.Mongols.vp} VP.` },
-  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Builds roads to cities within 8 tiles, or 12 once you know Railways, including cities founded later. Rivals can use them too.' },
+  Roadworks: { cost: 140, yields: { gold: 1 }, cityStrength: 0, requires: 'Engineering', summary: '+1 Gold; links cities within 8 tiles (12 with Railways)', blurb: '+1 Gold. Roads link cities within 8 tiles (12 with Railways) for trade and shared Food, starting at +10%.' },
 };
 
 const TECH_TABLE = RULES.techs as unknown as Record<TechId, { name: string; era: number; cost: number }>;
@@ -355,14 +360,25 @@ export function tileMoveCost(t: Terrain | null, road?: number | null): number | 
   return c !== null && road ? 1 : c;
 }
 
+export function alpinePassesEnabled(view: Pick<PlayerView, 'rule_experiments'>): boolean {
+  return !view.rule_experiments?.faction_rules_off?.includes('swiss_alpine_passes');
+}
+
+/** Core PlayerView::can_cross_mountains. Roads alone never grant passage. */
+export function canCrossMountains(view: Pick<PlayerView, 'me' | 'players' | 'rule_experiments'>, owner = view.me): boolean {
+  return view.players?.find((p) => p.id === owner)?.faction === 'Switzerland'
+    && alpinePassesEnabled(view);
+}
+
 /** Core `GameState::tile_move_cost_for`: Coast costs 1 (no road bonus) once `owner` knows `Sailing`. */
 export function unitTileMoveCost(
-  view: { me: number; research?: { known?: TechId[] } },
+  view: Pick<PlayerView, 'me' | 'players' | 'rule_experiments'> & { research?: { known?: TechId[] } },
   t: Terrain | null,
   road?: number | null,
   owner?: number,
 ): number | null {
   if (t === 'Coast' && canEmbarkCoast(view, owner)) return 1;
+  if (t === 'Mountains' && canCrossMountains(view, owner)) return tileMoveCost('Hills', road);
   return tileMoveCost(t, road);
 }
 
@@ -491,7 +507,7 @@ const UNIQUE_PIECE: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, UniquePiece> & 
   Egypt: { name: 'Royal Granary', replaces: 'Granary', cost: 50, effect: '+3 Food total', rules: [] },
   Rome: { name: 'Castrum', replaces: 'Walls', cost: 100, effect: '+10 city strength', requires: 'Masonry', rules: ['Upgrading a melee unit here restores 50 health.'] },
   Russia: { name: 'Zemstvo', replaces: 'Mill', cost: 200, effect: '+4 Food, +1 Production', requires: 'Feudalism', rules: [] },
-  Inca: { name: 'Tambos', replaces: 'Roadworks', cost: RULES.tambosCost, effect: '+1 Food', requires: 'Engineering', rules: [`Links cities within ${RULES.tambosRange} tiles (${RULES.railwaysTambosRange} with Railways). Friendly units resting here heal +${RULES.tambosHealBonus} health faster.`] },
+  Inca: { name: 'Tambos', replaces: 'Roadworks', cost: RULES.tambosCost, effect: '+1 Food', requires: 'Engineering', rules: [`Roads link cities within ${RULES.tambosRange} tiles (${RULES.railwaysTambosRange} with Railways) for trade and shared Food. Friendly units resting here heal ${RULES.tambosHealBonus} more health.`] },
 };
 /** Egypt's Grow project (the Nile): the city grows with its surplus Food instead of building. */
 export const isGrow = (item: ProductionItem | null | undefined): boolean => item?.kind === 'Project' && item.project === 'Grow';
@@ -527,16 +543,17 @@ export const byzantiumBuyCityDetail = (): string => {
     'Capitals and original capitals are never for sale, nor is a city still resisting its capture.',
     `The price is ${b.base} Gold, plus ${b.perPopulation} per population and ${b.buildingPercent}% of the Gold price of its buildings.`,
     `Each Walls level adds ${b.wallsPercent}%, and each military unit of the owner’s team in or next to the city adds ${b.guardPercent}%.`,
-    'A city that holds a goal’s VP costs double.',
+    'A city that holds VP costs double.',
     `Each city you have already bought raises future prices by ${b.priorPurchasePercent}%.`,
     'The sale completes when the turn ends: the city is yours with its population, buildings and land, and its owner gets the Gold.',
     'You can buy one city per turn.',
   ].join(' ');
 };
 export const BYZANTIUM_COLLAPSE_DETAIL = 'If a rival captures your capital, every other Byzantine city falls to it at the same moment, each captured as usual.';
-/** Switzerland's tolls in plain words: +1 Gold for every N people in a city (the number is core's `data::SWISS_TOLL_POPULATION`). */
+export const SWISS_PASSES = 'Swiss units cross Mountains at the same movement cost as Hills.';
 export const SWISS_CHEAP_BUYS = 'You buy buildings and units at 175% of their Production cost in Gold (others pay 200%).';
 export const SWISS_CAPTURE_RULE = 'Lose a city and its captor takes that city’s share of your treasury, by population (twice that for your capital).';
+/** Switzerland's tolls in plain words: +1 Gold for every N people in a city (the number is core's `data::SWISS_TOLL_POPULATION`). */
 export const swissTollRule = (): string => `Each city earns +1 Gold for every ${RULES.swissTollPopulation} population.`;
 /** Switzerland's interest in plain words: no maximum (user, 2026-10-17); the number is core's `data::SWISS_INTEREST_THRESHOLD`. */
 export const swissInterestRule = (): string => `Every ${RULES.swissInterestThreshold} Gold in your treasury earns +1 Gold a turn in interest.`;
@@ -594,7 +611,7 @@ export interface FactionGoal {
   detail: () => string;
   /** One sentence for the faction sheet; the fine print (`detail`) lives in the Guide. Falls back to `detail`. */
   sheet?: () => string;
-  /** The goal as one sentence of what to do, for the Age score check, where `rule` runs longer; defaults to `rule`. */
+  /** The goal as one sentence of what to do, for the Age score check and the phone's people card, where `rule` runs longer; defaults to `rule`. */
   ask?: () => string;
   /** A live goal is held, not earned: it scores only while the condition stands and can be lost. */
   live: boolean;
@@ -683,6 +700,7 @@ export const FACTION_GOAL: Record<Faction, FactionGoal> = {
   Sparta: {
     name: 'Honour the Veterans', live: goalLive('Sparta'), icon: 'building-agoge', unitAction: 'Retire this veteran',
     rule: () => `Retire ${factionGoalTarget('Sparta')} veterans in a city with an Agoge`,
+    ask: () => `Retire ${factionGoalTarget('Sparta')} veterans of level ${RULES.spartaRetireLevel} or higher in a city with an Agoge`,
     detail: () => `Promote ${factionGoalTarget('Sparta')} veterans to level ${RULES.spartaRetireLevel} or higher, build an Agoge, and retire them there. Each one leaves your army for good`,
   },
   Athens: {
@@ -699,13 +717,13 @@ export const FACTION_GOAL: Record<Faction, FactionGoal> = {
   Russia: {
     name: 'Scorched Earth', live: goalLive('Russia'), held: goalHeld('Russia'), icon: 'goal-new-fire', action: 'Enact Scorched Earth',
     rule: () => `Destroy all your tile improvements (requires at least ${RULES.russiaScorchedEarthMinImprovements}) for ${goalVp('Russia')} permanent VP`,
-    ask: () => `Enact Scorched Earth with at least ${RULES.russiaScorchedEarthMinImprovements} tile improvements`,
+    ask: () => `Destroy all your tile improvements (at least ${RULES.russiaScorchedEarthMinImprovements})`,
     detail: () => `Destroy every tile improvement your empire owns (requires at least ${RULES.russiaScorchedEarthMinImprovements} standing improvements) to score ${goalVp('Russia')} permanent VP`,
   },
   Inca: {
     name: 'The Imperial Granaries', live: goalLive('Inca'), icon: 'yield-food',
-    rule: () => `Have a total surplus of ${RULES.incaGranariesNetFood} Food a turn across all your cities`,
-    detail: () => `Have a total surplus of ${RULES.incaGranariesNetFood} Food a turn across all your cities, after feeding your people and army`,
+    rule: () => `Make at least ${RULES.incaGranariesNetFood} surplus Food a turn across your cities`,
+    detail: () => `Make at least ${RULES.incaGranariesNetFood} surplus Food a turn across your cities, after feeding your people and army`,
   },
 };
 
@@ -713,11 +731,18 @@ export const FACTION_GOAL: Record<Faction, FactionGoal> = {
 const fmtInt = (n: number) => n.toLocaleString('en-US');
 /** The goal's short rule (the cards); the full condition is `FACTION_GOAL[f].detail`. */
 export const factionGoalRule = (faction: Faction): string => FACTION_GOAL[faction].rule();
+/** The goal's act without what it scores: in a missions game it is only a deed. */
+export const factionGoalDeed = (faction: Faction): string => (FACTION_GOAL[faction].ask ?? FACTION_GOAL[faction].rule)();
 /** What a goal scores, in words: "+2 VP once, kept for good" or "+2 VP while held". */
 export const factionGoalTerms = (faction: Faction): string => {
   const g = FACTION_GOAL[faction];
   if (faction === 'Byzantium') return `+${goalVp(faction)} VP while the Walls stand`;
   return `+${goalVp(faction)} VP ${g.held ? `while you hold ${g.heldItem ?? 'it'}` : g.live ? 'while held' : 'once, kept for good'}`;
+};
+/** What to do and what it scores, for a card with no other goal text: "Keep 5,000 Gold in your treasury. +2 VP while held." */
+export const factionGoalAsk = (faction: Faction): string => {
+  const g = FACTION_GOAL[faction];
+  return `${(g.ask ?? g.rule)()}. ${factionGoalTerms(faction)}.`;
 };
 /** The goal as one line (the picker, the Guide). */
 const goalLine = (faction: Faction): string => {
@@ -734,7 +759,7 @@ export const isHorseMounted = (kind: UnitKind): boolean => HORSE_MOUNTED.include
 export const FACTION_INFO: Record<Faction, FactionInfo> = {
   Egypt: factionInfo('egypt', 'Egypt', 'The river builds everything.', `Egyptian cities get +${RULES.egyptNileFoodPercent - 100}% Food. Food beyond what their people eat builds whatever the city is working on, units and Settlers included${RULES.egyptNileBuildPercent === 100 ? '' : `: ${RULES.egyptNileBuildPercent} progress for every 100 Food`}.`, uniquePieceText(UNIQUE_PIECE.Egypt, 'Egypt'), goalLine('Egypt'), "Egypt has no Production. A city that is building doesn't grow: switch it to Grow to grow it."),
   Aztecs: factionInfo('aztecs', 'Aztecs', 'War feeds the city. Torches carry the New Fire.', FLOWER_WARS, '', goalLine('Aztecs'), AZTEC_NO_HORSES + '.'),
-  Switzerland: factionInfo("switzerland", "Switzerland", "Guard the passes. Keep the accounts.", `${swissTollRule()} ${swissInterestRule()} ${SWISS_CHEAP_BUYS}`, uniquePieceText(UNIQUE_PIECE.Switzerland), goalLine('Switzerland'), `Military unit upkeep is triple: 3 Gold a turn instead of 1. ${SWISS_CAPTURE_RULE}`),
+  Switzerland: factionInfo("switzerland", "Switzerland", "Guard the passes. Keep the accounts.", `${swissTollRule()} ${swissInterestRule()} ${SWISS_CHEAP_BUYS} ${SWISS_PASSES}`, uniquePieceText(UNIQUE_PIECE.Switzerland), goalLine('Switzerland'), `Military unit upkeep is triple: 3 Gold a turn instead of 1. ${SWISS_CAPTURE_RULE}`),
   India: factionInfo("india", "India", "Akbar's regional courts bind a populous empire.", `Cities can be founded 3 tiles apart. +1 Food in every city. Each other Indian city within ${RULES.indiaNetworkRadius} tiles adds ${RULES.indiaNetworkPercentPerCity}% to Food and Production. A city with a Revenue Office pays no city upkeep.`, uniquePieceText(UNIQUE_PIECE.India), goalLine('India'), `Corruption cuts all four city yields by ${RULES.indiaYieldPercentPerHex}% per tile beyond ${RULES.indiaCapitalRadius} from the capital, up to 100%. Production never falls below 3.`),
   Byzantium: factionInfo("byzantium", "Byzantium", "Hold Constantinople.", BYZANTIUM_BUY_CITY, BYZANTIUM_LEGIONARY, goalLine('Byzantium'), BYZANTIUM_COLLAPSE),
   Germany: factionInfo("germany", "Germany", "Coal, steel, and skilled hands.", `Your strategic deposits supply twice as much. Your Gold and Science projects pay more: ${RULES.germanyProjectGoldPercent}% and ${RULES.germanyProjectSciencePercent}% of a city’s Production. Other empires get ${RULES.projectGoldPercent}% and ${RULES.projectSciencePercent}%.`, uniquePieceText(UNIQUE_PIECE.Germany), goalLine('Germany'), 'Each Production building in a German city costs 1 Food.'),
@@ -844,7 +869,8 @@ function isMarketLine(building: BuildingKind): boolean {
   return false;
 }
 
-export function availableToFaction(faction: Faction, item: ProductionItem): boolean {
+export function availableToFaction(faction: Faction, item: ProductionItem, industry = false): boolean {
+  if (item.kind === 'Building' && (item.building === 'FertilizerWorks' || item.building === 'HaberBoschPlant')) return industry;
   // Nile Egypt grows with Grow, so it has no Food project (core `available_to_faction_rules`).
   if (item.kind === 'Project') {
     if (item.project === 'Grow') return faction === 'Egypt';
@@ -852,8 +878,9 @@ export function availableToFaction(faction: Faction, item: ProductionItem): bool
     if (item.project === 'Gold') return faction !== 'Inca';
     return true;
   }
-  // The Nile: Egypt has no Production, so the Workshop line would do nothing.
-  if (faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) return false;
+  // The Nile: Egypt has no Production, so the Workshop line would do nothing — except in Industry (Beta),
+  // where Workshop/Forge/Factory unlock Steel, Machines, tanks and aircraft at 0 Production.
+  if (faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) return industry;
   // Mit'a: Inca uses no Gold, so Market/Bank/Stock Exchange and Suez Canal are unavailable.
   if (faction === 'Inca' && (item.kind === 'Building' || item.kind === 'Wonder') && (isMarketLine(item.building) || item.building === 'SuezCanal')) return false;
   if (item.kind === 'Unit') return (faction !== 'Aztecs' || !HORSE_MOUNTED.includes(item.unit)) && (faction !== 'Rome' || item.unit !== 'Settler');
@@ -866,8 +893,8 @@ export function availableToFaction(faction: Faction, item: ProductionItem): bool
 }
 
 /** Core `data::available_to_player`: no rule reads the era since the Mongols' Walls stopped opening in the Medieval era (rules 57). */
-export function availableToPlayer(faction: Faction, item: ProductionItem): boolean {
-  return availableToFaction(faction, item);
+export function availableToPlayer(faction: Faction, item: ProductionItem, industry = false): boolean {
+  return availableToFaction(faction, item, industry);
 }
 
 /** The building families named in effect lines. Only the Workshop family changes with the faction: Germany's Forge is the Ruhr Foundry. */
@@ -877,13 +904,12 @@ const FAMILY_NAMES: Record<string, string> = {
 };
 export const familyNames = (faction: Faction | undefined, family: string): string =>
   family === 'Workshop' ? `Workshop, ${itemName({ kind: 'Building', building: 'Forge' }, faction)} and Factory` : FAMILY_NAMES[family];
-/** Player-facing wording of core's effect lines: "+1 Food for each Granary and Mill" (not "family"), the viewer's own building names, a true minus. Core names the standard units; the Mongols' Cataphract is the Keshig: Horsemen upgrade into it, and its own upgrade drops the bow. */
+/** Player-facing wording of core's effect lines: "+1 Food for each Granary and Mill" (not "family"), the viewer's own building names. Core names the standard units; the Mongols' Cataphract is the Keshig: Horsemen upgrade into it, and its own upgrade drops the bow. */
 const factionEffectLabel = (faction: Faction, label: string): string => {
   const text = label
     .replace(/^\+1 (\w+) per (Granary|Workshop|Library|Market|University) family$/, (_, y: string, b: string) => `+1 ${y} for each ${familyNames(faction, b)}`)
     .replace(/^Every city claims its best available ring-2 tile$/, 'Each city claims its best tile 2 tiles out')
-    .replace(/^Stealth aircraft use 1 Silicon each; earlier aircraft keep Oil$/, 'Stealth aircraft use Silicon instead of Oil')
-    .replace(/^Upgrade Gold costs -50%$/, 'Upgrade Gold costs −50%');
+    .replace(/^Stealth aircraft use 1 Silicon each; earlier aircraft keep Oil$/, 'Stealth aircraft use Silicon instead of Oil');
   return faction === 'Mongols'
     ? text.replace(/^Horsemen can upgrade to Cataphracts$/, 'Horsemen can upgrade to Keshigs').replace(/^Cataphracts can upgrade to (.+)$/, 'Keshigs can upgrade to $1 and lose the bow')
     : text;
@@ -913,8 +939,21 @@ export const FACTION_PIECES: Record<Exclude<Faction, 'Aztecs' | 'Celts'>, { item
 };
 
 /** What a production card says about an item: a faction piece's own short line, else the description. */
-export function itemCardText(item: ProductionItem, faction?: Faction): string {
-  return (faction && CARD_TEXT[faction]?.[itemKey(item)]) || itemDescription(item, faction);
+/** The buildings behind a faction goal hold no VP by themselves in a missions game, so their words promise none. */
+export const MISSION_BUILDING: Partial<Record<BuildingKind, { summary: string; blurb: string }>> = {
+  ImperialDiwan: { summary: 'Build after every city has a Revenue Office; it can count toward a mission', blurb: 'India only: build after every owned city has a Revenue Office. It can count toward a mission.' },
+  WallsOfConstantinople: { summary: 'First capital only: Walls that grow and mend; they can count toward a mission', blurb: `Byzantium, first capital only: bigger Walls, growing each era, mending after ${RULES.constantinopleWallsQuietTurns} turns unattacked. Can count toward a mission; lost with the city.` },
+  YamRelayStation: { summary: 'Links cities by road; it can count toward a mission', blurb: 'Each Mongol empire gets one. It lays roads to every city on the map, and it can count toward a mission.' },
+};
+export const missionBuilding = (item: ProductionItem, missions: boolean) => (missions && (item.kind === 'Building' || item.kind === 'Wonder') ? MISSION_BUILDING[item.building] : undefined);
+
+export function itemCardText(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.blurb;
+  if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
+    return itemDescription(item, faction, true);
+  }
+  return (faction && CARD_TEXT[faction]?.[itemKey(item)]) || itemDescription(item, faction, industry);
 }
 
 /** A build card's More adds detail: drop the text's first sentence when it only restates a line the card already shows. */
@@ -939,7 +978,12 @@ export function goldAsFood(faction: Faction | undefined, building: BuildingKind,
 }
 
 /** One short description for every production kind; detail, blockers and forecasts are separate. */
-export function itemSummary(item: ProductionItem, faction?: Faction): string {
+export function itemSummary(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.summary;
+  if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
+    return '0 Production (Egypt); unlocks Steel, Machines, tanks and aircraft';
+  }
   const override = faction && CARD_SUMMARY[faction]?.[itemKey(item)];
   if (override) return override;
   if (item.kind === 'Unit') return UNIT_STATS[item.unit].summary;
@@ -952,7 +996,12 @@ export function itemSummary(item: ProductionItem, faction?: Faction): string {
   return projectCopy(item.project, faction).summary;
 }
 
-export function itemDescription(item: ProductionItem, faction?: Faction): string {
+export function itemDescription(item: ProductionItem, faction?: Faction, industry = false, missions = false): string {
+  const deed = missionBuilding(item, missions);
+  if (deed) return deed.blurb;
+  if (industry && faction === 'Egypt' && item.kind === 'Building' && isWorkshopLine(item.building)) {
+    return '0 Production (Egypt); unlocks Steel, Machines, tanks and aircraft.';
+  }
   if (item.kind === 'Improvement') {
     const info = IMPROVEMENT_INFO[item.improvement];
     const upgradeNote = info.upgradeTech
@@ -1083,10 +1132,14 @@ function buildingSatisfies(built: BuildingKind, required: BuildingKind): boolean
 export function hasBuilding(buildings: readonly BuildingKind[], required: BuildingKind): boolean {
   return buildings.some((built) => buildingSatisfies(built, required));
 }
+/** The first building of its line. An old save's queue can still name a retired building, which is its own line. */
 export function buildingFamily(building: BuildingKind): BuildingKind {
-  const previous = BUILDING_STATS[building].predecessor;
+  const previous = BUILDING_STATS[building]?.predecessor;
   return previous ? buildingFamily(previous) : building;
 }
+/** Walls, their upgrades and the Walls of Constantinople: held back while the city is under attack (core `rules::cities::walls_work_blocked`). */
+export const isWallsWork = (item: ProductionItem | null | undefined): boolean =>
+  item?.kind === 'Building' && (item.building === 'UpgradeWalls' || item.building === 'WallsOfConstantinople' || buildingFamily(item.building) === 'Walls');
 export function terrainYieldsFor(faction: Faction, terrain: Terrain): Yields {
   void faction;
   return TERRAIN_YIELDS[terrain];
@@ -1156,7 +1209,7 @@ export const GREAT_WORK_VP = 1;
 /** A built world wonder's tile card: who scores it and what its city gets. */
 export function wonderTileText(building: BuildingKind, faction?: Faction): string {
   const gives = Object.entries(faction ? buildingCardStats(faction, building).yields : BUILDING_STATS[building].yields).filter(([, n]) => n).map(([k, n]) => `+${n} ${k[0].toUpperCase()}${k.slice(1)}`);
-  return `Its builder scores +${GREAT_WORK_VP} VP while holding this tile.${gives.length ? ` Its city gets ${gives.join(', ')}.` : ''}`;
+  return `Its builder scores +${GREAT_WORK_VP} VP while holding it${gives.length ? `, and its city gets ${gives.join(', ')}` : ''}. The tile itself gives nothing.`;
 }
 /** The nine world wonders, one per era in era order (core `data::GREAT_WORKS`). */
 export const GREAT_WORKS = ['MaribDam', 'GreatLibrary', 'GrandCanal', 'VenetianArsenal', 'SuezCanal', 'HighlandParkFordPlant', 'BletchleyPark', 'KennedySpaceCenter', 'Fab18'] as const;
@@ -1175,10 +1228,8 @@ export function greatWorkRequirement(building: BuildingKind): [BuildingKind, num
 }
 export const greatWorkRules = (faction?: Faction) => {
   const buildYield = faction ? costYield(faction) : 'Production';
-  const refund = faction === 'Inca'
-    ? `When a rival completes it first, banked ${buildYield} on that wonder is lost.`
-    : `When a rival completes it first, banked ${buildYield} on that wonder returns as Gold at 50%.`;
-  return `Each empire can complete one world wonder, and build only one at a time. There is one wonder per era; each can be completed only once in the world. Choose an owned land tile within three tiles of the city, outside its centre. The wonder replaces that tile's yield and improvement. Its builder scores +${GREAT_WORK_VP} VP while holding the tile; capturing a rival's wonder denies their point without awarding VP to the captor. Rival builders you have met are public. ${refund} A city in resistance makes no progress. Switching builds banks ${buildYield}. Capturing a city clears its queue and banks. Completion uses up the builder's one wonder permanently.`;
+  const refund = faction === 'Inca' ? `you lose the ${buildYield} you put in` : `half the ${buildYield} you put in becomes Gold`;
+  return `If another empire finishes your wonder first, ${refund}. Capturing a rival's wonder removes its VP; you get none.`;
 };
 
 // City spacing and faction range, matching core/data.rs.

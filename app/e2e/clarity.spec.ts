@@ -3,6 +3,7 @@ import { coreFixture } from '../src/test/coreFixture';
 import { explorationFixture } from '../src/test/explorationFixture';
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+import { openGame } from './autosave';
 import { setMapSeed } from './mapSeed';
 import { openRivals } from './rivalsDrawer';
 
@@ -84,9 +85,7 @@ for (const viewport of VIEWPORTS) {
       };
       for (const kind of ['Scout', 'Spearman']) await assertNotes(kind);
       // A saved expansion position (a Settler, no keep-alive city) still exercises Settler notes, even though new games have no Settler.
-      await page.addInitScript((game) => localStorage.setItem('legatum.autosave.v1', JSON.stringify({ format: 'legatum-save', version: 1, client: 'wasm', turn: 1, names: ['Ada'], savedAt: new Date().toISOString(), game })), coreFixture(explorationFixture({ keepAlive: false })));
-      await page.goto('/?client=wasm');
-      await page.getByRole('button', { name: /^Continue/ }).click();
+      await openGame(page, coreFixture(explorationFixture({ keepAlive: false })), { turn: 1, hints: 'keep', waitTurn: false, waitLoaded: false });
       await page.waitForFunction(() => (window as unknown as { legatum?: { getState(): any } }).legatum?.getState().views?.length);
       await assertNotes('Settler');
     });
@@ -112,7 +111,7 @@ for (const viewport of VIEWPORTS) {
       }
       // The founded capital puts the opening Spearman in friendly territory;
       // the remaining upgrade blocker is its technology requirement.
-      expect(reasons).toContain('Needs Mathematics');
+      expect(reasons).toContain('Upgrade needs Mathematics');
     });
 
     test('the research dialog fits, its forecast shows in full, and capital Science is available (A11, A12)', async ({ page }) => {
@@ -127,6 +126,8 @@ for (const viewport of VIEWPORTS) {
       // Inspect the era card with the longest forecast (Writing: a building with city forecasts).
       await page.locator('.tree-node[data-tech="Writing"]').click();
       await page.getByText('Build and upgrade forecasts', { exact: true }).click();
+      // Lines in a closed section still have a box, so open it: the check below reads the last line.
+      await page.locator('.research-detail').getByText('City forecasts', { exact: true }).click();
       const inDialog = async (selector: string) => {
         const r = await rectOf(page, selector);
         expect(r.top, `${selector} inside the dialog`).toBeGreaterThanOrEqual(dialog.top);

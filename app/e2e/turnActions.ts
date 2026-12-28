@@ -9,6 +9,18 @@ export async function skipEndFilm(page: Page) {
   await expect(dialog).not.toHaveAttribute('data-stage', 'film');
 }
 
+/**
+ * A new game opens with its film, then the people's introduction; ends on the introduction. A film that can't load gives
+ * way by itself, perhaps between seeing it and pressing Skip, so the press never waits for a film that has gone.
+ */
+export async function skipOpeningFilm(page: Page) {
+  const film = page.getByTestId('opening-cinematic'), intro = page.getByTestId('people-intro');
+  await expect(async () => {
+    if (await film.isVisible()) await film.getByRole('button', { name: /^Skip/ }).click({ timeout: 2_000 });
+    await expect(intro).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+}
+
 /** An era with a film (e2e/era-takeover.spec.ts) opens with it; Skip ends it and leaves the takeover's card. */
 export async function skipEraFilm(page: Page) {
   // The film renders with the takeover, so wait for the takeover before asking whether there is one.
@@ -19,6 +31,18 @@ export async function skipEraFilm(page: Page) {
   await expect(film).toHaveCount(0);
   // Esc and Return are held back for a moment after a film so a double press can't lose the card.
   await expect(page.getByTestId('era-takeover')).not.toHaveAttribute('data-settling');
+}
+
+/**
+ * A first-contact or wonder card opens with a film, and only stands once the film has gone. A film that can't load gives
+ * way by itself, perhaps between seeing it and pressing Skip, so the press never waits for a film that has gone.
+ */
+async function skipCardFilm(page: Page) {
+  const film = page.getByTestId('moment-film');
+  await expect(async () => {
+    if (await film.isVisible()) await film.getByRole('button', { name: /^Skip/ }).click({ timeout: 2_000 });
+    await expect(film).toHaveCount(0, { timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
 }
 
 /** Escape closes the current turn's interstitial queue, as it does for a player. */
@@ -34,6 +58,7 @@ export async function dismissInterstitials(page: Page) {
   // A new Age opens with its takeover and then the score check; first contact opens meeting-takeover.
   const cards = page.locator('[data-testid="era-takeover"], [data-testid="score-check"], [data-testid="meeting-takeover"]');
   for (let i = 0; i < 12; i++) {
+    await skipCardFilm(page);
     const card = cards.first();
     if (!(await card.isVisible())) break;
     const node = await card.elementHandle();

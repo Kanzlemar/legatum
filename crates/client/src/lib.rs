@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod advisor;
+pub mod age_cards;
 pub mod air;
 pub mod alarms;
 pub mod campaigns;
@@ -18,13 +19,19 @@ pub mod deals;
 pub mod diplomacy;
 pub mod doomed;
 pub mod empire_lists;
+pub mod enemy_reach;
 pub mod envelope;
+pub mod fight;
 pub mod founding;
 pub mod goals;
+pub mod icons;
 pub mod intent;
 pub mod ledger;
 pub mod lens;
 pub mod lobby;
+pub mod look;
+pub mod map_tap;
+pub mod marks;
 pub mod music;
 pub mod observer;
 pub mod path;
@@ -37,6 +44,7 @@ pub mod rel;
 pub mod report;
 pub mod route;
 pub mod savefile;
+pub mod supply;
 pub mod unit_facts;
 pub mod unit_orders;
 
@@ -44,9 +52,15 @@ pub use founding::{FoundBlocker, found_city_blocker};
 pub use intent::{PointerIntent, TapMode, pointer_intent};
 pub use plan::{Decision, Plan, pending_decisions, units_needing_orders};
 pub use reach::reach_tiles;
-pub use route::{RoutePreview, preview_route};
+pub use route::{RouteOptions, RoutePreview, player_route, preview_route, preview_route_with};
 
 #[cfg(test)]
 mod deal_tests;
+#[cfg(test)]
+mod fight_tests;
+#[cfg(test)]
+mod map_tests;
+#[cfg(test)]
+mod route_tests;
 #[cfg(test)]
 mod tests;

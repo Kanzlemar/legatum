@@ -1,13 +1,13 @@
 //! A funded, local campaign for shipped Hard. All evidence comes from PlayerView.
 //! Observed troop positions and city damage provide continuity without hidden state.
 use crate::{analysis::threat_power, scripted::Planner};
-use legatum_core::{Faction, Order, TeamId, UnitKind, path::find_path, view::CityView};
+use legatum_core::{Faction, Order, TeamId, UnitKind, path::find_path_by_index, view::CityView};
 
 impl Planner<'_> {
     pub(crate) fn conquest_city(&self) -> Option<&CityView> {
         let id = *self
             .conquest_city
-            .get_or_init(|| self.choose_conquest_city(self.decisions.stale_nominee > 0));
+            .get_or_init(|| self.choose_conquest_city(true));
         self.view().cities.iter().find(|c| Some(c.id) == id)
     }
 
@@ -82,6 +82,7 @@ impl Planner<'_> {
         }
         // find_path reads only the map's geometry; costs come from the closure.
         let map = self.movement_map();
+        let entry = v.entry_table(v.me, legatum_core::UnitKind::Spearman);
         let front = self.active_front();
         let strike_radius = self.decisions.lone_city_strike_radius;
         let nearby_open_byzantium = self.decisions.lone_city_strike > 0
@@ -143,10 +144,10 @@ impl Planner<'_> {
                 continue;
             }
             // Only this prospective enemy's borders open; third parties and fog remain real.
-            let path = find_path(map, home.pos, c.pos, |h| {
-                let tile = v.tile(h)?;
+            let path = find_path_by_index(map, home.pos, c.pos, |_, bi| {
+                let tile = &v.tiles[bi];
                 (tile.explored
-                    && (v.passage_allowed(v.me, legatum_core::UnitKind::Spearman, tile.owner)
+                    && (entry.can_enter(v, tile.owner)
                         || tile.owner.is_some_and(|p| v.same_team(p, c.owner))))
                 .then(|| tile.move_cost())
                 .flatten()
@@ -187,7 +188,7 @@ impl Planner<'_> {
             } else {
                 (0, 0)
             };
-            let celt_sack = self.faction == Faction::Celts && self.decisions.celt_sack_target > 0;
+            let celt_sack = self.faction == Faction::Celts;
             let sack_div = if celt_sack { 2 } else { 4 };
             let wounded = if c.visible && c.hp < c.max_hp {
                 self.decisions.conquest_wounded_bonus
@@ -258,28 +259,24 @@ impl Planner<'_> {
         best.map(|(_, _, _, id)| id)
     }
 
-    /// Gene `value_first_target` is on for this faction.
-    /// Gene `roman_finish_siege`: Rome has a campaign under way. The siege's own XP promotes
+    /// Rome has a campaign under way. The siege's own XP promotes
     /// its units, and that first veteran must not close the one-city gate on the city they
     /// are about to take.
     fn roman_campaign_live(&self) -> bool {
-        self.decisions.roman_finish_siege > 0
-            && (self.campaigns.active.is_some()
-                || matches!(
-                    self.routed_plan().map(|p| &p.kind),
-                    Some(crate::plan::PlanKind::Campaign { .. })
-                ))
+        self.campaigns.active.is_some()
+            || matches!(
+                self.routed_plan().map(|p| &p.kind),
+                Some(crate::plan::PlanKind::Campaign { .. })
+            )
     }
 
-    /// Own cities needed before a conquest city is nominated. Gene `roman_early_war`: Rome
+    /// Own cities needed before a conquest city is nominated. Rome
     /// founds only with veterans, and its surest first promotions are a war; without a
     /// veteran in hand, its first city is enough (owner, 2026-11-21: the rule "forces you
     /// into early war").
     fn conquest_min_cities(&self) -> i32 {
         let needed = self.decisions.conquest_min_cities;
         if self.faction == Faction::Rome
-            && self.decisions.roman_founders > 0
-            && self.decisions.roman_early_war > 0
             && (!self.ctx.own_units.iter().any(|u| {
                 u.level >= 1
                     && legatum_core::data::unit_class(u.kind)
@@ -292,6 +289,7 @@ impl Planner<'_> {
         }
     }
 
+    /// Gene `value_first_target` is on for this faction.
     pub(crate) fn value_first_target(&self) -> bool {
         match self.decisions.value_first_target {
             1 => self.faction == Faction::Sparta,
@@ -361,7 +359,7 @@ impl Planner<'_> {
                 .iter()
                 .any(|c| !c.owner.is_barbarian() && near_home(c.pos))
             || self.ctx.own_cities.iter().any(|home| {
-                home.pos.within(6).into_iter().any(|h| {
+                home.pos.within_iter(6).any(|h| {
                     v.tile(h).is_some_and(|t| {
                         t.explored
                             && t.owner
@@ -486,13 +484,6 @@ mod tests {
             _ => None,
         });
         assert!(to.is_some_and(|h| h.distance(off(11, 6)) <= legatum_core::data::UNIT_SIGHT));
-
-        let mut old = hard(&v);
-        old.campaigns.city_seen.insert(CityId(3), 44);
-        old.decisions.stale_nominee = 0;
-        assert_eq!(old.conquest_city().map(|c| c.id), Some(CityId(3)));
-        old.refresh_stale_nominee();
-        assert!(old.orders.is_empty());
     }
 
     #[test]
@@ -798,10 +789,10 @@ mod tests {
         assert!(hard(&v).conquest_city().is_none());
     }
 
-    /// Gene `roman_early_war`: Rome with one city and no veteran names a conquest city (its
-    /// second city needs a veteran, and a war is the surest first promotion); with the gene
-    /// off, or a veteran in hand and no campaign under way, it keeps the shared two-city gate.
-    /// Gene `roman_finish_siege`: a campaign's own promotions do not close the gate.
+    /// Rome with one city and no veteran names a conquest city (its second city needs a
+    /// veteran, and a war is the surest first promotion); with a veteran in hand and no
+    /// campaign under way, it keeps the shared two-city gate. A campaign's own promotions do
+    /// not close the gate.
     #[test]
     fn a_one_city_rome_without_a_veteran_names_a_conquest_city() {
         let mut v = ViewBuilder::new(32, 20)
@@ -826,13 +817,10 @@ mod tests {
                 war_id: Some(1),
                 declarers: vec![v.team],
             });
-        let rome = |v: &PlayerView, early_war: i32, campaign: bool| {
+        let rome = |v: &PlayerView, campaign: bool| {
             let mut p = hard(v);
             p.decisions = crate::DecisionParams::builtin_for(Faction::Rome);
             p.decisions.conquest_min_cities = 2;
-            p.decisions.roman_founders = 1;
-            p.decisions.roman_early_war = early_war;
-            p.decisions.roman_finish_siege = 1;
             if campaign {
                 p.campaigns.active = Some(crate::campaign::Campaign {
                     target: CityId(3),
@@ -841,18 +829,18 @@ mod tests {
                     deadline: None,
                     expected_value: 100,
                     target_was_unwalled: true,
+                    target_owner: None,
                 });
             }
             p.conquest_city().map(|c| c.id)
         };
-        assert_eq!(rome(&v, 1, false), Some(CityId(3)));
-        assert_eq!(rome(&v, 0, false), None);
+        assert_eq!(rome(&v, false), Some(CityId(3)));
         v.units.iter_mut().find(|u| u.id.0 == 11).unwrap().level = 1;
         // With no campaign under way, a veteran in hand founds the second city first.
-        assert_eq!(rome(&v, 1, false), None);
-        // Gene `roman_finish_siege`: a promotion earned mid-campaign keeps the target named
+        assert_eq!(rome(&v, false), None);
+        // A promotion earned mid-campaign keeps the target named
         // (the owner's Laurion siege: the first veteran closed the gate on a falling city).
-        assert_eq!(rome(&v, 1, true), Some(CityId(3)));
+        assert_eq!(rome(&v, true), Some(CityId(3)));
     }
 
     #[test]

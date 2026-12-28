@@ -4,10 +4,11 @@ import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RemoteClient } from '../remote';
 import { WasmClient } from '../wasmClient';
 import { useGame } from '../store';
 import { AirWing } from './AirWing';
-import { settleHealing } from '../airWing';
+import { settleHealing, withoutAsk } from '../airWing';
 import { handleAircraftKey, handleGameKey } from '../screens/gameKeyHandler';
 import { describeOrder } from '../orders';
 import { coreFixture } from '../test/coreFixture';
@@ -125,7 +126,7 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     const rows = [...container.querySelectorAll<HTMLButtonElement>('.air-target')];
     expect(rows.length).toBeGreaterThan(0);
     expect(rows[0].textContent).toMatch(/Destroys it|Drops it to 0 health|−\d+ Walls|−\d+ (city )?health/);
-    const spearman = rows.find((r) => /^Spearman · Byzantium\d+ tiles/.test(r.textContent ?? ''));
+    const spearman = rows.find((r) => /^Spearman ·\u00a0Byzantium\d+ tiles/.test(r.textContent ?? ''));
     expect(spearman).toBeDefined();
     act(() => spearman!.click());
     const orders = useGame.getState().orders[0];
@@ -168,18 +169,20 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     expect(card(900).textContent).toContain('Recon unavailable: the game is over.');
   });
 
-  it('a Fighter with an enemy in reach asks: strike, or stay on guard to intercept (the job is on the card)', () => {
+  it('a Fighter with an enemy in reach asks: strike, or establish air superiority (the job is on the card)', () => {
     render(undefined, 901);
     const fighter = card(901);
     expect(fighter.getAttribute('data-air-state')).toBe('ready');
     expect(fighter.textContent).toMatch(/\d+ targets? within 5 tiles/);
-    expect(fighter.textContent).toContain('stay on guard to intercept');
-    expect([...fighter.querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Strike…S', 'Recon…A', 'Stay on guardF', 'HealH', 'Rebase…R', 'Disband']);
-    // Staying on guard answers it for this turn.
-    act(() => button(/Stay on guard/, fighter).click());
+    expect(fighter.textContent).toContain('establish air superiority');
+    expect([...fighter.querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Strike…S', 'Recon…A', 'Air superiorityF', 'HealH', 'Rebase…R', 'Disband']);
+    // The standing posture persists even with targets in range.
+    act(() => button(/Air superiority/, fighter).click());
     expect(card(901).getAttribute('data-air-state')).toBe('guard');
-    expect(card(901).textContent).toContain('On guard: covers 5 tiles around Waypost Seven');
-    expect(card(901).textContent).toContain('On guard: it intercepts enemy air strikes');
+    expect(card(901).textContent).toContain('Air superiority: covers 5 tiles around Waypost Seven');
+    expect(card(901).textContent).toContain('Fighters duel one-on-one over raids');
+    expect(useGame.getState().airHeld[0].asleep).toEqual([901]);
+    expect(useGame.getState().airHeld[0].planes).toEqual([]);
     // A strike order says it used the turn.
     act(() => button(/^Strike/, card(901)).click());
     const row = container.querySelector<HTMLButtonElement>('.air-target')!;
@@ -188,7 +191,7 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     expect(card(901).textContent).toContain('Striking this turn, so it will not intercept');
   });
 
-  it('a Fighter with nothing in reach still offers Stay on guard and Wait for target', () => {
+  it('a Fighter with nothing in reach still offers Air superiority and Wait for target', () => {
     render(quiet, 901);
     const fighter = card(901);
     expect(fighter.getAttribute('data-air-state')).toBe('guard');
@@ -197,13 +200,21 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     expect(fighter.textContent).toContain('No enemy unit or city is visible within 5 tiles');
     expect(fighter.textContent).not.toContain('or rebase it');
     // The fixture has one city, so Rebase explains why it is unavailable.
-    expect([...fighter.querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Recon…A', 'Stay on guardF', 'HealH', 'Skip this turnSpace', 'Rebase…R', 'Disband']);
+    expect([...fighter.querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Recon…A', 'Air superiorityF', 'HealH', 'Skip this turnSpace', 'Rebase…R', 'Disband']);
     expect(button(/^Rebase/, fighter).disabled).toBe(true);
     expect(fighter.textContent).toContain('Rebase unavailable: no other city');
-    act(() => button(/^Stay on guard/, fighter).click());
-    expect(card(901).textContent).toContain('Waiting on guard');
-    expect([...card(901).querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Recon…A', 'WakeF', 'HealH', 'Rebase…R', 'Disband']);
+    act(() => button(/^Air superiority/, fighter).click());
+    expect(card(901).textContent).toContain('Air superiority');
+    expect([...card(901).querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Recon…A', 'Air superiorityF', 'HealH', 'Rebase…R', 'Disband']);
     expect(useGame.getState().airHeld[0].asleep).toEqual([901]);
+  });
+
+  it('a Fighter can leave Heal for air superiority even with a target in range', () => {
+    render(undefined, 901);
+    act(() => button(/^Heal/, card(901)).click());
+    expect(card(901).textContent).toContain('Cannot fight while healing');
+    act(() => button(/^Air superiority/, card(901)).click());
+    expect(useGame.getState().airHeld[0]).toMatchObject({ asleep: [901], healing: [] });
   });
 
   it('a Bomber with no target says why', () => {
@@ -211,9 +222,8 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     const bomber = card(900);
     expect(bomber.getAttribute('data-air-state')).toBe('idle');
     expect(bomber.querySelector('.up-status')?.textContent).toBe('Needs orders · no targets within 8 tiles');
-    expect(bomber.textContent).toContain('Wait for a target, or skip this turn.');
-    expect(bomber.textContent).not.toMatch(/rebase it/i);
-    expect(bomber.textContent).toContain('No enemy unit or city is visible within 8 tiles of Waypost Seven');
+    // Only the reason: the buttons above it already say Wait, Skip and Rebase (#2805).
+    expect(bomber.querySelector('.up-hints')?.textContent).toMatch(/^No enemy unit or city is visible within 8 tiles of Waypost Seven\.$/);
     expect([...bomber.querySelectorAll('button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Recon…A', 'Wait for targetF', 'Skip this turnSpace', 'Rebase…R', 'Disband']);
     // A card with nothing to strike still shows the next action: Wait is the one primary (8.9.6 UI review).
     expect(button(/^Wait for target/, bomber).classList.contains('primary')).toBe(true);
@@ -323,14 +333,28 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     expect(skip.querySelector('.action-check')).not.toBeNull();
   });
 
+  it('once an online connection is over no order is filled, because the banner holds the primary; while it retries, one still is', () => {
+    const { view } = render();
+    const net = { status: { mode: 'server' as const, has_game: true, turn: view.turn, seats: [], is_local: false }, seats: [], mySeat: 0, conn: 'reconnecting' as const };
+    act(() => useGame.setState({ client: new RemoteClient(0, 'Ana'), net }));
+    expect(card(900).querySelectorAll('button.primary')).toHaveLength(1);
+    act(() => useGame.setState({ net: { ...net, conn: 'closed' } }));
+    expect(card(900).querySelectorAll('button.primary')).toHaveLength(0);
+    expect(button(/^Strike/, card(900))).toBeTruthy();
+    // Nothing can be sent, so nothing asks for orders; what else the status said stays.
+    expect(container.textContent).not.toMatch(/needs orders/i);
+    expect(card(900).querySelector('.up-status')!.className).toContain('standing');
+    expect([withoutAsk('Needs orders · no targets within 8 tiles'), withoutAsk('Healed to full · needs orders')]).toEqual(['No targets within 8 tiles', 'Healed to full']);
+  });
+
   it('marks each strike target with the real relation: War, Peace, Alliance, and a War declared this turn', () => {
     const rows = (state?: 'Peace' | 'Alliance' | 'War', declare = false) => {
       act(() => root.render(<></>));
       const { view: shown } = render((view) => {
         if (!state) return;
         const enemy = view.players.find((p) => p.id !== view.me)!;
-        // A surprise War on a Peace takes effect this turn (the declaration's action says so).
-        const actions = declare ? [{ order: { type: 'DeclareWar', against: enemy.team, breach: false }, effective_turn: view.turn, cost: 0 }] : [];
+        // A surprise War on a Peace takes effect this turn, War on an ally next turn (the declaration's action says so).
+        const actions = state !== 'War' ? [{ order: { type: 'DeclareWar', against: enemy.team, breach: false }, effective_turn: view.turn + (state === 'Alliance' ? 1 : 0), cost: 0 }] : [];
         view.diplomacy = { ...view.diplomacy, legacy: false, actions, relations: [{ a: view.team, b: enemy.team, state }] } as typeof view.diplomacy;
       });
       const enemyTeam = shown.players.find((p) => p.id !== shown.me)!.team;
@@ -344,7 +368,8 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
     for (const r of peace) { expect(r.dataset.relation).toBe('Peace'); expect(r.classList.contains('at-peace')).toBe(true); expect(r.textContent).toContain('Declare War and strike'); }
     const ally = rows('Alliance');
     expect(ally.length).toBeGreaterThan(0);
-    for (const r of ally) { expect(r.dataset.relation).toBe('Alliance'); expect(r.querySelector('.empire-relation')?.textContent).toBe('Alliance'); }
+    for (const r of ally) { expect(r.dataset.relation).toBe('Alliance'); expect(r.querySelector('.empire-relation')?.textContent).toBe('Alliance'); expect(r.textContent).toContain('Declare War, strike next turn'); }
+    for (const r of rows('Alliance', true)) { expect(r.dataset.relation).toBe('Alliance'); expect(r.textContent).toContain('War starts next turn'); }
     const declared = rows('Peace', true);
     expect(declared.length).toBeGreaterThan(0);
     for (const r of declared) { expect(r.dataset.relation).toBe('War'); expect(r.classList.contains('at-war')).toBe(true); }
@@ -353,25 +378,26 @@ describe.skipIf(!available)('the air wing of a city, on the Rust engine', () => 
   it('a Fighter with only an at-Peace rival in reach keeps Strike as the primary and says why there is no target', () => {
     render((view) => {
       const enemy = view.players.find((p) => p.id !== view.me)!;
-      view.diplomacy = { ...view.diplomacy, legacy: false, relations: [{ a: view.team, b: enemy.team, state: 'Peace' }] } as typeof view.diplomacy;
+      view.diplomacy = { ...view.diplomacy, legacy: false, relations: [{ a: view.team, b: enemy.team, state: 'Peace' }],
+        actions: [{ order: { type: 'DeclareWar', against: enemy.team, breach: false }, effective_turn: view.turn, cost: 0, betrayal: false }] } as unknown as typeof view.diplomacy;
     }, 901);
     const fighter = card(901);
     expect(fighter.getAttribute('data-air-state')).toBe('guard');
     expect(button(/^Strike/, fighter).classList.contains('primary')).toBe(true);
-    expect(fighter.querySelector('.up-hints')?.textContent).toMatch(/within reach, but at Peace: declare War to strike/);
-    expect(fighter.querySelector('.up-hints')?.textContent).toContain('Stay on guard to intercept enemy air strikes');
+    expect(fighter.querySelector('.up-hints')?.textContent).toMatch(/within reach: declare War to strike/);
+    expect(fighter.querySelector('.up-hints')?.textContent).toContain('Fighters duel one-on-one over raids');
     expect(fighter.querySelector('.up-hints')?.textContent).not.toContain('Nothing to strike');
     // While a picker is the decision, nothing is primary but the button that opened it.
     act(() => useGame.getState().set({ air: { plane: 901, what: 'rebase', hover: null } }));
     expect(container.querySelector('.act.primary')).toBeNull();
   });
 
-  it('shows Strength from the engine data, and a held Fighter keeps Stay on guard as its active button', () => {
+  it('shows Strength from the engine data, and a held Fighter keeps Air superiority as its active button', () => {
     render(undefined, 901);
     const stats = [...container.querySelectorAll('.up-stat')].map((stat) => stat.textContent);
     expect(stats.find((t) => t?.startsWith('Strength'))).toMatch(/^Strength\d+$/);
-    act(() => button(/^Stay on guard/, card(901)).click());
-    const guard = button(/^Stay on guard/, card(901));
+    act(() => button(/^Air superiority/, card(901)).click());
+    const guard = button(/^Air superiority/, card(901));
     expect(guard.getAttribute('aria-pressed')).toBe('true');
     expect(guard.querySelector('.action-check')).not.toBeNull();
     expect(button(/^Skip this turn/, card(901))).toBeUndefined();

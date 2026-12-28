@@ -29,10 +29,9 @@ use legatum_core::types::{PlayerId, UnitKind};
 use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use crate::camera::Camera;
-use crate::noise::js_round;
 use crate::pieces::ink::{Align, Baseline, Ink, Pen, atlas};
-use crate::pieces::layout::{FAR_HEX_PX, HEX_SIZE};
-use crate::pieces::{CssCamera, Seats};
+use crate::pieces::layout::{CUE_LIFT, FAR_HEX_PX, HEX_SIZE};
+use crate::pieces::{CssCamera, Seats, figure_size};
 use crate::terrain::art::TerrainArt;
 use crate::{files, work};
 use brush::Brush;
@@ -247,12 +246,13 @@ impl Fx<'_> {
         self.brush.painted(&pm, origin, self.art.dpr, at, alpha);
     }
 
-    /// A damage cue over its hex.
+    /// A damage cue where the map has placed it, or over its bare tile.
     fn cue(&mut self, c: &Cue) {
-        let px = js_round((self.hex_px * 0.5).clamp(12.0, 18.0));
+        let px = figure_size(self.hex_px);
         let ink = match c.tone {
             Tone::Bad => SPARK,
             Tone::Good => GOOD,
+            Tone::Neutral => atlas::INK,
         };
         let key = format!("c|{}|{px}|{}", c.text, ink.key());
         let Some((pm, origin)) = self.art.painted(key, |art, dpr| {
@@ -267,8 +267,11 @@ impl Fx<'_> {
         }) else {
             return;
         };
-        let p = self.brush.screen(world(c.hex));
-        let at = Pt::new(p.x, p.y - self.hex_px * 0.95 - c.rise);
+        let p = c.spot.unwrap_or_else(|| {
+            let p = self.brush.screen(world(c.hex));
+            Pt::new(p.x, p.y - self.hex_px * CUE_LIFT)
+        });
+        let at = Pt::new(p.x, p.y - c.rise);
         self.brush.painted(&pm, origin, self.art.dpr, at, c.alpha);
     }
 
@@ -429,6 +432,19 @@ impl Effects {
         h: f32,
     ) -> FxFrame {
         self.collect(false);
+        if !camera.zoom.is_finite()
+            || camera.zoom <= 0.0
+            || !w.is_finite()
+            || w <= 0.0
+            || !h.is_finite()
+            || h <= 0.0
+            || !camera.center[0].is_finite()
+            || !camera.center[1].is_finite()
+            || !self.art.dpr.is_finite()
+            || self.art.dpr <= 0.0
+        {
+            return FxFrame::default();
+        }
         let cam = CssCamera::of(camera, self.art.dpr, w, h);
         let hex_px = HEX_SIZE * cam.zoom;
         let mut brush = Brush::new(cam, self.art.sheet.clone());

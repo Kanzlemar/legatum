@@ -5,12 +5,15 @@ import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { resetAccountStateForTest, setAccountsUrlForTest } from '../../platform/accounts';
+import { findImportableLocalSave, importLocalSaveToAccount, refreshCloudSaves, resetAccountStateForTest, setAccountsUrlForTest } from '../../platform/accounts';
 import { resetAutosaveStoreForTests, writeAutosave } from '../../platform/autosaveStore';
+import { settled } from '../../test/settled';
 import { AccountPage } from './AccountPage';
+import { SettingsPage } from './SettingsPage';
 
 let root: Root, host: HTMLDivElement;
 const original = globalThis.fetch;
+// Time for something that must not happen. To wait for something that must, use `settled`.
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
 const setVal = (el: HTMLInputElement, value: string) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
@@ -69,14 +72,17 @@ it('signs in by email and code, lists the synced games as rows, and deletes a sy
 
   await act(async () => setVal(host.querySelector('#m-account-email')!, 'sam@example.com'));
   await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-  await flush();
-  expect(host.querySelector('[data-testid="dev-code-hint"]')!.textContent).toContain('654321');
+  await settled(() => expect(host.querySelector('[data-testid="dev-code-hint"]')?.textContent).toContain('654321'));
   expect(button('Change email')).toBeTruthy();
+  // So does the code step.
+  expect(document.activeElement?.id).toBe('m-account-code');
   await act(async () => setVal(host.querySelector('#m-account-code')!, '654 321'));
   await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-  await flush();
+  await settled(() => expect(host.querySelector('[data-testid="cloud-saves-list"]')).toBeTruthy());
 
   expect(page.querySelector('h1')!.textContent).toBe('Account');
+  // The code field is gone, so the focus moves to a button that stays.
+  expect(document.activeElement).toBe(button('Refresh'));
   expect(host.querySelector('[data-testid="account-email"]')!.textContent).toBe('sam@example.com');
   const list = host.querySelector('[data-testid="cloud-saves-list"]')!;
   expect(list.textContent).toContain('Athens');
@@ -96,7 +102,7 @@ it('signs in by email and code, lists the synced games as rows, and deletes a sy
   expect(removed).not.toHaveBeenCalled();
   await pastGuard();
   await act(async () => x.click());
-  await flush();
+  await settled(() => expect(host.querySelector('[data-testid="cloud-saves-list"]')).toBeNull());
   expect(removed).toHaveBeenCalledOnce();
   // Nothing in the signed-in page is filled: no action is the next one.
   expect(page.querySelectorAll('.m-go, [data-primary-action]')).toHaveLength(0);
@@ -109,12 +115,67 @@ it('signs in by email and code, lists the synced games as rows, and deletes a sy
   expect(deleted).not.toHaveBeenCalled();
   await pastGuard();
   await act(async () => del.click());
-  await flush();
-  expect(deleted).toHaveBeenCalledOnce();
+  await settled(() => expect(deleted).toHaveBeenCalledOnce());
 
   // Back closes it.
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="page-back"]')!.click());
   expect(onClose).toHaveBeenCalled();
+});
+
+it('shows again when a second Back closes it while a code is on its way', async () => {
+  globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+  const onClose = vi.fn();
+  await act(async () => root.render(<AccountPage onClose={onClose} />));
+  const page = host.querySelector('dialog')!;
+  const forceClose = () => act(async () => { page.removeAttribute('open'); page.dispatchEvent(new Event('close')); });
+  const email = host.querySelector<HTMLInputElement>('#m-account-email')!;
+  await act(async () => setVal(email, 'sam@example.com'));
+  await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  // Read-only, never disabled: a disabled field drops the focus.
+  expect([email.readOnly, email.disabled]).toEqual([true, false]);
+  // Chrome gives a page it shows again to its first button, Back.
+  const showModal = vi.spyOn(page, 'showModal').mockImplementation(() => { page.setAttribute('open', ''); host.querySelector<HTMLElement>('.m-back')!.focus(); });
+  email.focus();
+  await forceClose();
+  expect(page.open).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(showModal).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(email);
+  // The button that sent the form is off while it waits: nothing is focused, however often the page is shown again.
+  const send = button('Sending…');
+  send.disabled = false;
+  send.focus();
+  send.disabled = true;
+  await forceClose();
+  await forceClose();
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('puts the keyboard back on a synced game whose download failed', async () => {
+  localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'f'.repeat(64), account: { id: 'acc-1', email: 'player@example.com' } }));
+  resetAccountStateForTest();
+  const save = (campaignId: string, faction: string) => ({ campaignId, turn: 18, savedAt: '2026-12-13T12:00:00.000Z', label: 'Player', faction, rulesVersion: 148, sizeBytes: 1024, updatedAt: 1 });
+  let answer!: (r: Response) => void;
+  globalThis.fetch = vi.fn((input: RequestInfo | URL) => (
+    String(input).endsWith('/v1/saves') ? Promise.resolve(Response.json({ saves: [save('camp-1', 'Athens'), save('camp-2', 'Rome')] })) : new Promise<Response>((r) => { answer = r; })
+  )) as unknown as typeof fetch;
+  await act(async () => root.render(<AccountPage onClose={() => {}} />));
+  const row = () => host.querySelector<HTMLButtonElement>('[aria-label="Continue Rome, turn 18"]')!;
+  await settled(() => expect(row()).toBeTruthy());
+  // Continue puts away the × question: that button is off while the game loads.
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove Rome"]')!.click());
+  expect(host.querySelector('.m-save.armed')).toBeTruthy();
+  await act(async () => row().click());
+  expect(host.querySelector('.m-save.armed')).toBeNull();
+  expect(row().disabled).toBe(true);
+  // Only the game being opened is marked, so it alone keeps its full strength (turnPages.css).
+  expect([...host.querySelectorAll('.m-save-go.loading')]).toEqual([row()]);
+  // A browser takes the focus from the row while it is off; happy-dom doesn't.
+  (document.activeElement as HTMLElement).blur();
+  await act(async () => answer(new Response('', { status: 500 })));
+  await settled(() => expect(row().disabled).toBe(false));
+  expect(document.activeElement).toBe(row());
+  expect(host.querySelector('.m-save-go.loading')).toBeNull();
 });
 
 it('names the peoples of a game only this phone has, and says when the list of synced games did not load', async () => {
@@ -126,14 +187,109 @@ it('names the peoples of a game only this phone has, and says when the list of s
   let status = 503;
   globalThis.fetch = vi.fn(async () => Response.json({ saves: [] }, { status })) as unknown as typeof fetch;
   await act(async () => root.render(<AccountPage onClose={vi.fn()} />));
-  await flush();
-  expect(host.querySelector('[data-testid="import-local-save"] small')!.textContent).toBe('Rome, Egypt +1 · not synced yet');
-  expect(host.textContent).toContain('Could not load your synced games. Tap Refresh to try again.');
+  await settled(() => expect(host.querySelector('[data-testid="import-local-save"] small')?.textContent).toBe('Rome, Egypt +1 · not synced'));
+  await settled(() => expect(host.textContent).toContain('Could not load your synced games. Tap Refresh to try again.'));
   status = 200;
   await act(async () => button('Refresh').click());
-  await flush();
+  await settled(() => expect(host.textContent).not.toMatch(/Could not load|Looking for/));
   // The game waiting to sync says enough: no "none yet" over it.
-  expect(host.textContent).not.toContain('Could not load');
   expect(host.textContent).not.toContain('No synced games yet');
   expect(host.querySelector('[data-testid="import-local-save"]')).toBeTruthy();
+});
+
+it('says on Settings that a game only this phone has is not synced, until it is', async () => {
+  localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'c'.repeat(64), account: { id: 'acc-1', email: 'player@example.com' } }));
+  resetAccountStateForTest();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  resetAutosaveStoreForTests();
+  await writeAutosave({ campaign: 'camp-local', turn: 7, savedAt: '2026-12-13T12:00:00.000Z', label: 'Player', faction: 'Rome', text: '{}' });
+  const save = { campaignId: 'camp-local', revision: 1, turn: 7, savedAt: '2026-12-13T12:00:00.000Z', label: 'Player', faction: 'Rome', rulesVersion: 148, sizeBytes: 2, updatedAt: 1 };
+  globalThis.fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+    Response.json(init?.method === 'PUT' ? { save } : { saves: [] })) as unknown as typeof fetch;
+  await act(async () => root.render(<SettingsPage onClose={vi.fn()} onAccount={vi.fn()} />));
+  const line = () => host.querySelector('[data-testid="settings-account"] small')?.textContent;
+  await settled(() => expect(line()).toBe('1 game not synced'));
+  await act(async () => { await importLocalSaveToAccount((await findImportableLocalSave())!); });
+  await settled(() => expect(line()).toBe('Your games are kept across devices'));
+});
+
+it('disables Sync, Delete account, and Refresh during resume while keeping Sign out available, and resets two-tap confirmations on session change', async () => {
+  const signInPhone = () => {
+    localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'f'.repeat(64), account: { id: 'acc-1', email: 'player@example.com' } }));
+    resetAccountStateForTest();
+  };
+  signInPhone();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  resetAutosaveStoreForTests();
+  await writeAutosave({ campaign: 'camp-local', turn: 7, savedAt: '2026-12-13T12:00:00.000Z', label: 'Player', faction: 'Rome', text: '{}' });
+  const save = { campaignId: 'camp-1', revision: 1, turn: 18, savedAt: '2026-12-13T12:00:00.000Z', label: 'Player', faction: 'Athens', rulesVersion: 148, sizeBytes: 1024, updatedAt: 1 };
+  let getCount = 0;
+  let expireGet = false;
+  let answerDownload!: (r: Response) => void;
+  globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/saves')) {
+      getCount++;
+      return Promise.resolve(expireGet ? new Response('unauthorized', { status: 401 }) : Response.json({ saves: [save] }));
+    }
+    if (url.endsWith('/v1/auth/sign-out')) return Promise.resolve(Response.json({ ok: true }));
+    return new Promise<Response>((r) => { answerDownload = r; });
+  }) as unknown as typeof fetch;
+
+  await act(async () => root.render(<AccountPage onClose={vi.fn()} />));
+  const continueRow = () => host.querySelector<HTMLButtonElement>('[aria-label="Continue Athens, turn 18"]')!;
+  const syncBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="import-local-save"] button')!;
+  const delBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="account-delete"]')!;
+  const signOutBtn = () => button('Sign out');
+  const refreshBtn = () => button('Refresh');
+
+  await settled(() => expect(continueRow()).toBeTruthy());
+  await settled(() => expect(syncBtn()).toBeTruthy());
+  await settled(() => expect(refreshBtn().getAttribute('aria-disabled')).toBe('false'));
+
+  // Arm both Delete account and × across session changes to ensure both two-tap states reset on session loss.
+  await act(async () => delBtn().click());
+  expect(delBtn().textContent).toContain('Tap again to delete your account');
+  expireGet = true;
+  await act(async () => { await refreshCloudSaves(); });
+  await settled(() => expect(host.querySelector('#m-account-email')).toBeTruthy());
+
+  expireGet = false;
+  await act(async () => signInPhone());
+  await settled(() => expect(continueRow()).toBeTruthy());
+  expect(delBtn().textContent).not.toContain('Tap again to delete your account');
+  expect(host.querySelector('.m-save.armed')).toBeNull();
+
+  // Arm × and lose session -> × must also be disarmed when signing back in.
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cloud-save-remove"]')!.click());
+  expect(host.querySelector('.m-save.armed')).toBeTruthy();
+  expireGet = true;
+  await act(async () => { await refreshCloudSaves(); });
+  await settled(() => expect(host.querySelector('#m-account-email')).toBeTruthy());
+  expireGet = false;
+  await act(async () => signInPhone());
+  await settled(() => expect(continueRow()).toBeTruthy());
+  await settled(() => expect(syncBtn()).toBeTruthy());
+  expect(host.querySelector('.m-save.armed')).toBeNull();
+
+  // Start resuming a cloud save: Sync, Delete account, Continue, ×, and manual Refresh must all be disabled/guarded,
+  // while Sign out stays enabled so the player can escape a stalled download.
+  await act(async () => continueRow().click());
+  expect(syncBtn().disabled).toBe(true);
+  expect(delBtn().disabled).toBe(true);
+  expect(continueRow().disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="cloud-save-remove"]')!.disabled).toBe(true);
+  expect(refreshBtn().getAttribute('aria-disabled')).toBe('true');
+  expect(signOutBtn().disabled).toBe(false);
+
+  const getsBeforeRefresh = getCount;
+  await act(async () => refreshBtn().click());
+  expect(getCount).toBe(getsBeforeRefresh);
+
+  // Sign out works immediately while the download is still stalled.
+  await act(async () => signOutBtn().click());
+  await settled(() => expect(host.querySelector('#m-account-email')).toBeTruthy());
+  await act(async () => answerDownload(new Response('', { status: 500 })));
+  await flush();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 });

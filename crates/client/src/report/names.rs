@@ -5,21 +5,12 @@ use crate::diplomacy::{empire_name, unmet_team};
 use crate::founding::empire_of_player;
 use crate::pickers::item_name;
 use legatum_core::data::{MAX_WALL_UPGRADES, WALL_UPGRADE_BONUS_PERCENT};
-use legatum_core::resources::{self, Resource};
+pub use legatum_core::diplomacy::possessive_of;
 use legatum_core::{
     BuildingKind, CityId, Faction, Hex, PlayerId, ProductionItem, TeamId, UnitId, UnitKind,
 };
 
 pub const UNKNOWN_EMPIRE: &str = "an unknown empire";
-
-/// TS `possessiveOf`: "Mongols'", "Sparta's".
-pub fn possessive_of(name: &str) -> String {
-    if name.ends_with('s') {
-        format!("{name}'")
-    } else {
-        format!("{name}'s")
-    }
-}
 
 pub fn cap(text: &str) -> String {
     let mut c = text.chars();
@@ -116,8 +107,22 @@ pub fn age_name(era: &str) -> String {
     }
 }
 
-/// TS `withThe`: the peoples named in the plural take an article mid-sentence.
+/// TS `withThe`: the peoples named in the plural take an article mid-sentence. A team of two, "Mongols & Rome",
+/// reads "the Mongols and Rome".
 pub fn with_the(name: &str) -> String {
+    let empire = |n: &str| {
+        Faction::ALL
+            .iter()
+            .any(|f| n.split(" · ").next() == Some(legatum_core::data::faction_name(*f)))
+    };
+    let team: Vec<&str> = name.split(" & ").collect();
+    if let [first @ .., last] = &team[..]
+        && !first.is_empty()
+        && team.iter().all(|n| empire(n))
+    {
+        let first: Vec<String> = first.iter().map(|n| with_the(n)).collect();
+        return format!("{} and {}", first.join(", "), with_the(last));
+    }
     match name.split(" · ").next() {
         // `PEOPLE_NAME`'s values that are also empire names.
         Some("Mongols" | "Aztecs" | "Celts" | "Inca") => format!("the {name}"),
@@ -152,31 +157,6 @@ pub fn building_item(building: BuildingKind, faction: Option<Faction>) -> String
     item_name(&ProductionItem::Building { building }, faction)
 }
 
-/// TS `fixClause`: how to get more of a resource.
-pub fn fix_clause(r: Resource, any: bool, faction: Option<Faction>) -> String {
-    let name = resources::name(r);
-    let works = legatum_core::improvements::name(legatum_core::improvements::kind_for(r), false);
-    let works = if works.ends_with('s') {
-        works.to_string()
-    } else {
-        with_article(works)
-    };
-    let supply = resources::SUPPLY_PER_MINE
-        * if faction == Some(Faction::Germany) {
-            2
-        } else {
-            1
-        };
-    let deposit = if any {
-        format!("another {name}")
-    } else {
-        with_article(name)
-    };
-    format!(
-        "Bring {deposit} deposit inside your borders, or build {works} on one for +{supply} {name}."
-    )
-}
-
 impl Ctx<'_> {
     /// One player's empire, "Barbarians", or an unknown empire (TS `ctx.empireOf`).
     pub fn empire_of(&self, p: PlayerId) -> String {
@@ -195,21 +175,21 @@ impl Ctx<'_> {
         }
     }
 
-    /// "You" or the empire.
+    /// "You", or the empire as a sentence names it: "the Celts", "Sparta".
     pub fn who(&self, p: PlayerId) -> String {
-        if p == self.me() {
+        if self.is_me(p) {
             "You".into()
         } else {
-            self.empire_of(p)
+            with_the(&self.empire_of(p))
         }
     }
 
     /// The same as an object ("from you").
     pub fn whom(&self, p: PlayerId) -> String {
-        if p == self.me() {
+        if self.is_me(p) {
             "you".into()
         } else {
-            self.empire_of(p)
+            with_the(&self.empire_of(p))
         }
     }
 
@@ -217,24 +197,29 @@ impl Ctx<'_> {
     pub fn possessive(&self, p: PlayerId) -> String {
         if p.is_barbarian() {
             "Barbarian".into()
-        } else if p == self.me() {
+        } else if self.is_me(p) {
             "Your".into()
         } else {
             self.whose(p)
         }
     }
 
-    /// "your", "Sparta's", "Barbarians'".
+    /// "your", "Sparta's", "the Mongols'", "Barbarians'".
     pub fn whose(&self, p: PlayerId) -> String {
-        if p == self.me() {
+        if self.is_me(p) {
             "your".into()
         } else {
-            possessive_of(&self.empire_of(p))
+            possessive_of(&with_the(&self.empire_of(p)))
         }
     }
 
-    /// A team's empire (TS `ctx.empireName`).
+    /// A team's empire as a sentence names it: "the Celts", "Sparta".
     pub fn empire(&self, team: TeamId) -> String {
+        with_the(&self.empire_label(team))
+    }
+
+    /// A team's bare name (TS `ctx.empireName`), for the verb that follows.
+    pub fn empire_label(&self, team: TeamId) -> String {
         if unmet_team(self.after, team) {
             UNKNOWN_EMPIRE.into()
         } else {
@@ -244,7 +229,7 @@ impl Ctx<'_> {
 
     /// The same, "you" for the player's own (TS `ctx.teamName`).
     pub fn side(&self, team: TeamId) -> String {
-        if team == self.own_team() {
+        if self.is_own_team(team) {
             "you".into()
         } else {
             self.empire(team)
@@ -297,8 +282,13 @@ impl Ctx<'_> {
         }
     }
 
+    /// TS `location`: the tile itself, as something to enter ("Bern", "the tile 2 tiles W of Bern").
     pub fn location(&self, h: Hex) -> String {
-        self.place(h).unwrap_or_else(|| "this tile".into())
+        match self.place(h) {
+            None => "this tile".into(),
+            Some(p) if p.contains(" of ") => format!("the tile {p}"),
+            Some(p) => p,
+        }
     }
 
     /// TS `builtName`: an improvement with its tile, a Walls upgrade with its bonus.
@@ -378,5 +368,22 @@ impl Ctx<'_> {
             .iter()
             .find(|c| c.id == city)
             .map(|c| c.walls_upgrades)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_the;
+
+    #[test]
+    fn a_people_takes_the_and_a_team_of_two_is_joined_with_and() {
+        assert_eq!(with_the("Celts · AI 2"), "the Celts · AI 2");
+        assert_eq!(with_the("Rome"), "Rome");
+        assert_eq!(with_the("Mongols & Aztecs"), "the Mongols and the Aztecs");
+        assert_eq!(
+            with_the("Mongols & Rome & Celts"),
+            "the Mongols, Rome and the Celts"
+        );
+        assert_eq!(with_the("Rome · Ann & Bo"), "Rome · Ann & Bo");
     }
 }

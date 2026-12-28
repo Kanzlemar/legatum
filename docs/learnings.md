@@ -55,17 +55,18 @@ To find the full entry for a line, search `docs/learnings/` for the words in the
 ## Simulations and measurement
 
 - The census and nightly `win_share_by_faction` is wins per game, not per seat (each faction sits in about 8/9 of games); convert before comparing factions. [2026-11]
-- A combined multi-map gate can hide large opposite per-map effects; read the per-map table (`HETEROGENEOUS` flag in `tools/sim/hard-vs-human-compare.py`) before calling a change noise. 128-game screens overstate levers. [2026-10, 2026-09]
-- Short scenarios paired by dice seed halve the noise of a gene A/B (`tools/sim/scenario-gate.sh`); use pairing for any change measured on short positions. The public human gate (`tools/sim/human_bench.py`: recorded human wins checked in as orders only in `tools/sim/fixtures/human-games/`, plus the checkpoints) replaces the historical private designer-seat hill-climb gate (`tools/hill-climb/`); a Hard default change merges only with its `Gate: PASS`. [2026-11, 2026-12]
+- A combined multi-map gate can hide large opposite per-map effects; read the per-map table (historically the `HETEROGENEOUS` flag in hard-vs-human-compare.py, retired 2026-12-25 in #3161) before calling a change noise. 128-game screens overstate levers. [2026-10, 2026-09]
+- Short scenarios paired by dice seed halve the noise of a gene A/B (historically the retired scenario-gate.sh harness); use pairing for any change measured on short positions. The public human gate (`tools/sim/human_bench.py`: recorded human wins checked in as orders only in `tools/sim/fixtures/human-games/`, plus the checkpoints) replaces the historical private designer-seat hill-climb gate (`tools/hill-climb/`); a Hard default change merges only with its `Gate: PASS`. [2026-11, 2026-12]
 - Compare against current master, not the base the branch started from. A rule or opponent landing moves the benchmark without any seat-AI change. [2026-09, 2026-10]
 - A benchmark opponent must first reproduce the result it stands in for. [2026-09]
 - Terrain chunks are painted a stage per frame, and the map redraws only when a chunk lands, because on a CPU-drawn canvas one chunk is 90 to 200 ms and Chrome queues canvas calls until the canvas is read; drop the chunk in flight whenever its inputs change (`tools/perf/terrain-fill.cjs`). [2026-11]
-- The AI seats plan a seat at a time in idle callbacks while the player plans (`Session::plan_ahead`, local web game only: never on a session whose `ai_orders` the host or sims call), and the autosave is written after the new turn's first frame, so End Turn is no longer one 130-300 ms task; the game played is identical. [2026-11]
+- The AI seats plan a seat at a time while humans plan — off the main thread in the WASM Worker (or idle callbacks on fallback) in solo web games, and via `Host::plan_ahead` / `BrowserHost.planAhead()` host ticks in online games (both resolve with `Session::take_ai_orders()`; never call `plan_ahead` on a session driven directly by simulator `ai_orders()` calls) — and the autosave is written after the new turn's first frame, so End Turn is no longer one 130-300 ms task; the game played is identical. [2026-11, 2026-12]
 - Cloud-container timings vary about 6% run to run; compare base and head built side by side, interleaved, best of three (`tools/perf/lean_check.py`). [2026-11]
 - Sim JSON reports are committed only as `.md` plus `gzip -9` JSON; raw `docs/sim-results/*.json` is gitignored. Run logs have leaked account details into git: scrub before committing. [2026-09, 2026-11]
 - Measure faction identity per faction, never in aggregate (pillar 8 is about the best and worst faction). [2026-10]
 - Winner's curse: the best value on sweep seeds, or a sequential test stopped at a boundary, overstates the effect; confirm on fresh seeds before landing. Judge on end-of-game VP share, VP and wins: VP share at T100 inflates tiny edges because seats hold about 1.2 VP then. [2026-11]
 - Play win-rate benchmark games to the end. A winner predicted at turn 100 is right 42% of the time, misjudges a people's win rate by more than peoples typically differ, and cannot see a change that acts later. [2026-12]
+- Don't port the rules engine to a GPU for speed: its own Rust code ran correctly on an L4 but at about a quarter to half of the speed of a 16-thread M3 Max. [2026-12]
 
 ## UI
 

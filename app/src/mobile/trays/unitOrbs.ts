@@ -13,7 +13,7 @@ import type { useUnitCard } from '../../ui/unitCardModel';
 export interface Orb {
   key: string; label: string; icon: string; onClick: () => void;
   primary?: boolean; on?: boolean; danger?: boolean; disabled?: boolean;
-  /** Under the label: the short reason a dashed orb is blocked (red), or what it pays (`sub`, quiet). */
+  /** Under the label: the short reason a dashed orb is blocked (muted), or what it pays (`sub`, quiet). */
   why?: string | null; sub?: string;
   /** The advisor's name for it, when it differs from `key` (ui/Advisor.tsx::targetElement). */
   target?: string;
@@ -108,6 +108,8 @@ export function unitOrbs(m: Card, unit: UnitView, view: PlayerView): Orb[] {
   const disbanding = pending?.type === 'DisbandUnit';
   if ((bankruptcyTarget(m, unit, view) || disbanding) && !m.locked) orbs.unshift({ key: 'disband', label: 'Disband', icon: 'ui-cross', onClick: () => disbandSelected(false), on: disbanding, danger: true });
   if (pending) orbs.push({ key: 'cancel', label: 'Cancel order', icon: 'ui-cross', onClick: cancelSelected });
+  // Once an online connection is over, the banner's Rejoin or Reclaim is the one filled button.
+  if (m.quiet) for (const o of orbs) o.primary = false;
   return orbs;
 }
 

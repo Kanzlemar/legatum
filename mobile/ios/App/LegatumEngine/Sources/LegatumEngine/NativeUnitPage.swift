@@ -4,11 +4,14 @@ import SwiftUI
 // its rule and what makes it up on a tap (pillar 5), its level and promotions, its upgrade with its price, its rules, and
 // the orders that did not fit the tray. The session sends it as the snapshot's `unit_page` while it is open
 // (crates/native/src/unit_page.rs). An order given here puts it away: Upgrade, Siege, Pillage and Disband show pressed in
-// the tray; Heal, Explore and Auto-fire move on to the next unit waiting; each keeps its row over the turn button
-// once no unit is selected.
+// the tray; Heal, Explore and Auto-fire move on to the next unit waiting; each keeps its row in This turn.
 
 struct UnitPageSnapshot: Decodable {
+    /// The unit its orders name.
+    let id: UInt32
     let name: String
+    /// Its painting, for `GamePicture`.
+    let art: String?
     let kicker: String
     /// What it was told this turn, or stands doing.
     let status: String?
@@ -34,6 +37,8 @@ struct UnitPageSnapshot: Decodable {
 /// One figure (`StatTile` in crates/client/src/unit_facts.rs); `parts` is empty when it has one source.
 struct UnitPageTile: Decodable {
     let key: String
+    /// The web's icon, for `GameIcon`.
+    let icon: String
     let value: String
     let word: String
     let tip: String
@@ -200,6 +205,9 @@ struct UnitPageView: View {
     @State private var picked: String?
     /// The name being typed; nil: the field is closed.
     @State private var draft: String?
+    /// Measured width of the stat-tile row: below 316 pt a 5-tile row gives "strength" its full 12 pt width without
+    /// scaling and shares the rest across the four shorter tiles.
+    @State private var figuresWidth: CGFloat = 0
 
     init(page: UnitPageSnapshot, snapshot: Snapshot, game: NativeGame) {
         self.page = page
@@ -210,7 +218,7 @@ struct UnitPageView: View {
     private var notice: String? { snapshot.notice ?? game.problem }
 
     var body: some View {
-        PageFrame(title: page.name, kicker: page.kicker, dismiss: .close, onBack: { game.closePage() }) {
+        PageFrame(title: page.name, kicker: page.kicker, art: page.art, dismiss: .close, onBack: { game.closePage() }) {
             if let status = page.status {
                 line(status)
             }
@@ -237,7 +245,7 @@ struct UnitPageView: View {
             set: { if !$0 { asking = nil } }
         ), titleVisibility: .visible) {
             if let action = asking {
-                Button(action.label, role: .destructive) { game.runUnitOrder(action) }
+                Button(action.label, role: .destructive) { game.runUnitOrder(action, unit: page.id) }
                 Button("Keep it", role: .cancel) {}
             }
         }
@@ -251,7 +259,7 @@ struct UnitPageView: View {
         } else if let call = page.call, call.key == "promote" {
             // The perk picked above; until one is, there is nothing to choose.
             Button {
-                if let perk = picked { game.unitOrder("promote", ["perk": perk]) }
+                if let perk = picked { game.unitOrder("promote", unit: page.id, ["perk": perk]) }
             } label: {
                 Text(call.label).frame(minWidth: 132)
             }
@@ -259,7 +267,7 @@ struct UnitPageView: View {
             .disabled(picked == nil || game.busy)
         } else if let call = page.call {
             Button {
-                game.runUnitOrder(call)
+                game.runUnitOrder(call, unit: page.id)
             } label: {
                 Text([call.label, call.sub].compactMap { $0 }.joined(separator: " · ")).frame(minWidth: 132)
             }
@@ -295,7 +303,7 @@ struct UnitPageView: View {
 
     private func strong(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 16, weight: .semibold))
+            .font(Atlas.strong(16))
             .foregroundColor(Atlas.ink)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -320,12 +328,19 @@ struct UnitPageView: View {
     // MARK: Figures
 
     private var figures: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        let five = page.tiles.count >= 5
+        let tight = five && figuresWidth < 316
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: tight ? 4 : 6) {
                 ForEach(page.tiles, id: \.key) { tile in
-                    figure(tile)
+                    figure(tile, tight: tight)
                 }
             }
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { figuresWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { figuresWidth = $0 }
+            })
             if let key = open, let tile = page.tiles.first(where: { $0.key == key }) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(tile.tip)
@@ -339,24 +354,33 @@ struct UnitPageView: View {
         }
     }
 
-    private func figure(_ tile: UnitPageTile) -> some View {
+    private func figure(_ tile: UnitPageTile, tight: Bool) -> some View {
         let selected = open == tile.key
+        let wide = tight && tile.key == "strength"
         return Button {
             Feel.select()
             open = selected ? nil : tile.key
         } label: {
             VStack(spacing: 2) {
-                Text(tile.value)
-                    .font(Atlas.number(20))
-                    .foregroundColor(tile.bad ? Atlas.bad : Atlas.ink)
-                // Five of these fit 288 pt at 12 pt ("strength" is the widest).
+                // Five tiles fit 288 pt at 320 pt with 4 pt padding and full 12 pt labels: "strength" takes its
+                // intrinsic width (~57 pt, ~58 pt with Bold Text) and the four shorter tiles share the rest (~54 pt).
+                HStack(spacing: 2) {
+                    GameIcon(name: tile.icon, size: tight ? 12 : 14)
+                        .foregroundColor(Atlas.ink)
+                    Text(tile.value)
+                        .font(Atlas.number(tight ? 15 : 17))
+                        .foregroundColor(tile.bad ? Atlas.bad : Atlas.ink)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 Text(tile.word)
                     .font(Atlas.body(12))
                     .foregroundColor(Atlas.muted)
                     .lineLimit(1)
                     .fixedSize()
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: wide ? nil : .infinity, minHeight: 56)
             .background(RoundedRectangle(cornerRadius: 12).fill(Atlas.vellum))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -365,6 +389,8 @@ struct UnitPageView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(UnitOrderOrbStyle())
+        .fixedSize(horizontal: wide, vertical: false)
+        .layoutPriority(wide ? 1 : 0)
         .accessibilityLabel(tile.key == "ranged" ? "Ranged strength \(tile.value), \(tile.word)" : "\(tile.word.capitalized) \(tile.value)")
         .accessibilityHint(tile.parts.isEmpty ? "Shows what it means" : "Shows what it means and what adds up to it")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -389,7 +415,7 @@ struct UnitPageView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         strong("Ready for a promotion")
                         PerkCards(choices: page.choices, picked: $picked) { perk in
-                            game.unitOrder("promote", ["perk": perk])
+                            game.unitOrder("promote", unit: page.id, ["perk": perk])
                         }
                         if let text = page.promotionNote { note(text) }
                     }
@@ -450,7 +476,9 @@ struct UnitPageView: View {
         Button {
             game.openCity(city.id)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                GameIcon(name: "city", size: 20)
+                    .foregroundColor(Atlas.ink)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("In \(city.name)")
                         .font(Atlas.body(16))
@@ -496,15 +524,20 @@ struct UnitPageView: View {
                 Feel.select()
                 asking = action
             } else {
-                game.runUnitOrder(action)
+                game.runUnitOrder(action, unit: page.id)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(action.label)
-                    .font(Atlas.body(16))
-                    // Red: asked first, because it can't be undone.
-                    .foregroundColor(refused ? Atlas.muted : action.confirm != nil ? Atlas.bad : Atlas.ink)
-                ForEach(details, id: \.self) { note($0) }
+            HStack(spacing: 10) {
+                // Red: asked first, because it can't be undone.
+                let ink = refused ? Atlas.muted : action.confirm != nil ? Atlas.bad : Atlas.ink
+                GameIcon(name: action.icon, size: 20)
+                    .foregroundColor(ink)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(action.label)
+                        .font(Atlas.body(16))
+                        .foregroundColor(ink)
+                    ForEach(details, id: \.self) { note($0) }
+                }
             }
             .padding(.vertical, 10)
             .padding(.horizontal, 12)

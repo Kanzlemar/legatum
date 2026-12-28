@@ -1,4 +1,5 @@
 import { onlineUnitIntros } from './celebrate/unitIntroModel';
+import { MSG_TOO_MANY_WINDOWS } from './remote';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useGame } from './store';
 import { FixtureClient } from './test/fixtureEngine';
@@ -40,6 +41,57 @@ afterEach(() => {
   useGame.getState().leaveOnline();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('restores a Fighter Heal, syncs it through edits and carries it into the next timed turn before Ready', () => {
+  view.aircraft = [{ id: 901, owner: view.me, kind: 'Fighter', city: 1, hp: 40 }];
+  useGame.getState().joinSeat(0, 'Ana');
+  const socket = Socket.instances[0];
+  socket.open();
+  const heal = { type: 'AirHeal', plane: 901 } as const;
+  socket.push({ type: 'welcome', seat: 0, game_id: 'g1', orders: [heal] });
+  socket.push({ type: 'view', view });
+  expect(useGame.getState().orders[0]).toEqual([]);
+  expect(useGame.getState().airHeld[view.me].healing).toEqual([901]);
+  const sleep = { type: 'SleepUnit', unit: view.units[0].id } as const;
+  useGame.getState().editOrders(() => [sleep]);
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'orders', orders: [sleep, heal] });
+  useGame.getState().toggleReady();
+  useGame.getState().sleepAir(901);
+  expect(useGame.getState().ready).toEqual([false]);
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'orders', orders: [sleep] });
+  useGame.getState().healAir(901);
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'orders', orders: [sleep, heal] });
+  socket.push({ type: 'turn', turn: 2, events: [], hash: '1', finished: false, winner: null });
+  socket.push({ type: 'view', view: { ...view, turn: 2, aircraft: [{ ...view.aircraft[0], hp: 60 }] } });
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'orders', turn: 2, orders: [heal] });
+  useGame.getState().holdAir(901);
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'orders', turn: 2, orders: [] });
+});
+
+it('uses the host’s changed Fighter Heal on a same-turn reconnect without dropping a local Bomber rest', () => {
+  view.aircraft = [
+    { id: 900, owner: view.me, kind: 'Bomber', city: 1, hp: 40 },
+    { id: 901, owner: view.me, kind: 'Fighter', city: 1, hp: 40 },
+  ];
+  useGame.getState().joinSeat(0, 'Ana');
+  const socket = Socket.instances[0];
+  socket.open();
+  socket.push({ type: 'welcome', seat: 0, game_id: 'g1', orders: [] });
+  socket.push({ type: 'view', view });
+  useGame.getState().healAir(900);
+  useGame.getState().sleepAir(901);
+  socket.close();
+  vi.advanceTimersByTime(500);
+  const next = Socket.instances[1];
+  next.open();
+  next.push({ type: 'welcome', seat: 0, game_id: 'g1', orders: [{ type: 'AirHeal', plane: 901 }] });
+  next.push({ type: 'view', view });
+  expect(useGame.getState().airHeld[view.me].healing).toEqual([900, 901]);
+  expect(useGame.getState().airHeld[view.me].asleep).toEqual([]);
+  useGame.getState().sleepAir(901);
+  expect(useGame.getState().airHeld[view.me].asleep).toEqual([901]);
+  expect(next.sent.at(-1)).toMatchObject({ type: 'orders', orders: [] });
 });
 
 it('shows retained DisbandUnit after a reload before Ready, and lets the user cancel it', () => {
@@ -158,4 +210,19 @@ it("clears my order errors and Ready when the next turn's view arrives", () => {
   expect(useGame.getState().ready).toEqual([false]);
   expect(useGame.getState().errors).toEqual([[]]);
   expect(useGame.getState().orders).toEqual([[]]);
+});
+
+it('keeps why a running game was disconnected apart from later notices, until the player rejoins', () => {
+  useGame.getState().joinSeat(0, 'Ana');
+  const socket = Socket.instances[0];
+  socket.open();
+  socket.push({ type: 'welcome', seat: 0, game_id: 'g1', orders: [] });
+  socket.push({ type: 'view', view });
+  (socket as unknown as { onclose(ev: { code: number; reason: string }): void }).onclose({ code: 1013, reason: 'too many connections from one address' });
+  expect(useGame.getState().net).toMatchObject({ conn: 'closed', closedReason: MSG_TOO_MANY_WINDOWS });
+  expect(useGame.getState().error).toBeNull();
+  useGame.setState({ error: 'No route to that tile.' });
+  expect(useGame.getState().net?.closedReason).toBe(MSG_TOO_MANY_WINDOWS);
+  useGame.getState().rejoinOnline();
+  expect(useGame.getState().net).toMatchObject({ conn: 'connecting', closedReason: null });
 });

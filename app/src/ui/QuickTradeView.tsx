@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { freeGold, freeGpt, GPT_DEAL_TURNS, RESOURCE_DEAL_TURNS, withDealTerms } from '../deals';
 import { queueDiplomacy, sameDiplomaticAction, treatyLabel } from '../diplomacy';
 import { empireMembers, empireTitle } from '../empires';
+import { withThe } from '../resources';
 import {
   buildResourceTradeRows,
   buyableResources,
@@ -15,6 +16,7 @@ import {
   type ResourceTradeRow,
   type TradeRow,
 } from '../quickTrade';
+import { thousands } from '../score';
 import { useGame } from '../store';
 import { playerColor } from '../theme';
 import type { Order, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from '../types';
@@ -28,7 +30,6 @@ import { StarDivider } from './premium';
 import { RelationBadge, TreatyEmblem } from './ringMedallion';
 import { useCoarsePointer } from './useCoarsePointer';
 
-type QuickDealsTab = 'treaties' | 'sell' | 'buy';
 
 /** Price summary for a 30-turn strategic resource offer (Lump Gold or Gold a turn). */
 function resourcePriceSummary(row: ResourceTradeRow): { tone: 'gain' | 'cost' | 'free' | 'muted'; headline: string; detail?: string } {
@@ -44,20 +45,20 @@ function resourcePriceSummary(row: ResourceTradeRow): { tone: 'gain' | 'cost' | 
   }
   if (row.status === 'willing') {
     if (row.paymentMode === 'gpt' && row.gpt !== null) {
-      if (row.gpt < 0) return { tone: 'gain', headline: `+${-row.gpt} Gold/turn`, detail: `${-row.gpt * GPT_DEAL_TURNS} Gold over ${GPT_DEAL_TURNS} turns` };
+      if (row.gpt < 0) return { tone: 'gain', headline: `+${-row.gpt} Gold/turn`, detail: `${thousands(-row.gpt * GPT_DEAL_TURNS)} Gold over ${GPT_DEAL_TURNS} turns` };
       if (row.gpt === 0) return { tone: 'free', headline: 'Free', detail: 'No Gold either way' };
-      return { tone: 'cost', headline: `−${row.gpt} Gold/turn`, detail: `${row.gpt * GPT_DEAL_TURNS} Gold over ${GPT_DEAL_TURNS} turns` };
+      return { tone: 'cost', headline: `−${row.gpt} Gold/turn`, detail: `${thousands(row.gpt * GPT_DEAL_TURNS)} Gold over ${GPT_DEAL_TURNS} turns` };
     }
     if (row.gold !== null) {
-      if (row.gold < 0) return { tone: 'gain', headline: `+${-row.gold} Gold`, detail: 'They pay you on acceptance' };
+      if (row.gold < 0) return { tone: 'gain', headline: `+${thousands(-row.gold)} Gold`, detail: 'They pay you on acceptance' };
       if (row.gold === 0) return { tone: 'free', headline: 'Free', detail: 'No Gold either way' };
-      return { tone: 'cost', headline: `−${row.gold} Gold`, detail: 'You pay on acceptance' };
+      return { tone: 'cost', headline: `−${thousands(row.gold)} Gold`, detail: 'You pay on acceptance' };
     }
   }
   if (row.status === 'unaffordable') {
     return {
       tone: 'muted',
-      headline: row.paymentMode === 'lump' && row.gold !== null ? `−${row.gold} Gold` : 'Cannot afford',
+      headline: row.paymentMode === 'lump' && row.gold !== null ? `−${thousands(row.gold)} Gold` : 'Cannot afford',
       detail: row.reason ?? undefined,
     };
   }
@@ -86,7 +87,7 @@ export function TradeCell({ row, kind, empire, onOpenDeal }: {
     const cancel = () => useGame.getState().editOrders((current) => current.filter((o) => !sameDiplomaticAction(o, row.action!.order)));
     return <span className="trade-cell queued" data-testid="trade-cell" data-status="queued">
       <span className="trade-cell-value"><span className="trade-check" aria-hidden="true">✓</span> {price.headline}</span>
-      <button type="button" className="trade-cancel" aria-label={`Cancel the ${treatyLabel(kind)} offer to ${empire}`} onClick={cancel}>Cancel</button>
+      <button type="button" className="trade-cancel" aria-label={`Cancel the ${treatyLabel(kind)} offer to ${withThe(empire)}`} onClick={cancel}>Cancel</button>
     </span>;
   }
   // A refusal or a lapse is said in place: a button would only open a deal they turn down.
@@ -94,7 +95,7 @@ export function TradeCell({ row, kind, empire, onOpenDeal }: {
   const upkeep = upkeepNote(row);
   const detail = <>
     {price.detail && <span className="trade-cell-detail"><Amounts text={price.detail} /></span>}
-    {upkeep && <span className="trade-cell-detail upkeep"><Amounts text={upkeep} /></span>}
+    {upkeep && <span className={`trade-cell-detail ${row.gold ? 'upkeep' : ''}`}><Amounts text={upkeep} /></span>}
   </>;
   if (!open) {
     return <span className={`trade-cell ${price.tone}`} data-testid="trade-cell" data-status={row.status}>
@@ -125,15 +126,16 @@ function ResourceTradeSection({
   onOpenDeal: (team: TeamId, kind: TreatyKind, gold: number | null, gpt?: number, resources?: ResourceTerm[]) => void;
 }) {
   const client = useGame((s) => s.client);
+  const errors = useGame((s) => s.errors[s.seat]);
   const sellable = useMemo(() => sellableResources(view, orders), [view, orders]);
-  const buyable = useMemo(() => buyableResources(view, orders), [view, orders]);
+  const buyable = useMemo(() => buyableResources(view, orders, errors), [view, orders, errors]);
   const items = side === 'sell' ? sellable.map((x) => x.resource) : buyable.map((x) => x.resource);
   const [picked, setPicked] = useState<Resource | null>(null);
   const activeResource: Resource | null = picked && items.includes(picked) ? picked : (items[0] ?? null);
 
   const rows = useMemo(
-    () => (activeResource ? buildResourceTradeRows(view, orders, client, side, activeResource, paymentMode) : []),
-    [view, orders, client, side, activeResource, paymentMode],
+    () => (activeResource ? buildResourceTradeRows(view, orders, client, side, activeResource, paymentMode, errors) : []),
+    [view, orders, errors, client, side, activeResource, paymentMode],
   );
 
   if (!activeResource) {
@@ -288,7 +290,7 @@ function ResourceTradeSection({
                             <button
                               type="button"
                               className="trade-cancel"
-                              aria-label={`Cancel ${row.resource} trade offer to ${empire}`}
+                              aria-label={`Cancel ${row.resource} trade offer to ${withThe(empire)}`}
                               onClick={() => cancelQueued(row)}
                             >
                               Cancel
@@ -301,7 +303,7 @@ function ResourceTradeSection({
                                 type="button"
                                 className="btn primary trade-propose-btn"
                                 data-testid="trade-res-propose"
-                                aria-label={`${side === 'sell' ? 'Sell' : 'Buy'} 1 ${row.resource} ${side === 'sell' ? 'to' : 'from'} ${empire} for ${price.headline}`}
+                                aria-label={`${side === 'sell' ? 'Sell' : 'Buy'} 1 ${row.resource} ${side === 'sell' ? 'to' : 'from'} ${withThe(empire)} for ${price.headline}`}
                                 onClick={() => quickPropose(row)}
                               >
                                 Propose
@@ -312,7 +314,7 @@ function ResourceTradeSection({
                                 type="button"
                                 className="btn quiet trade-customize-btn"
                                 data-testid="trade-res-customize"
-                                aria-label={`Customize ${row.resource} trade with ${empire}`}
+                                aria-label={`Customize ${row.resource} trade with ${withThe(empire)}`}
                                 onClick={() => openCustom(row)}
                               >
                                 Customize
@@ -342,11 +344,13 @@ export function QuickTradeView({ view, orders, unmetCount, onOpenDeal }: {
 }) {
   useEffect(() => { useAdvisor.getState().markSeen('quickTrade', view.turn); }, [view.turn]);
   const touch = useCoarsePointer();
-  const [subTab, setSubTab] = useState<QuickDealsTab>('treaties');
+  const subTab = useGame((s) => s.dealsTab);
+  const setSubTab = (dealsTab: typeof subTab) => useGame.getState().set({ dealsTab });
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('lump');
+  const errors = useGame((s) => s.errors[s.seat]);
   const rows = useTradeRows(view, orders);
   const sellableCount = useMemo(() => sellableResources(view, orders).length, [view, orders]);
-  const buyableCount = useMemo(() => buyableResources(view, orders).length, [view, orders]);
+  const buyableCount = useMemo(() => buyableResources(view, orders, errors).length, [view, orders, errors]);
 
   // Empires in the rivals table's order (VP), one row each.
   const firstTreaty = TRADE_TREATIES[0];
@@ -395,7 +399,7 @@ export function QuickTradeView({ view, orders, unmetCount, onOpenDeal }: {
 
     {subTab === 'treaties' ? (
       <>
-        <p className="trade-summary">Every empire’s price for each agreement this turn. <strong>{touch ? 'Tap' : 'Click'} a price to open that deal.</strong></p>
+        <p className="trade-summary">Available prices for each agreement this turn. <strong>{touch ? 'Tap' : 'Click'} a price to open that deal.</strong></p>
         <p className="trade-legend muted"><span className="gain">+40 Gold</span> they pay you · <span className="cost">−40 Gold</span> you pay · <span>Free</span> no Gold either way</p>
         {teams.length === 0 ? <div className="trade-empty" data-testid="trade-empty">
           <span className="diplo-empty-emblem" aria-hidden="true">

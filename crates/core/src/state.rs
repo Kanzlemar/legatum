@@ -89,6 +89,12 @@ pub struct GameSetup {
     /// save, tape and hash is unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blitz: bool,
+    /// Industry (Beta) (`industry`, #3333): uneven Coal/Oil fields, Steel/Machines industrial
+    /// chain, Factory-gated Armour & Aircraft, stripped-yield Workshop line for Egypt, and
+    /// contestable road production corridors. Omitted when false, so every existing setup,
+    /// save, tape and hash is unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub industry: bool,
 }
 
 impl GameSetup {
@@ -178,6 +184,7 @@ impl GameSetup {
             ai_alliances: false,
             deals: false,
             blitz: false,
+            industry: false,
             barbarians: true,
             rule_experiments: Default::default(),
         }
@@ -207,6 +214,7 @@ impl GameSetup {
             ai_alliances: false,
             deals: false,
             blitz: false,
+            industry: false,
             barbarians: true,
             rule_experiments: Default::default(),
         }
@@ -319,6 +327,7 @@ impl Map {
         }
     }
 
+    #[inline]
     pub fn index(&self, h: Hex) -> Option<usize> {
         let (c, r) = h.to_offset();
         if c < 0 || r < 0 || c >= self.width || r >= self.height {
@@ -328,27 +337,33 @@ impl Map {
         }
     }
 
+    #[inline]
     pub fn contains(&self, h: Hex) -> bool {
         self.index(h).is_some()
     }
 
+    #[inline]
     pub fn get(&self, h: Hex) -> Option<&Tile> {
         self.index(h).map(|i| &self.tiles[i])
     }
 
+    #[inline]
     pub fn get_mut(&mut self, h: Hex) -> Option<&mut Tile> {
         self.index(h).map(|i| &mut self.tiles[i])
     }
 
+    #[inline]
     pub fn hex_at(&self, index: usize) -> Hex {
         let i = index as i32;
         Hex::from_offset(i % self.width, i / self.width)
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.tiles.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.tiles.is_empty()
     }
@@ -360,6 +375,7 @@ impl Map {
 
     /// Movement cost for a land unit entering `h`, or `None` if impassable or off-map. A road
     /// tile costs 1 whatever its terrain (`crate::roads`).
+    #[inline]
     pub fn move_cost(&self, h: Hex) -> Option<i32> {
         self.index(h).and_then(|i| self.move_cost_at(i))
     }
@@ -374,6 +390,7 @@ impl Map {
     }
 
     /// Whether any tile carries a road.
+    #[inline]
     pub fn has_roads(&self) -> bool {
         self.roaded
     }
@@ -408,8 +425,46 @@ impl Map {
     }
 
     /// True if `a` and `b` are separated by a river edge without roads bridging both sides.
+    #[inline]
     pub fn has_unbridged_river(&self, a: Hex, b: Hex) -> bool {
-        self.has_river_between(a, b) && !self.is_bridged(a, b)
+        let Some(ai) = self.index(a) else {
+            return false;
+        };
+        let ta = &self.tiles[ai];
+        if ta.river == 0 {
+            return false;
+        }
+        let Some(dir) = a.direction_to(b) else {
+            return false;
+        };
+        if !ta.has_river_edge(dir) {
+            return false;
+        }
+        !(ta.is_road() && self.index(b).is_some_and(|bi| self.tiles[bi].is_road()))
+    }
+
+    /// Indexed form of `has_unbridged_river` for two valid tile indices.
+    #[inline]
+    pub fn has_unbridged_river_at(&self, from_idx: usize, to_idx: usize) -> bool {
+        let ta = &self.tiles[from_idx];
+        if ta.river == 0 {
+            return false;
+        }
+        let tb = &self.tiles[to_idx];
+        if ta.is_road() && tb.is_road() {
+            return false;
+        }
+        self.hex_at(from_idx)
+            .direction_to(self.hex_at(to_idx))
+            .is_some_and(|dir| ta.has_river_edge(dir))
+    }
+
+    /// Indexed form of `has_unbridged_river` when the neighbor direction (`0..6`, `Hex::neighbors`
+    /// order) is already known, avoiding coordinate/direction math inside A* loops.
+    #[inline]
+    pub fn has_unbridged_river_dir(&self, from_idx: usize, to_idx: usize, dir: usize) -> bool {
+        let ta = &self.tiles[from_idx];
+        ta.has_river_edge(dir) && !(ta.is_road() && self.tiles[to_idx].is_road())
     }
 
     /// Movement cost for a land unit stepping from `from` to adjacent `to`, or `None` if
@@ -421,17 +476,21 @@ impl Map {
         Some(base + extra)
     }
 
-    /// Indexed form of `step_cost`, fast-pathing tiles with no river edges.
+    /// Indexed form of `step_cost`, fast-pathing tiles with no river edges or bridged roads.
     #[inline]
     pub fn step_cost_at(&self, from_idx: usize, to_idx: usize) -> Option<i32> {
         let base = self.move_cost_at(to_idx)?;
-        if self.tiles[from_idx].river == 0 {
-            return Some(base);
-        }
-        let from = self.hex_at(from_idx);
-        let to = self.hex_at(to_idx);
-        let extra =
-            i32::from(self.has_unbridged_river(from, to)) * crate::rivers::RIVER_CROSSING_MOVE_COST;
+        let extra = i32::from(self.has_unbridged_river_at(from_idx, to_idx))
+            * crate::rivers::RIVER_CROSSING_MOVE_COST;
+        Some(base + extra)
+    }
+
+    /// Direction-indexed form of `step_cost`, avoiding `hex_at`/`direction_to` divisions.
+    #[inline]
+    pub fn step_cost_dir(&self, from_idx: usize, to_idx: usize, dir: usize) -> Option<i32> {
+        let base = self.move_cost_at(to_idx)?;
+        let extra = i32::from(self.has_unbridged_river_dir(from_idx, to_idx, dir))
+            * crate::rivers::RIVER_CROSSING_MOVE_COST;
         Some(base + extra)
     }
 }
@@ -673,6 +732,29 @@ pub struct City {
     /// Cleared on any ownership transfer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub razing: bool,
+    /// Campaign target city (`campaigns::Campaign`) this city's current build is automatically
+    /// reinforcing (#3333). Cleared by manual `SetProduction`/`SetProductionQueue`, city
+    /// ownership transfer, or when the campaign ends. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign_reinforcement: Option<CityId>,
+    /// Provinces (#3333): this city is a provincial Seat coordinating nearby Annexed cities.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub province_seat: bool,
+    /// Provinces (#3333): standing programme for this provincial Seat (None uses Develop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub province_programme: Option<crate::provinces::ProvinceProgramme>,
+    /// Provinces (#3333): paid blueprint of ordinary buildings mirrored to member cities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub province_pattern: Vec<BuildingKind>,
+    /// Provinces (#3333): opt-in manual production override for a province member city.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub province_manual_override: bool,
+    /// Provinces (#3333): conquest disposition (`Annexed`, `Pending`, `Occupied`).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::provinces::CityDisposition::is_annexed"
+    )]
+    pub disposition: crate::provinces::CityDisposition,
 }
 
 impl City {
@@ -716,7 +798,11 @@ impl City {
     }
 
     /// Progress banked for `item` from an earlier switch (0 when none).
+    #[inline]
     pub fn banked(&self, item: ProductionItem) -> i32 {
+        if self.production_banked.is_empty() {
+            return 0;
+        }
         self.production_banked
             .iter()
             .find(|b| b.item == item)
@@ -759,19 +845,29 @@ impl City {
 
     /// Progress `item` would have if the city selected it now: its own stored progress when
     /// active, else its bank plus any unassigned Production.
+    #[inline]
     pub fn production_for(&self, item: ProductionItem) -> i32 {
+        if self.producing == Some(item) {
+            return self.production_stored;
+        }
+        self.production_for_with_banked(item, self.banked(item))
+    }
+
+    /// Like [`Self::production_for`], reusing a pre-looked-up `self.banked(item)`.
+    #[inline]
+    pub(crate) fn production_for_with_banked(&self, item: ProductionItem, banked: i32) -> i32 {
         if self.producing == Some(item) {
             return self.production_stored;
         }
         if self.carries_to(item) {
             // A legacy purchase's share is forfeited on a switch; only earned Production carries.
             let purchased = self.bought.as_ref().map_or(0, |bought| bought.progress);
-            return self.production_stored - purchased + self.banked(item);
+            return self.production_stored - purchased + banked;
         }
         if matches!(item, ProductionItem::Project { .. }) {
             return 0;
         }
-        self.banked(item)
+        banked
             + if self.holds_progress() {
                 0
             } else {
@@ -959,21 +1055,92 @@ impl CityMemory {
         memory
     }
 
-    /// Update an existing `CityMemory` in place with `current`'s public identity, matching
-    /// [`Self::with_public_identity`] without allocating when the city id and name are unchanged.
-    pub fn update_public_identity(&mut self, current: &Self) {
-        if self.id != current.id {
-            *self = Self::with_public_identity(current, None);
+    /// Update an existing `CityMemory` in place from `city`, avoiding `String` allocations when
+    /// the city's name is unchanged. Destructures `self` exhaustively so any future field added
+    /// to `CityMemory` must be updated here.
+    pub fn update_from_city(&mut self, city: &City) {
+        let wall_tier = city.wall_tier();
+        let Self {
+            id,
+            owner,
+            name,
+            population,
+            hp,
+            walls,
+            walls_level,
+            walls_upgrades,
+            walls_damage,
+            citadel,
+            star_fort,
+            has_workshop,
+            has_air_defence,
+            walls_breached_by,
+            constantinople_walls,
+            is_capital,
+            razing,
+        } = self;
+        *id = city.id;
+        *owner = city.owner;
+        if *name != city.name {
+            name.clone_from(&city.name);
+        }
+        *population = city.population;
+        *hp = city.hp;
+        *walls = wall_tier > 0;
+        *walls_level = wall_tier;
+        *walls_upgrades = city.walls_upgrades;
+        *walls_damage = city.walls_damage;
+        *citadel = wall_tier >= 2;
+        *star_fort = wall_tier >= 3;
+        *has_workshop = city
+            .buildings
+            .iter()
+            .any(|building| crate::data::is_workshop_line_building(*building));
+        *has_air_defence = crate::data::has_building(&city.buildings, BuildingKind::AirDefence);
+        *walls_breached_by = city.walls_breached_by;
+        *constantinople_walls = city.has_constantinople_walls();
+        *is_capital = city.is_capital;
+        *razing = city.razing;
+    }
+
+    /// Construct a fogged public-identity `CityMemory` directly from `city` (matching
+    /// `with_public_identity(&CityMemory::from(city), None)` without allocating an intermediate).
+    pub fn with_public_identity_from_city(city: &City) -> Self {
+        Self {
+            id: city.id,
+            owner: city.owner,
+            name: city.name.clone(),
+            population: 1,
+            hp: crate::data::CITY_HP,
+            walls: false,
+            walls_level: 0,
+            walls_upgrades: 0,
+            walls_damage: 0,
+            citadel: false,
+            star_fort: false,
+            has_workshop: false,
+            has_air_defence: false,
+            walls_breached_by: None,
+            constantinople_walls: false,
+            is_capital: false,
+            razing: false,
+        }
+    }
+
+    /// Update an existing fogged `CityMemory`'s public identity directly from `city`.
+    pub fn update_public_identity_from_city(&mut self, city: &City) {
+        if self.id != city.id {
+            *self = Self::with_public_identity_from_city(city);
             return;
         }
-        if self.owner != current.owner {
+        if self.owner != city.owner {
             self.walls_breached_by = None;
             self.constantinople_walls = false;
             self.razing = false;
         }
-        self.owner = current.owner;
-        if self.name != current.name {
-            self.name.clone_from(&current.name);
+        self.owner = city.owner;
+        if self.name != city.name {
+            self.name.clone_from(&city.name);
         }
     }
 }
@@ -1069,6 +1236,9 @@ pub struct Player {
     /// VP v2: each era this empire has entered, from the second on (`objectives`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub eras: BTreeMap<u8, crate::objectives::EraRecord>,
+    /// Mission trees (Beta): the missions this empire has begun, by `missions::Slot::key`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missions: BTreeMap<u8, crate::missions::MissionRecord>,
     /// Permanently chosen on completion; captured buildings never populate this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub great_work_completed: Option<BuildingKind>,
@@ -1146,6 +1316,11 @@ pub struct Player {
     /// each has used supply and whether it is idle (`resources::update_supply`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supply: Vec<crate::resources::SupplyRecord>,
+    /// Industry (Beta) (#3333): `Machines`-using units and hangared aircraft currently idle for
+    /// lack of `Steel` (working `Factory` capacity), separate from raw `Oil` supply. Sorted by
+    /// `UnitId`; empty and omitted outside `industry` mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steel_idle: Vec<UnitId>,
     /// A Treatise Age card being paid: Science goes to it instead of research
     /// (`objectives::Treatise`, `rules::cities::process_research`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1362,6 +1537,7 @@ static BARBARIAN_PLAYER: std::sync::LazyLock<Player> = std::sync::LazyLock::new(
     decadence_percent: 0,
     fight: crate::objectives::FightStats::ZERO,
     eras: BTreeMap::new(),
+    missions: Default::default(),
     great_work_completed: None,
     great_work_holder: None,
     faction_goal_done: false,
@@ -1383,6 +1559,7 @@ static BARBARIAN_PLAYER: std::sync::LazyLock<Player> = std::sync::LazyLock::new(
     goal_rule: None,
     // Barbarians have no economy: no supply.
     supply: Vec::new(),
+    steel_idle: Vec::new(),
     treatise: None,
     food_tribute: None,
     levy: None,
@@ -1426,11 +1603,31 @@ impl GameState {
         !owner.is_barbarian() && self.player(owner).techs.contains(&crate::data::EMBARK_TECH)
     }
 
+    pub fn can_cross_mountains(&self, owner: PlayerId) -> bool {
+        !owner.is_barbarian()
+            && crate::data::alpine_passes(
+                self.setup.rule_experiments.faction_rules_off,
+                self.player(owner).faction,
+            )
+    }
+
+    /// Price only the final combat edge. Callers must verify a hostile military target.
+    pub fn mountain_attack_cost(&self, u: &Unit, from: Hex, to: Hex) -> Option<i32> {
+        let t = self.map.get(to)?;
+        if t.terrain != Terrain::Mountains || self.can_cross_mountains(u.owner) {
+            return None;
+        }
+        self.priced_step(u, from, to, crate::data::mountain_cost(t.road != 0))
+    }
+
     /// Movement cost for `owner` entering tile `index`, allowing Coast (cost 1, no road bonus)
     /// once `owner` knows `Currency`. Generic `Map::move_cost` stays strictly land-only.
     #[inline]
     pub fn tile_move_cost_at_for(&self, owner: PlayerId, index: usize) -> Option<i32> {
         let t = &self.map.tiles[index];
+        if t.terrain == Terrain::Mountains && self.can_cross_mountains(owner) {
+            return Some(crate::data::mountain_cost(t.road != 0));
+        }
         if t.terrain == Terrain::Coast && self.can_embark_coast(owner) {
             return Some(1);
         }
@@ -1451,7 +1648,10 @@ impl GameState {
     /// including rough terrain and Egyptian Chariot Archers) cost 1 move. Movement resolution and
     /// route previews both use this.
     pub fn unit_step_cost_from(&self, u: &Unit, from: Hex, to: Hex) -> Option<i32> {
-        let base = self.tile_move_cost_for(u.owner, to)?;
+        self.priced_step(u, from, to, self.tile_move_cost_for(u.owner, to)?)
+    }
+
+    fn priced_step(&self, u: &Unit, from: Hex, to: Hex, base: i32) -> Option<i32> {
         if self
             .map
             .get(from)
@@ -1463,15 +1663,18 @@ impl GameState {
         {
             return Some(1);
         }
-        let step = self.map.step_cost(from, to)?;
-        let river = step - base;
+        let river = i32::from(self.map.has_unbridged_river(from, to))
+            * crate::rivers::RIVER_CROSSING_MOVE_COST;
+        let step = base + river;
         Some(if self.is_chariot_archer(u) {
             crate::data::chariot_step_cost(base, self.unit_moves_of(u)) + river
         } else if self.ignores_rough_terrain(u)
-            && self
-                .map
-                .get(to)
-                .is_some_and(|t| matches!(t.terrain, Terrain::Hills | Terrain::Forest))
+            && self.map.get(to).is_some_and(|t| {
+                matches!(
+                    t.terrain,
+                    Terrain::Hills | Terrain::Forest | Terrain::Mountains
+                )
+            })
         {
             1 + river
         } else {
@@ -1520,6 +1723,7 @@ impl GameState {
             )
     }
 
+    #[inline]
     pub fn player(&self, id: PlayerId) -> &Player {
         if id.is_barbarian() {
             return &BARBARIAN_PLAYER;
@@ -1527,14 +1731,17 @@ impl GameState {
         &self.players[id.0 as usize]
     }
 
+    #[inline]
     pub fn player_mut(&mut self, id: PlayerId) -> &mut Player {
         &mut self.players[id.0 as usize]
     }
 
+    #[inline]
     pub fn team_of(&self, id: PlayerId) -> TeamId {
         self.player(id).team
     }
 
+    #[inline]
     pub fn same_team(&self, a: PlayerId, b: PlayerId) -> bool {
         self.team_of(a) == self.team_of(b)
     }

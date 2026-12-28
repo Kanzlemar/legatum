@@ -1,4 +1,5 @@
 import { ownerName as ownerNameOf } from '../barbarians';
+import { factionIfMet, unmetPlayer } from '../empires';
 import type { BattleForecast, CityAssaultForecast, CombinedUnitForecast, Faction, Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { attacksInMelee, itemName, unitClass } from '../data';
 import { hexEq } from '../hex';
@@ -8,10 +9,9 @@ import { VpSeal } from './vpParts';
 import { captureHoldLine } from '../holdSources';
 import { playerColor } from '../theme';
 import { useGame } from '../store';
-import { siegeTier } from '../combat';
 import { WALLS_STONE } from '../map/siegeMark';
 import { teammateMayMeetDefence } from '../airWing';
-import { assaultShareLines, bombardText, compassFrom, garrisonHeadline, homecoming, homecomingLine, wallsLine } from './forecastWarnings';
+import { assaultShareLines, bombardText, compassFrom, garrisonHeadline, homecoming, homecomingLine } from './forecastWarnings';
 import { usePlacedCard, type CardAnchor } from './usePlacedCard';
 import { unitEra } from '../map/unitEra';
 import { EraTab } from './EraTab';
@@ -37,32 +37,36 @@ export function AftermathLine({ m }: { m: ReturnType<typeof forecastModel> }) {
   );
 }
 
+/** The width a hover forecast takes when its own would cover the selected unit's card: it fits beside a 1000 px map's unit card (#2539). */
+const NARROW = 300;
 
 /**
  * The whole fight at a city in one place (user, 2026-10-19, T187 Lugano): the city, the garrison under it, whether it is
  * captured this turn and what your unit is left with. Every number is core's (`CityAssaultForecast`), pooled with the
- * attacks you have queued on the same city.
+ * attacks you have queued on the same city. The city's own health is in the right-hand column, so it gets a row here only when that column can't show it (#2539).
  */
 function AssaultBlock({ m, view, unit, home }: { m: ReturnType<typeof forecastModel>; view: PlayerView; unit: UnitView; home: boolean }) {
   const t = assaultText(m, view, home);
   if (!t) return null;
   const faction = view.players.find((p) => p.id === view.me)?.faction;
   // Always shown: nothing in a hover card can be clicked (pointer-events: none), so the list is kept short instead (#2114 review).
-  const shares = assaultShareLines(m.assault!, m.city!.name, (x) => shareLabel(view, x, unit.id, m.city!.pos), (k) => itemName({ kind: 'Unit', unit: k }, faction), unit.id, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === m.city!.owner)?.faction), (x) => teammateMayMeetDefence(view, x.unit, m.city!.pos));
+  const shares = assaultShareLines(m.assault!, m.city!.name, (x) => shareLabel(view, x, unit.id, m.city!.pos), (k) => itemName({ kind: 'Unit', unit: k }, faction), unit.id, itemName({ kind: 'Building', building: 'Walls' }, factionIfMet(view, m.city!.owner)), (x) => teammateMayMeetDefence(view, x.unit, m.city!.pos));
+  // The headline already says it ("You will capture Berea"): short windows drop the repeat under a list of attacks (#2539).
+  const repeatsHead = m.headline.title === `You will capture ${m.city!.name}` && t.capture === `${m.city!.name} is captured this turn.`;
   return (
     <div className="forecast-assault" data-testid="forecast-assault" data-capture={m.assault!.capture_chance} data-attacks={m.assault!.attacks}>
       <div className="forecast-assault-title">{t.title}</div>
       {t.rows.map((r) => (
         <div key={r.key} className={`forecast-assault-row ${r.key}`} data-testid={`forecast-assault-${r.key}`}>
           <span className="forecast-assault-name">{r.label}</span>
-          <span className="forecast-assault-hp"><span className="fside-hp-word">Health</span> {r.hp} → <b>{r.after}</b>{r.note ? <em className={r.key === 'city' ? 'carry' : undefined} data-testid={r.key === 'city' ? 'forecast-assault-carried' : undefined}> {r.note}</em> : null}</span>
+          <span className="forecast-assault-hp"><span className="fside-hp-word">Health</span> {r.hp} → <b>{r.after}</b>{r.note ? <em className={r.after > 0 ? 'carry' : undefined} data-testid="forecast-assault-note"> {r.note}</em> : null}</span>
         </div>
       ))}
       {shares.length > 0 && <div className="forecast-assault-shares" data-testid="forecast-assault-shares">
         <b className="forecast-assault-name">Each attack</b>
         <ul>{shares.map((line, i) => <li key={i} className={line.startsWith('Not needed') ? 'idle' : undefined}>{line}</li>)}</ul>
       </div>}
-      <div className={`forecast-assault-capture ${t.captureTone}`} data-testid="forecast-assault-capture">{t.capture}</div>
+      <div className={`forecast-assault-capture ${t.captureTone}${repeatsHead ? ' repeats-head' : ''}`} data-testid="forecast-assault-capture">{t.capture}</div>
     </div>
   );
 }
@@ -116,16 +120,16 @@ export function CombinedForecastCard({
 }) {
   const placed = usePlacedCard<HTMLDivElement>(anchor);
   const s = combinedSummary(combined);
-  const defFaction = view.players.find((p) => p.id === combined.defender_owner)?.faction;
+  const defFaction = factionIfMet(view, combined.defender_owner);
   const defName = itemName({ kind: 'Unit', unit: combined.defender_kind }, defFaction);
-  const ownerName = ownerNameOf(view, combined.defender_owner);
+  const ownerName = unmetPlayer(view, combined.defender_owner) ? 'Unknown empire' : ownerNameOf(view, combined.defender_owner);
   return (
     <div className="forecast forecast-combined-card" ref={placed.ref} style={placed.style} data-testid="forecast-combined-card" data-verdict={combined.killed ? 'win' : 'even'}>
       <div className={`forecast-head ${s.tone}`}>
         <span className="forecast-kind">{s.title}</span>
         <div className="forecast-verdict" data-testid="forecast-combined-headline">{combined.killed ? `${defName} destroyed` : `${defName} survives`}</div>
         <div className={`forecast-outcome ${s.tone}`} data-testid="forecast-combined-hp">
-          {ownerName} {defName}: health {combined.defender_hp} → {combined.hp_after}
+          {defName} ({ownerName}): health {combined.defender_hp} → {combined.hp_after}
         </div>
       </div>
       <CombinedBlock combined={combined} hideTitle />
@@ -185,7 +189,7 @@ export function ForecastCard({
   doomed?: boolean;
 }) {
   const orders = useGame((s) => s.orders[s.seat]) ?? [];
-  const placed = usePlacedCard<HTMLDivElement>(anchor);
+  const placed = usePlacedCard<HTMLDivElement>(anchor, NARROW);
   // The hover card can't be clicked (`pointer-events: none`), so it leaves out the lines you open.
   const opens = !anchor;
   if (f.bombard) return <BombardCard f={f} view={view} unit={unit} target={target} placed={placed} />;
@@ -194,7 +198,7 @@ export function ForecastCard({
   const { city, fire, strike } = m;
   const split = healthSplit(f, m);
   const faction = view.players.find((p) => p.id === unit.owner)?.faction;
-  const defFaction = view.players.find((p) => p.id === m.defOwner)?.faction;
+  const defFaction = factionIfMet(view, m.defOwner);
   // Which lines show, and their words, are shared with the phone's Why? sheet (forecastWhy.ts::forecastLines); the card
   // only places them. The shot alternative keeps its own block here (it carries the key to press).
   const lines = forecastLines(f, m, view, unit, target, { ranged, routeWarning, bowNote });
@@ -239,6 +243,7 @@ export function ForecastCard({
       {n.hold && <div className="forecast-vp" data-testid="forecast-hold">{n.hold.text}</div>}
       {n.homecoming && <div className="forecast-vp" data-testid="forecast-homecoming">{n.homecoming.text}</div>}
       {n.upkeep && <div className="forecast-risk" data-testid="capture-city-upkeep"><Amounts text={n.upkeep.text} /></div>}
+      {n.peak && <div className="forecast-shield" data-testid="forecast-peak">{n.peak.text}</div>}
       {n.outrider && <div className="forecast-risk forecast-outrider" data-testid="forecast-outrider">{n.outrider.text}</div>}
       {m.aftermath?.severe && <AftermathLine m={m} />}
       {n.era &&
@@ -267,14 +272,14 @@ export function ForecastCard({
           faction={defFaction}
           owner={m.ownerName}
           era={m.defUnit?.military ? unitEra(m.defUnit.kind as UnitKind) : undefined}
-          color={playerColor(m.defOwner)}
+          color={unmetPlayer(view, m.defOwner) ? undefined : playerColor(m.defOwner)}
           strength={m.strengths.them.total}
           strengthLabel={m.intercepted ? 'Air Defence' : undefined}
           hp={f.defender_hp}
           max={m.defMax}
           after={m.defAfter}
           deltaText={m.combinedDefDelta}
-          omitEndingHealth={m.interceptedWithCombined}
+          omitEndingHealth={m.interceptedWithCombined || m.wallsTakeAll}
           walls={city && !(m.defUnit && m.defUnit.military) && f.walls && (f.walls.max_hp ?? 0) > 0
             ? { hp: f.walls.hp ?? 0, max: f.walls.max_hp ?? 0, loss: m.wallsLoss } : undefined}
           right
@@ -290,6 +295,7 @@ export function ForecastCard({
       {n.walls && <div className={`forecast-shield forecast-walls${n.walls.tone === 'good' ? ' good' : ''}`} data-testid="forecast-walls">{n.walls.text}</div>}
       {n['city-heal'] && <div className="forecast-foot forecast-note" data-testid="forecast-city-heal">{n['city-heal'].text}</div>}
       {n['air-defence'] && <div className={`forecast-shield${n['air-defence'].tone === 'good' ? ' good' : ''}`} data-testid="forecast-air-defence">{n['air-defence'].text}</div>}
+      {n['air-superiority'] && <div className="forecast-foot forecast-note" data-testid="forecast-air-superiority">{n['air-superiority'].text}</div>}
       {n.counter && <div className="forecast-foot forecast-counter" data-testid="forecast-counter-split">{n.counter.text}</div>}
       {/* The city's shot changes the outcome, so it is a red risk row up top, never a footnote. */}
       {n['city-fire'] && <div className="forecast-risk bad forecast-city-fire" data-testid="forecast-city-fire" role="alert">
@@ -342,20 +348,23 @@ export function ForecastSummary({ forecast: f, ranged, view, unit, target, assau
       </div>
     );
   }
+  // The same line as the card and the phone's Why?, which leave it out when your attacks break the Walls together.
+  const wallsNote = f.walls && f.walls.covered > 0 ? forecastLines(f, m, view, unit, target, { ranged }).notes.find((x) => x.key === 'walls') : undefined;
   const combinedText = !m.city && combined ? combinedSummary(combined) : null;
   return (
     <div className="forecast-summary" data-testid="forecast-summary" data-verdict={m.verdict}>
       <div className="forecast-summary-line">
         <b className={`forecast-summary-verdict ${m.tone}`}>{m.headline.title}</b>
-        <span>Your <RankMark level={unit.level ?? 0} faction={view.players.find((p) => p.id === unit.owner)?.faction} compact /> {m.unitLabel}: health <b>{f.attacker_hp} → {m.headline.kind === 'loss' ? 'lost' : m.hpAfter}</b></span>
+        <span>Your <RankMark level={unit.level ?? 0} faction={view.players.find((p) => p.id === unit.owner)?.faction} compact /> {m.unitLabel}: health <b>{m.headline.kind === 'loss' ? `${f.attacker_hp} → lost` : m.hpAfter === f.attacker_hp ? f.attacker_hp : `${f.attacker_hp} → ${m.hpAfter}`}</b></span>
         {!m.interceptedWithCombined && (
-          <span><RankMark level={m.defUnit?.level ?? 0} faction={view.players.find((p) => p.id === m.defOwner)?.faction} compact />{m.defName}: health <b>{f.defender_hp} → {m.defAfter}</b></span>
+          <span><RankMark level={m.defUnit?.level ?? 0} faction={factionIfMet(view, m.defOwner)} compact />{m.defName}: health <b>{m.wallsTakeAll || m.defAfter === f.defender_hp ? f.defender_hp : `${f.defender_hp} → ${m.defAfter}`}</b></span>
         )}
       </div>
       {/* This turn's cost to your unit, before the capture and occupation lines (UI review of #2114: it fell below the fold). */}
       {m.fire && m.city && <div className="forecast-summary-fire bad">City fire: {m.city.name} {f.walls && f.walls.covered > 0 ? 'still ' : ''}fires first, −{m.fire.fire} health</div>}
       <div className={`forecast-summary-line forecast-outcome ${m.headline.tradeTone}`}>{tradeMark(m.headline.tradeTone)}{m.headline.detail}</div>
       {combined && combinedText && <div className={`forecast-summary-shield forecast-assault-capture ${combinedText.tone}`} data-testid="forecast-combined-summary">{combinedText.title}: health {combined.defender_hp} → <b>{combined.hp_after}</b> · {combinedText.outcome}</div>}
+      {m.peak && <div className="forecast-summary-shield">{m.peak}</div>}
       {m.aftermath && <div className={`forecast-summary-shield forecast-aftermath${m.aftermath.severe ? ' severe' : ''}`} data-testid="forecast-aftermath" data-risk={m.aftermath.risk}>{m.aftermath.line}</div>}
       {m.fortify && <div className="forecast-summary-shield forecast-fortify" data-testid="forecast-fortify">This assumes the {m.defName} stays fortified (+{m.fortify.bonus} strength).</div>}
       {m.city && m.assault && <div className={`forecast-summary-shield forecast-assault-capture ${assaultText(m, view, homecoming(m.city, unit, ranged))!.captureTone}`} data-testid="forecast-assault">{assaultText(m, view, homecoming(m.city, unit, ranged))!.capture}</div>}
@@ -366,7 +375,7 @@ export function ForecastSummary({ forecast: f, ranged, view, unit, target, assau
       {m.rebelWarning && <div className="forecast-summary-shield" data-testid="forecast-last-city">{m.rebelWarning}</div>}
       {m.city && !m.assault && f.garrison && <div className="forecast-summary-shield">{garrisonHeadline(f, view, m.city.name, ranged, unitClass(unit.kind as UnitKind) === 'Air')}</div>}
       {/* The touch card has no room to spare: it names the walls only when Siege changes the fight; the numbers above already show the halving. */}
-      {m.city && !f.air_defence && f.walls && f.walls.covered > 0 && <div className="forecast-summary-shield" data-testid="forecast-walls">{wallsLine(f, m.city.name, m.unitLabel, siegeTier(view.research.known), 0, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === m.city!.owner)?.faction))!.text}</div>}
+      {wallsNote && <div className="forecast-summary-shield" data-testid="forecast-walls">{wallsNote.text}</div>}
       {m.counterText && <div className="forecast-summary-shield">{m.counterText}</div>}
     </div>
   );
@@ -415,7 +424,7 @@ function Side({
   level?: number;
   faction?: Faction;
   owner: string;
-  color: string;
+  color?: string;
   strength: number;
   /** Whose strength it is, when it is not this side's own (an Air Defence fights for its city). */
   strengthLabel?: string;
@@ -424,7 +433,7 @@ function Side({
   after: number;
   /** Optional override for the health-loss delta label (e.g. "−58 combined"). */
   deltaText?: string;
-  /** When true (e.g. intercepted air strike with other queued attacks), show current health only and leave ending health to the conditional combined forecast. */
+  /** Show current health only: the Walls take the whole hit, or an intercepted strike leaves the ending health to the conditional combined forecast. */
   omitEndingHealth?: boolean;
   /** The city's shot, when it is folded into this side's result. */
   fire?: number;
@@ -451,8 +460,8 @@ function Side({
           <div className="hp-after" style={{ width: `${((walls.hp - walls.loss) / walls.max) * 100}%`, background: WALLS_STONE }} />
           <div className="hp-lost" style={{ width: `${(walls.loss / walls.max) * 100}%` }} />
         </div>
-        <div className="fside-hp" data-testid="forecast-defender-walls">
-          <span className="fside-hp-word">{itemName({ kind: 'Building', building: 'Walls' }, faction)}</span> {walls.hp} → <b>{walls.hp - walls.loss}</b>
+        <div className="fside-hp fside-walls-hp" data-testid="forecast-defender-walls">
+          <span className="fside-hp-word">{itemName({ kind: 'Building', building: 'Walls' }, faction)}</span> <span className="fside-hp-figures">{walls.loss === 0 ? <b>{walls.hp}</b> : <>{walls.hp} → <b>{walls.hp - walls.loss}</b></>}</span>
         </div>
         {walls.loss > 0 && <div className="fside-lost fside-delta">−{walls.loss} {itemName({ kind: 'Building', building: 'Walls' }, faction)}</div>}
       </>}
@@ -463,7 +472,7 @@ function Side({
       </div>
       {/* Health in words, not colour alone (user, 2026-11-25: a new player read neither the bar colours nor "HP"). */}
       <div className="fside-hp" data-testid={right ? 'forecast-defender-hp' : 'forecast-attacker-hp'} data-after={omitEndingHealth ? undefined : after}>
-        <span className="fside-hp-word">Health</span> {omitEndingHealth ? <b>{hp}</b> : <>{hp} → {lost ? <b className="fside-lost">lost</b> : <b>{after}</b>}</>}
+        <span className="fside-hp-word">Health</span> {omitEndingHealth || (!lost && after === hp) ? <b>{hp}</b> : <>{hp} → {lost ? <b className="fside-lost">lost</b> : <b>{after}</b>}</>}
       </div>
       {!omitEndingHealth && !lost && hp > after && <div className="fside-lost fside-delta">{deltaText ?? `−${hp - after} health`}</div>}
       {/* Only a real split: with no attack part the health line above already says it (UI review of #2114: "−27" three times). */}

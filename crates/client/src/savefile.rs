@@ -11,9 +11,14 @@ pub const NOT_A_SAVE_MESSAGE: &str = "This file is not a Legatum save. Nothing w
 pub const DAMAGED_SAVE_MESSAGE: &str = "This save file is damaged and can't be loaded. Your save file is kept; choose another file or start a new game.";
 /// The file's format is one this build does not read.
 pub const NEWER_FORMAT_MESSAGE: &str = "This save file was made by a different version of Legatum and can't be loaded. Your save file is kept; choose another file or start a new game.";
-/// A game with more than one human seat: the phone's screens play one. The web's own words point to
-/// hosting it online, which the web's screens do: the title's Classic screens button opens them.
-pub const OTHER_PLAYERS_MESSAGE: &str = "This game has other players. Tap Classic screens on the title screen, then open Multiplayer and choose Host a saved game.";
+/// A game with more than one human seat is not opened to play here: it is hosted online, from Multiplayer's Host a
+/// saved game (the web's words, `store.ts` `openSave`). The phone's title sends such a file there by itself.
+pub const OTHER_PLAYERS_MESSAGE: &str = "This game has other players. Open Multiplayer and choose Host a saved game, so they can rejoin.";
+/// The engine's reason when every empire in the game is AI: the phone has no way to watch a saved one.
+pub const NO_HUMAN_SEAT: &str = "this game has no human seat to play";
+/// The file of a watched AI vs AI game, which the website opens to watch again (`store.ts` `openSave`).
+pub const WATCHED_GAME_MESSAGE: &str =
+    "This is a watched AI vs AI game, which the app can't open. Load it on the website instead.";
 /// Any other reason a save did not open: the engine's words go to the log, never the screen.
 pub const COULD_NOT_OPEN_MESSAGE: &str = "The saved game could not be opened. Nothing was changed; choose another file or start a new game.";
 /// "Load an earlier turn" with nothing earlier kept. The phone's store keeps 3 turns a game
@@ -92,6 +97,9 @@ pub fn load_error_message(detail: &str, playtest: Option<&str>) -> String {
     if detail.starts_with("This game was saved by ") || detail == NOT_A_SAVE_MESSAGE {
         return detail.to_string();
     }
+    if detail == NO_HUMAN_SEAT {
+        return WATCHED_GAME_MESSAGE.into();
+    }
     let lower = detail.to_ascii_lowercase();
     if lower.contains("incompatible rules version") || lower.contains("incompatible engine") {
         return older_rules_message(playtest);
@@ -106,15 +114,20 @@ pub fn load_error_message(detail: &str, playtest: Option<&str>) -> String {
     COULD_NOT_OPEN_MESSAGE.into()
 }
 
-/// TS `earlierTurnForecast`: which turns are played again, and that what was done in them is lost.
-pub fn earlier_turn_forecast(pick: u32, current: u32) -> String {
-    if pick + 1 >= current {
-        format!("Turn {pick} is played again. What you did in it is lost.")
+/// TS `earlierTurnForecast`: which turns are played again, and that what was done in them, and any orders given this
+/// turn (`orders`), is lost.
+pub fn earlier_turn_forecast(pick: u32, current: u32, orders: bool) -> String {
+    let lost = if orders {
+        ", and your orders this turn, are lost."
     } else {
-        format!(
-            "Turns {pick} to {} are played again. What you did in them is lost.",
-            current - 1
-        )
+        " is lost."
+    };
+    if pick + 1 >= current {
+        format!("Turn {pick} is played again. What you did in it{lost}")
+    } else {
+        let last = current - 1;
+        let joined = if last - pick == 1 { "and" } else { "to" };
+        format!("Turns {pick} {joined} {last} are played again. What you did in them{lost}")
     }
 }
 
@@ -205,6 +218,10 @@ mod tests {
             DAMAGED_SAVE_MESSAGE
         );
         assert_eq!(
+            load_error_message(NO_HUMAN_SEAT, None),
+            WATCHED_GAME_MESSAGE
+        );
+        assert_eq!(
             load_error_message("Error: something odd", None),
             COULD_NOT_OPEN_MESSAGE
         );
@@ -213,12 +230,24 @@ mod tests {
     #[test]
     fn the_earlier_turn_lines_match_the_web() {
         assert_eq!(
-            earlier_turn_forecast(11, 12),
+            earlier_turn_forecast(11, 12, false),
             "Turn 11 is played again. What you did in it is lost."
         );
         assert_eq!(
-            earlier_turn_forecast(9, 12),
+            earlier_turn_forecast(10, 12, false),
+            "Turns 10 and 11 are played again. What you did in them is lost."
+        );
+        assert_eq!(
+            earlier_turn_forecast(9, 12, false),
             "Turns 9 to 11 are played again. What you did in them is lost."
+        );
+        assert_eq!(
+            earlier_turn_forecast(9, 12, true),
+            "Turns 9 to 11 are played again. What you did in them, and your orders this turn, are lost."
+        );
+        assert_eq!(
+            earlier_turn_forecast(11, 12, true),
+            "Turn 11 is played again. What you did in it, and your orders this turn, are lost."
         );
         let at = "2026-12-16T10:00:00.000Z";
         let ms = parse_iso_timestamp(at).unwrap();

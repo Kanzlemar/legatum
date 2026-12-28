@@ -1,5 +1,5 @@
 // Plain one-line definitions of the diplomatic states, shown first wherever a player meets them
-// (offer cards, Offer buttons, relation headers, the Guide), with the full rules one click further.
+// (offer rows and the answering table, Offer buttons, relation headers, the Guide), with the full rules one click further.
 // Numbers come from the core snapshot (rules.generated.json).
 import { RULES } from './data';
 
@@ -19,12 +19,12 @@ export const ALLIANCE_SHARES = 'Allies defend each other at once, and each ally 
 
 export const TREATY_DEFINITION = {
   Peace: `You can’t attack each other. Peace signed after a War starts a ${guaranteeTurns}-turn truce; neither side can declare War or be pulled into War with the other during it. After it ends, a declaration starts War at once.`,
-  Alliance: `${ALLIANCE_SHARES} Each ally pays Gold a turn for its cities, but nothing while at War with an empire close to winning.`,
+  Alliance: `${ALLIANCE_SHARES} Each ally pays Gold a turn for its cities, but neither pays while either is at War with an empire close to winning.`,
   War: `You can attack each other, and so can the allies who joined each side. A Peace treaty ends only the war between its two teams once both agree, then starts a ${guaranteeTurns}-turn truce for that pair. Other wars continue.`,
   /** Deals only (rules 61). */
   OpenBorders: 'Your units may enter each other’s land. Either side can close the borders for free.',
   /** Deals only (rules 107). */
-  Trade: 'A standalone exchange of Gold, 30-turn Gold a turn, or 30-turn strategic resource leases. Diplomatic relations do not change.',
+  Trade: 'Trade needs a road. Exchange Gold now, or trade Gold, Food or strategic resources for 30 turns.',
 } as const;
 
 export type DefinedTreaty = keyof typeof TREATY_DEFINITION;

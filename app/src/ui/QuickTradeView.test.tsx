@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FixtureClient, meetAll } from '../test/fixtureEngine';
+import { FixtureClient, meetAll, connectForTrade } from '../test/fixtureEngine';
 import { useGame } from '../store';
 import { DiplomacyPanel } from './DiplomacyPanel';
 import { PeaceTalks } from '../celebrate/PeaceTalks';
@@ -29,6 +29,7 @@ async function start({
   await client.newGame(setup);
   const s = client.debugState();
   meetAll(s);
+  if (deals) connectForTrade(s);
   if (unmet.length > 0) {
     s.diplomacy!.contacts = (s.diplomacy!.contacts ?? []).filter((pair) => {
       const [a, b] = pair;
@@ -171,6 +172,31 @@ it('at War, the Peace price opens the deal table on Peace', async () => {
   act(() => (cellOf(1, 'Peace') as HTMLButtonElement).click());
   expect(table()!.querySelector<HTMLButtonElement>('[data-testid=deal-kind-Peace]')!.getAttribute('aria-pressed')).toBe('true');
   expect(table()!.querySelector<HTMLInputElement>('[data-testid=deal-they-give] input')!.value).toBe('40');
+});
+
+it('at War, the deal table says "make Peace first" once, under the agreements it rules out', async () => {
+  await start({ warWith: [1], quotes: (_f, _t, kind) => kind === 'Peace' ? { acceptable: true, gold: -40, affordable: true } : { acceptable: false, gold: 0, affordable: false } });
+  render(true);
+  act(() => tabButton('Quick deals')!.click());
+  act(() => (cellOf(1, 'Peace') as HTMLButtonElement).click());
+  expect(table()!.textContent!.match(/At War: make Peace first\./g)).toHaveLength(1);
+  const why = table()!.querySelector('[data-testid=deal-kinds-why]')!;
+  expect(why.textContent).toBe('At War: make Peace first.');
+  for (const kind of ['OpenBorders', 'Alliance', 'Trade']) {
+    const chip = table()!.querySelector<HTMLButtonElement>(`[data-testid=deal-kind-${kind}]`)!;
+    expect(chip.disabled).toBe(true);
+    expect(chip.getAttribute('aria-describedby')).toBe(why.id);
+  }
+  expect(table()!.querySelector('[data-testid=deal-kind-Peace]')!.hasAttribute('aria-describedby')).toBe(false);
+});
+
+it('at Peace, a reason only one agreement has stays on its own button', async () => {
+  await start({ quotes: () => ({ acceptable: true, gold: 60, affordable: true }) });
+  render(true);
+  act(() => tabButton('Quick deals')!.click());
+  act(() => (cellOf(1, 'Alliance') as HTMLButtonElement).click());
+  expect(table()!.querySelector('[data-testid=deal-kinds-why]')).toBeNull();
+  expect(table()!.querySelector('[data-testid=deal-kind-Peace]')!.textContent).toContain('Already at Peace.');
 });
 
 it('hides unmet empires from the grid and counts them in the footer', async () => {
@@ -353,6 +379,23 @@ it('shows replacement notice for different resource or opposite-direction Trade,
   expect(rowForTeam1().querySelector('[data-testid=trade-res-replaces]')?.textContent).toContain('Replaces your queued sell Iron Trade offer');
 });
 
+it('says when a one-click resource offer would end their waiting offer', async () => {
+  const { view } = await start({ gold: 200 });
+  const t1 = view.players.find((p) => p.team === 1)!.id;
+  const proposals = [{ id: 1, from: 1, to: view.team, proposer: t1, kind: 'Alliance' as const, created_turn: view.turn, respond_by: view.turn + 1, relation_version: 0 }];
+  const prev = useGame.getState().client!;
+  useGame.setState({
+    client: Object.assign(Object.create(Object.getPrototypeOf(prev)), prev, { suggestTradeGold: () => ({ acceptable: true, gold: -40, affordable: true }) }),
+    views: [{ ...view, diplomacy: { ...view.diplomacy, proposals, spare_supply: { [view.me]: { Iron: 2 }, [t1]: { Iron: 1 } } } }],
+    orders: [[]],
+  });
+  render(true);
+  act(() => tabButton('Quick deals')!.click());
+  act(() => container.querySelector<HTMLButtonElement>('[data-testid=quick-deals-tab-sell]')!.click());
+  const row = [...container.querySelectorAll<HTMLTableRowElement>('[data-testid=trade-res-row]')].find((r) => Number(r.dataset.team) === 1)!;
+  expect(row.querySelector('[data-testid=trade-res-replaces]')?.textContent).toBe('Ends their Alliance offer to you');
+});
+
 it('blocks selling supply pledged in an open outgoing proposal before quoting, and quotes the eligible AI seat on a 2-AI team', async () => {
   const { view } = await start({ gold: 200 });
   const t1 = view.players.find((p) => p.team === 1)!;
@@ -363,6 +406,7 @@ it('blocks selling supply pledged in an open outgoing proposal before quoting, a
     players: [...view.players, team1SecondSeat],
     diplomacy: {
       ...view.diplomacy,
+      commercial_partners: [...(view.diplomacy.commercial_partners ?? []), team1SecondSeat.id],
       proposals: [
         {
           id: 9,

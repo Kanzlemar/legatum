@@ -3,13 +3,15 @@
 // a tap, a card that opens in place (opening changes nothing) with its own buttons, and the queue in the dock with
 // Done, quiet until something is queued. The advisor's research steps ring real controls on the page.
 import type { Page } from '@playwright/test';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync } from 'node:fs';
+import { TECH_NAME } from '../src/data';
+import type { TechId } from '../src/types';
 import { test, expect } from './fixtures';
+import { seedSave, readSaveFile } from './autosave';
 import { setMapSeed } from './mapSeed';
 import type { GameWindow } from './tour/helpers';
 
+const LONGEST = (Object.keys(TECH_NAME) as TechId[]).reduce((a, b) => TECH_NAME[b].length > TECH_NAME[a].length ? b : a);
 const SIZES = [{ width: 390, height: 664 }, { width: 320, height: 568 }] as const;
 const SHOTS = process.env.LEGATUM_SHOTS;
 const shot = async (page: Page, name: string) => {
@@ -17,7 +19,7 @@ const shot = async (page: Page, name: string) => {
   mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: `${SHOTS}/${name}-${page.viewportSize()!.width}.png` });
 };
-const save = () => gunzipSync(readFileSync(fileURLToPath(new URL('./saves/p892-race-panel-t203.current.legatum.gz', import.meta.url)))).toString('utf8');
+const save = () => readSaveFile('p892-race-panel-t203.current.legatum.gz');
 const queue = (page: Page) => page.evaluate(() => {
   const s = (window as unknown as GameWindow).legatum.getState(), r = s.views![s.seat].research;
   const o = (s.orders[s.seat] ?? []).findLast((x) => x.type === 'SetResearch' || x.type === 'SetResearchQueue');
@@ -61,6 +63,35 @@ async function phoneRules(page: Page) {
 test.describe.configure({ mode: 'parallel' });
 for (const size of SIZES) test.describe(`Research page at ${size.width}×${size.height}`, () => {
   test.use({ viewport: size, hasTouch: true, isMobile: true });
+
+  test('a research goal with nothing queued can be cleared from the now card (#2807)', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.addInitScript(() => localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] })));
+    await page.goto('/?client=wasm');
+    await page.getByRole('button', { name: /^New game/ }).tap();
+    await setMapSeed(page, '424242');
+    await page.getByRole('button', { name: /^Start game/ }).tap();
+    await expect(page.locator('.m-shell')).toBeAttached({ timeout: 60_000 });
+    const rp = page.getByTestId('research-page'), now = rp.locator('.m-rp-now-card.empty');
+    // A short name and the longest one: both must fit beside the button.
+    for (const [tech, name] of [['Gunpowder', 'Gunpowder'], [LONGEST, TECH_NAME[LONGEST]]] as const) {
+      await page.evaluate((tech) => {
+        const s = (window as unknown as GameWindow).legatum.getState();
+        s.select(null);
+        s.editOrders((o) => [...o, { type: 'SetResearchGoal', tech }], 'queue');
+        s.set({ techOpen: true });
+      }, tech);
+      await expect(now).toContainText(name);
+      await phoneRules(page);
+      expect(await now.locator('b').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${name} is shown whole`).toBe(true);
+      await shot(page, `research-goal-${tech}`);
+      await page.getByTestId('clear-goal').tap();
+      await expect(now).toContainText('Tap a technology to choose');
+      await expect(page.getByTestId('clear-goal')).toHaveCount(0);
+      await expect(page.getByTestId('research-done')).not.toHaveClass(/pri/);
+      await shot(page, `research-goal-cleared-${tech}`);
+    }
+  });
 
   test('turn 1: the advisor rings a card, then Research, then + Queue for its picks, then Done', async ({ page }) => {
     test.setTimeout(150_000);
@@ -141,11 +172,7 @@ for (const size of SIZES) test.describe(`Research page at ${size.width}×${size.
 
   test('turn 203: later eras, a full queue, prerequisites by name, and queue edits in the open card', async ({ page }) => {
     test.setTimeout(150_000);
-    await page.addInitScript((save) => {
-      if (!location.protocol.startsWith('http')) return;
-      localStorage.setItem('legatum.autosave.v1', save);
-      localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] }));
-    }, save());
+    await seedSave(page, save());
     await page.goto('/?client=wasm');
     await page.getByRole('button', { name: /^Continue/ }).tap();
     await expect(page.locator('.m-shell')).toBeAttached({ timeout: 90_000 });

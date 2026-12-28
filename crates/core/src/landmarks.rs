@@ -20,43 +20,64 @@ pub fn is_landmark(building: BuildingKind) -> bool {
     data::is_great_work(building) || building == BuildingKind::YamRelayStation
 }
 
-pub fn check<R: economy::Reason>(
-    state: &GameState,
-    city: &City,
+/// State-free tile placement check for a landmark wonder, shared by [`check`] and client-side
+/// projections (`legatum_client`).
+#[allow(clippy::too_many_arguments)]
+pub fn tile_landmark_check<R: economy::Reason>(
     building: BuildingKind,
     tile: Hex,
+    city_pos: Hex,
+    city_name: &str,
+    on_map: bool,
+    is_land: bool,
+    owned_by_city: bool,
+    has_landmark_or_wonder: bool,
 ) -> Option<R> {
     if !is_landmark(building) {
         return Some(R::word(|| {
             "This building does not use a wonder tile".into()
         }));
     }
-    let Some(t) = state.map.get(tile) else {
+    if !on_map {
         return Some(R::word(|| "That tile is off the map".into()));
-    };
-    if !t.terrain.is_land()
-        || t.city != Some(city.id)
-        || t.owner != Some(city.owner)
-        || tile == city.pos
-        || tile.distance(city.pos) > data::CITY_WORK_RADIUS
+    }
+    if !is_land
+        || !owned_by_city
+        || tile == city_pos
+        || tile.distance(city_pos) > data::CITY_WORK_RADIUS
     {
         return Some(R::word(|| {
-            format!(
-                "Choose land owned by {} within three tiles, outside its centre",
-                city.name
-            )
+            format!("Choose land owned by {city_name} within three tiles, outside its centre")
         }));
     }
-    if t.landmark.is_some() || t.wonder.is_some() {
+    if has_landmark_or_wonder {
         return Some(R::word(|| "That tile already holds a wonder".into()));
     }
     None
 }
 
+pub fn check<R: economy::Reason>(
+    state: &GameState,
+    city: &City,
+    building: BuildingKind,
+    tile: Hex,
+) -> Option<R> {
+    let t = state.map.get(tile);
+    tile_landmark_check(
+        building,
+        tile,
+        city.pos,
+        &city.name,
+        t.is_some(),
+        t.is_some_and(|t| t.terrain.is_land()),
+        t.is_some_and(|t| t.city == Some(city.id) && t.owner == Some(city.owner)),
+        t.is_some_and(|t| t.landmark.is_some() || t.wonder.is_some()),
+    )
+}
+
 pub fn candidates(state: &GameState, city: &City, building: BuildingKind) -> Vec<ProductionItem> {
     city.pos
-        .within(data::CITY_WORK_RADIUS)
-        .into_iter()
+        .within_iter(data::CITY_WORK_RADIUS)
         .filter(|h| check::<economy::Blocked>(state, city, building, *h).is_none())
         .map(|tile| ProductionItem::Wonder { building, tile })
         .collect()
@@ -106,6 +127,28 @@ pub fn site(
     of: PlayerId,
     building: BuildingKind,
 ) -> Option<(Hex, Option<PlayerId>)> {
+    if !of.is_barbarian() {
+        let player = state.player(of);
+        if building == BuildingKind::YamRelayStation {
+            if player.faction != Faction::Mongols {
+                return None;
+            }
+            let hall_id = player.hall_city?;
+            if let Some(city) = state.cities.get(&hall_id) {
+                for h in city.pos.within_iter(data::CITY_WORK_RADIUS) {
+                    if let Some(t) = state.map.get(h)
+                        && let Some(site) = t.landmark
+                        && site.of == of
+                        && site.building == building
+                    {
+                        return Some((h, t.owner));
+                    }
+                }
+            }
+        } else if data::is_great_work(building) && player.great_work_completed != Some(building) {
+            return None;
+        }
+    }
     state.map.tiles.iter().enumerate().find_map(|(i, t)| {
         let site = t.landmark?;
         (site.of == of && site.building == building).then_some((state.map.hex_at(i), t.owner))
@@ -262,6 +305,31 @@ mod tests {
             !crate::scoring::vp(&s, P1)
                 .iter()
                 .any(|(src, _)| matches!(src, VpSource::GreatWork { of: P0 }))
+        );
+    }
+
+    #[test]
+    fn site_fast_path_matches_unbuilt_built_and_razed_station() {
+        let mut s = test_game(&[(Faction::Mongols, 0), (Faction::Rome, 1)]);
+        let id = found(&mut s, P0, at(5, 5));
+        assert_eq!(site(&s, P0, BuildingKind::YamRelayStation), None);
+        assert_eq!(site(&s, P1, BuildingKind::YamRelayStation), None);
+
+        let tile = at(6, 5);
+        complete(&mut s, id, BuildingKind::YamRelayStation, tile);
+        s.player_mut(P0).hall_city = Some(id);
+        assert_eq!(
+            site(&s, P0, BuildingKind::YamRelayStation),
+            Some((tile, Some(P0)))
+        );
+
+        // If the city is later removed while the landmark survives on unclaimed land,
+        // `site` still falls back to scanning the map and finds it.
+        s.cities.remove(&id);
+        s.map.get_mut(tile).unwrap().owner = None;
+        assert_eq!(
+            site(&s, P0, BuildingKind::YamRelayStation),
+            Some((tile, None))
         );
     }
 }

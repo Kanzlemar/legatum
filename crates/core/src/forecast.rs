@@ -3,6 +3,8 @@
 mod assault;
 mod cities;
 mod combined;
+#[cfg(test)]
+mod parity_tests;
 
 pub use assault::{
     AlongsideAttack, AssaultGarrison, AssaultShare, AssaultSupporter, CityAssaultForecast,
@@ -187,7 +189,7 @@ pub struct AirDefenceForecast {
     pub interceptor_parts: Vec<(String, i32)>,
     #[serde(default)]
     pub striker_parts: Vec<(String, i32)>,
-    /// Average damage the duel does to the striking aircraft.
+    /// Damage the duel does to the striking aircraft.
     pub expected_damage_to_attacker: i32,
     /// Chance (0-100) the duel destroys the striking aircraft.
     pub loss_chance: u32,
@@ -211,7 +213,7 @@ pub struct WallsForecast {
     pub hp: i32,
     #[serde(default)]
     pub max_hp: i32,
-    /// Average damage the attack does to the bar (included in `expected_damage_to_defender`).
+    /// Damage the attack does to the bar (included in `expected_damage_to_defender`).
     #[serde(default)]
     pub expected_damage: i32,
     /// Chance (0-100) this attack breaks the Walls (the bar reaches 0 and they are destroyed).
@@ -245,12 +247,9 @@ pub struct CityStrikeForecast {
 }
 
 impl CityStrikeForecast {
-    /// Exact integer mean of capped damage over the engine's rolls, not the neutral roll.
+    /// The shot's damage, capped at the target's `hp`.
     pub fn expected_damage(&self, hp: i32) -> i32 {
-        (combat::ROLL_MIN..=combat::ROLL_MAX)
-            .map(|roll| self.damage_at_roll(roll).min(hp.max(0)))
-            .sum::<i32>()
-            / (combat::ROLL_MAX - combat::ROLL_MIN + 1)
+        self.damage_at_roll(combat::ROLL_MIN).min(hp.max(0))
     }
 
     pub fn damage_at_roll(&self, roll: i32) -> i32 {
@@ -268,73 +267,104 @@ pub fn forecast_city_strike(
     unit: &crate::view::UnitView,
     pos: Hex,
 ) -> Option<CityStrikeForecast> {
-    if !city_fires(city)
-        || !unit.military
-        || !view.is_threat(city.owner, unit.owner)
+    forecast_city_strike_inner::<true>(view, city, unit, pos)
+}
+
+/// Like [`forecast_city_strike`], skipping the base `Breakdown::parts` lines to avoid
+/// allocations in AI scoring while computing identical `total` and `damage`.
+/// `Breakdown::parts` on the returned forecast is incomplete (optional situational bonus lines
+/// may still be appended) and must not be displayed to players.
+pub fn forecast_city_strike_quiet(
+    view: &PlayerView,
+    city: &crate::view::CityView,
+    unit: &crate::view::UnitView,
+    pos: Hex,
+) -> Option<CityStrikeForecast> {
+    forecast_city_strike_inner::<false>(view, city, unit, pos)
+}
+
+fn forecast_city_strike_inner<const PARTS: bool>(
+    view: &PlayerView,
+    city: &crate::view::CityView,
+    unit: &crate::view::UnitView,
+    pos: Hex,
+) -> Option<CityStrikeForecast> {
+    if !unit.military
         || !(1..=2).contains(&city.pos.distance(pos))
+        || !city_fires(city)
+        || !view.is_threat(city.owner, unit.owner)
     {
         return None;
     }
-    let city_strength = combat::city_defense_for_rules(
-        view.rule_experiments,
-        view.faction_of(city.owner),
-        city.population,
-        city.walls,
-        city.fort_tier(),
-        city.hp,
-        view.era_of(city.owner),
-    );
     let terrain = view.tile(pos)?.terrain.unwrap_or(Terrain::Plains);
-    let mut attacker_defense = combat::unit_defense_strength_for_rules(
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(unit.owner),
-        view.made_by(unit),
-        unit.kind,
-        unit.hp,
-        terrain,
-        if pos == unit.pos { unit.fortify } else { 0 },
-        unit.level,
-    );
-    combat::add_defense_perk_bonuses(
-        &mut attacker_defense,
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(unit.owner),
-        view.made_by(unit),
-        unit.kind,
-        &unit.promotions,
-        terrain,
-        view.cities.iter().any(|c| c.pos == pos),
-    );
-    if pos == unit.pos {
-        combat::add_phalanx_rules(
-            &mut attacker_defense,
-            view.rule_experiments.faction_rules_off,
-            view.made_by(unit),
-            unit.kind,
-            phalanx_neighbour(view, unit),
-        );
-    }
-    combat::add_cossack_homeland_bonus_rules(
-        &mut attacker_defense,
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(unit.owner),
-        view.made_by(unit),
-        unit.kind,
-        view_in_or_adjacent_own_territory(view, unit.owner, pos),
-    );
-    crate::resources::add_unsupplied(
-        &mut attacker_defense,
-        view.made_by(unit),
-        unit.kind,
-        false,
-        unit.unsupplied,
-    );
+    let fortify = if pos == unit.pos { unit.fortify } else { 0 };
+    let mut struck = fighter(view, unit, pos);
+    struck.phalanx &= pos == unit.pos;
+    let attacker_defense =
+        struck.defend::<PARTS>(terrain, stands_in_city(view, unit, pos), fortify, None);
+    let city_strength = if PARTS {
+        combat::city_defense_for_rules(
+            view.rule_experiments,
+            view.faction_of(city.owner),
+            city.population,
+            city.walls,
+            city.fort_tier(),
+            city.hp,
+            view.era_of(city.owner),
+        )
+    } else {
+        Breakdown {
+            total: combat::city_defense_vs_total(
+                view.rule_experiments,
+                view.faction_of(city.owner),
+                city.population,
+                u8::from(city.walls) + city.fort_tier(),
+                0,
+                city.hp,
+                view.era_of(city.owner),
+            ),
+            parts: Vec::new(),
+        }
+    };
     Some(CityStrikeForecast {
         city: city.id,
         damage: combat::damage(city_strength.total, attacker_defense.total, 100),
         city_strength,
         attacker_defense,
     })
+}
+
+/// `u` as the viewer knows it, fighting on `at`: its own tile, or the city it is about to hold.
+fn fighter<'a>(view: &PlayerView, u: &'a crate::view::UnitView, at: Hex) -> combat::Fighter<'a> {
+    let off = view.rule_experiments.faction_rules_off;
+    let made_by = view.made_by(u);
+    combat::Fighter {
+        off,
+        faction: view.faction_of(u.owner),
+        made_by,
+        kind: u.kind,
+        hp: u.hp,
+        level: u.level,
+        promotions: &u.promotions,
+        phalanx: phalanx_neighbour(view, u),
+        homeland: crate::data::is_cossack_rules(off, made_by, u.kind)
+            && view_in_or_adjacent_own_territory(view, u.owner, at),
+        unsupplied: u.unsupplied,
+        unsupplied_steel: u.unsupplied_steel,
+        barbarian: u.owner.is_barbarian(),
+    }
+}
+
+/// The terrain the viewer knows at `pos`; unknown terrain gives no bonus.
+fn known_terrain(view: &PlayerView, pos: Hex) -> Terrain {
+    view.tile(pos)
+        .and_then(|t| t.terrain)
+        .unwrap_or(Terrain::Plains)
+}
+
+/// Whether `u`, on `pos`, defends in a city. Only its promotions ask, so without any it is false.
+fn stands_in_city(view: &PlayerView, u: &crate::view::UnitView, pos: Hex) -> bool {
+    !u.promotions.is_empty() && view.cities.iter().any(|c| c.pos == pos)
 }
 
 /// Whether another Spartan Hoplite of `u`'s empire stands next to it among the units the viewer
@@ -382,8 +412,8 @@ pub fn city_strike_target(view: &PlayerView, city: &crate::view::CityView) -> Op
         .filter(|u| {
             u.military
                 && u.hp > 0
-                && view.is_threat(city.owner, u.owner)
                 && (1..=2).contains(&city.pos.distance(u.pos))
+                && view.is_threat(city.owner, u.owner)
         })
         .min_by_key(|u| (u.hp, u.id))
         .map(|u| u.id)
@@ -407,16 +437,8 @@ pub fn city_attack_target(view: &PlayerView, target: Hex) -> Option<combat::City
 }
 
 /// Who defends the target hex, as the viewer knows it.
-enum Defender {
-    Unit {
-        owner: PlayerId,
-        faction: Faction,
-        made_by: Faction,
-        kind: UnitKind,
-        hp: i32,
-        fortify: i32,
-        level: u8,
-    },
+enum Defender<'a> {
+    Unit(&'a crate::view::UnitView),
     City {
         faction: Faction,
         population: i32,
@@ -556,11 +578,12 @@ pub(crate) fn aircraft_strike_unit(
         upgrade_breakdown: None,
         upgrade_need: None,
         unsupplied: a.unsupplied,
-        unsupplied_loss: a
-            .unsupplied
-            .map(|_| crate::resources::unsupplied_penalty(stats.ranged)),
+        unsupplied_steel: a.unsupplied_steel,
+        unsupplied_loss: (a.unsupplied.is_some() || a.unsupplied_steel)
+            .then(|| crate::resources::unsupplied_penalty(stats.ranged)),
         upgrade_supply_blocker: None,
         upgrade_held_back: None,
+        upgrade_full_plan: None,
         siege: false,
         siege_offer: None,
         sight: None,
@@ -601,64 +624,35 @@ fn air_defence_forecast(
         .cities
         .iter()
         .find(|c| c.pos == target && c.has_air_defence && is_enemy(view, c.owner))?;
-    let off = view.rule_experiments.faction_rules_off;
-    let interceptor = crate::rules::air::AIR_DEFENCE_INTERCEPTOR;
     let faction = view.faction_of(city.owner);
-    let mut striker = combat::attack_strength_rules(
-        off,
-        view.faction_of(plane.owner),
-        view.made_by(plane),
-        plane.kind,
-        plane.hp,
-        plane.level,
-        false,
-        false,
-        false,
-        plane.unsupplied,
-        false,
-    );
-    combat::add_attack_perk_bonuses(
-        &mut striker,
-        off,
-        view.faction_of(plane.owner),
-        view.made_by(plane),
-        plane.kind,
-        &plane.promotions,
-        false,
-        false,
-        false,
-    );
-    combat::add_fight_class_bonus_rules(
-        &mut striker,
-        off,
-        view.made_by(plane),
-        plane.kind,
-        interceptor,
-        true,
-        false,
-    );
-    let terrain = view
-        .tile(target)
-        .and_then(|t| t.terrain)
-        .unwrap_or(Terrain::Grassland);
-    let mut defender = combat::unit_defense_strength_for_rules(
-        off,
+    let interceptor = combat::Fighter {
+        off: view.rule_experiments.faction_rules_off,
         faction,
-        faction,
-        interceptor,
-        crate::data::UNIT_HP,
-        terrain,
+        made_by: faction,
+        kind: crate::rules::air::AIR_DEFENCE_INTERCEPTOR,
+        hp: crate::data::UNIT_HP,
+        level: 0,
+        promotions: &[],
+        phalanx: false,
+        homeland: false,
+        unsupplied: None,
+        unsupplied_steel: false,
+        barbarian: false,
+    };
+    let plane_fighter = fighter(view, plane, plane.pos);
+    let striker = plane_fighter.attack::<true>(combat::Attack {
+        ranged: false,
+        from: known_terrain(view, plane.pos),
+        across_river: false,
+        prepared: false,
+        city: false,
+        foe: Some(&interceptor),
+    });
+    let defender = interceptor.defend::<true>(
+        known_terrain(view, target),
+        false,
         0,
-        0,
-    );
-    combat::add_fight_class_bonus_rules(
-        &mut defender,
-        off,
-        faction,
-        interceptor,
-        plane.kind,
-        false,
-        false,
+        Some((&plane_fighter, false)),
     );
     let odds = primitive_odds(
         striker.total,
@@ -708,26 +702,48 @@ pub fn ranged_shot_clear(view: &PlayerView, att: &crate::view::UnitView, target:
 /// as resolution. Melee assumes the unit reaches the target; it does not predict pathfinding or
 /// simultaneous moves. Ranged returns None if the unit cannot shoot the target at this distance.
 /// Both modes return None when the attacker is in closed foreign territory.
-/// Defender selection and exact roll averages are the same as [`forecast_attack`].
+/// Defender selection and damage are the same as [`forecast_attack`].
 pub fn forecast_attack_mode(
     view: &PlayerView,
     attacker: UnitId,
     target: Hex,
     mode: AttackMode,
 ) -> Option<BattleForecast> {
-    // An aircraft in a hangar: its strike is forecast like a shot from its city.
-    if !view.units.iter().any(|u| u.id == attacker)
-        && view.aircraft.iter().any(|a| a.id == attacker)
-    {
-        return (mode == AttackMode::Ranged)
-            .then(|| forecast_air_strike(view, attacker, target))
-            .flatten();
-    }
-    let att = view
-        .units
-        .iter()
-        .find(|u| u.id == attacker && u.owner == view.me && u.military)?
-        .clone();
+    forecast_attack_mode_inner::<true>(view, attacker, target, mode)
+}
+
+/// Like [`forecast_attack_mode`], skipping the base `Breakdown::parts` lines to avoid
+/// allocations in AI scoring while computing identical strengths, odds, and expected damage.
+/// `Breakdown::parts` on the returned forecast is incomplete (optional situational bonus lines
+/// may still be appended) and must not be displayed to players.
+pub fn forecast_attack_mode_quiet(
+    view: &PlayerView,
+    attacker: UnitId,
+    target: Hex,
+    mode: AttackMode,
+) -> Option<BattleForecast> {
+    forecast_attack_mode_inner::<false>(view, attacker, target, mode)
+}
+
+fn forecast_attack_mode_inner<const PARTS: bool>(
+    view: &PlayerView,
+    attacker: UnitId,
+    target: Hex,
+    mode: AttackMode,
+) -> Option<BattleForecast> {
+    let att = match view.units.iter().find(|u| u.id == attacker) {
+        Some(u) if u.owner == view.me && u.military => u,
+        Some(_) => return None,
+        None => {
+            // An aircraft in a hangar: its strike is forecast like a shot from its city.
+            if view.aircraft.iter().any(|a| a.id == attacker) {
+                return (mode == AttackMode::Ranged)
+                    .then(|| forecast_air_strike(view, attacker, target))
+                    .flatten();
+            }
+            return None;
+        }
+    };
     if !view.passage_allowed(att.owner, att.kind, view.tile(att.pos)?.owner) {
         return None;
     }
@@ -735,7 +751,7 @@ pub fn forecast_attack_mode(
         return None;
     }
     let ranged = mode == AttackMode::Ranged;
-    if ranged && !ranged_shot_clear(view, &att, target) {
+    if ranged && !ranged_shot_clear(view, att, target) {
         return None;
     }
 
@@ -743,8 +759,9 @@ pub fn forecast_attack_mode(
         .cities
         .iter()
         .find(|c| c.pos == target && is_enemy(view, c.owner));
+    let att_faction = view.faction_of(att.owner);
     let sack_gold = if !ranged
-        && view.faction_of(att.owner) == Faction::Celts
+        && att_faction == Faction::Celts
         && !view.rule_experiments.rule_off(FactionRule::CeltsNoKeep)
     {
         let takes = !view.rule_experiments.rule_off(FactionRule::CeltsSack);
@@ -759,7 +776,7 @@ pub fn forecast_attack_mode(
     } else {
         None
     };
-    let city_strike = city.and_then(|c| forecast_city_strike(view, c, &att, att.pos));
+    let city_strike = city.and_then(|c| forecast_city_strike_inner::<PARTS>(view, c, att, att.pos));
     // One military unit per tile; lowest id if the view somehow holds more.
     let enemy_unit = view
         .units
@@ -786,15 +803,7 @@ pub fn forecast_attack_mode(
         None => true,
     };
     let defender = match (enemy_unit.filter(|_| unit_defends), city) {
-        (Some(u), _) => Defender::Unit {
-            owner: u.owner,
-            faction: view.faction_of(u.owner),
-            made_by: view.made_by(u),
-            kind: u.kind,
-            hp: u.hp,
-            fortify: u.fortify,
-            level: u.level,
-        },
+        (Some(u), _) => Defender::Unit(u),
         (None, Some(c)) => Defender::City {
             faction: view.faction_of(c.owner),
             population: c.population,
@@ -841,61 +850,11 @@ pub fn forecast_attack_mode(
     };
 
     let defeated_city = matches!(defender, Defender::City { hp: 0, .. });
-    let mut attacker_strength = combat::attack_strength_rules(
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(att.owner),
-        view.made_by(&att),
-        att.kind,
-        att.hp,
-        att.level,
-        ranged,
-        false,
-        phalanx_neighbour(view, &att),
-        att.unsupplied,
-        matches!(defender, Defender::City { .. }),
-    );
-    let target_wounded = match defender {
-        Defender::Unit { hp, .. } => hp < crate::data::UNIT_HP,
-        Defender::City { .. } => false,
-    };
-    combat::add_attack_perk_bonuses(
-        &mut attacker_strength,
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(att.owner),
-        view.made_by(&att),
-        att.kind,
-        &att.promotions,
-        ranged,
-        matches!(defender, Defender::City { .. }),
-        target_wounded,
-    );
-    let attacker_terrain = view
-        .tile(att.pos)
-        .and_then(|t| t.terrain)
-        .unwrap_or(Terrain::Grassland);
-    combat::add_warakaq_hills_bonus_rules(
-        &mut attacker_strength,
-        view.rule_experiments.faction_rules_off,
-        view.made_by(&att),
-        att.kind,
-        ranged,
-        attacker_terrain,
-    );
-    if !ranged {
-        combat::add_river_crossing_penalty_rules(
-            &mut attacker_strength,
-            view.rule_experiments.faction_rules_off,
-            view.made_by(&att),
-            att.kind,
-            false,
-            view.has_river_between(att.pos, target),
-        );
-    }
     let wall_tier = match defender {
         Defender::City { walls, fort, .. } => u8::from(walls) + fort,
-        Defender::Unit { .. } => 0,
+        Defender::Unit(_) => 0,
     };
-    let covered = siege_cover(view, &att);
+    let covered = siege_cover(view, att);
     let (walls_hp, walls_max_hp) = match (&defender, city) {
         (Defender::City { walls_hp, .. }, Some(c)) => (*walls_hp, c.walls_max_hp),
         _ => (0, 0),
@@ -914,146 +873,60 @@ pub fn forecast_attack_mode(
         expected_damage: 0,
         break_chance: 0,
     });
-    combat::add_cossack_homeland_bonus_rules(
-        &mut attacker_strength,
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(att.owner),
-        view.made_by(&att),
-        att.kind,
-        view_in_or_adjacent_own_territory(view, att.owner, att.pos),
-    );
-    if let Defender::Unit { owner, kind, .. } = defender {
-        combat::add_fight_class_bonus_rules(
-            &mut attacker_strength,
-            view.rule_experiments.faction_rules_off,
-            view.made_by(&att),
-            att.kind,
-            kind,
-            true,
-            ranged,
-        );
-        combat::add_rome_barbarian_bonus_rules(
-            &mut attacker_strength,
-            view.rule_experiments.faction_rules_off,
-            view.faction_of(att.owner),
-            view.made_by(&att),
-            att.kind,
-            ranged,
-            owner.is_barbarian(),
-        );
-    }
-    crate::campaigns::add_prepared_bonus(
-        &mut attacker_strength,
-        view.rule_experiments.faction_rules_off,
-        view.faction_of(att.owner),
-        view.made_by(&att),
-        att.kind,
-        ranged,
-        att.prepared,
-    );
-    let (mut defender_strength, defender_hp) = match defender {
-        Defender::Unit {
-            faction,
-            made_by,
-            kind,
-            hp,
-            fortify,
-            level,
-            ..
-        } => {
-            // A visible unit stands on an explored tile; unknown terrain gives no bonus.
-            let terrain = view
-                .tile(target)
-                .and_then(|t| t.terrain)
-                .unwrap_or(Terrain::Grassland);
-            let mut strength = combat::unit_defense_strength_for_rules(
-                view.rule_experiments.faction_rules_off,
-                faction,
-                made_by,
-                kind,
-                hp,
-                terrain,
-                fortify,
-                level,
+    let us = fighter(view, att, att.pos);
+    let (foe, defender_strength, defender_hp) = match defender {
+        Defender::Unit(u) => {
+            let foe = fighter(view, u, target);
+            let strength = foe.defend::<PARTS>(
+                known_terrain(view, target),
+                stands_in_city(view, u, target),
+                u.fortify,
+                Some((&us, ranged)),
             );
-            if let Some(u) = enemy_unit {
-                combat::add_defense_perk_bonuses(
-                    &mut strength,
-                    view.rule_experiments.faction_rules_off,
-                    faction,
-                    made_by,
-                    kind,
-                    &u.promotions,
-                    terrain,
-                    city.is_some(),
-                );
-                combat::add_phalanx_rules(
-                    &mut strength,
-                    view.rule_experiments.faction_rules_off,
-                    made_by,
-                    kind,
-                    phalanx_neighbour(view, u),
-                );
-                combat::add_cossack_homeland_bonus_rules(
-                    &mut strength,
-                    view.rule_experiments.faction_rules_off,
-                    faction,
-                    made_by,
-                    kind,
-                    view_in_or_adjacent_own_territory(view, u.owner, target),
-                );
-                crate::resources::add_unsupplied(&mut strength, made_by, kind, false, u.unsupplied);
-            }
-            (strength, hp)
+            (Some(foe), strength, u.hp)
         }
         Defender::City {
             faction,
             population,
-            walls,
-            fort,
             hp,
             era,
             ..
-        } => (
-            combat::city_defense_vs(
-                view.rule_experiments,
-                faction,
-                population,
-                u8::from(walls) + fort,
-                covered,
-                hp,
-                era,
-            ),
-            hp,
-        ),
+        } => {
+            let strength = if PARTS {
+                combat::city_defense_vs(
+                    view.rule_experiments,
+                    faction,
+                    population,
+                    wall_tier,
+                    covered,
+                    hp,
+                    era,
+                )
+            } else {
+                Breakdown {
+                    total: combat::city_defense_vs_total(
+                        view.rule_experiments,
+                        faction,
+                        population,
+                        wall_tier,
+                        covered,
+                        hp,
+                        era,
+                    ),
+                    parts: Vec::new(),
+                }
+            };
+            (None, strength, hp)
+        }
     };
-
-    if let Defender::Unit {
-        faction,
-        made_by,
-        kind,
-        ..
-    } = defender
-    {
-        combat::add_fight_class_bonus_rules(
-            &mut defender_strength,
-            view.rule_experiments.faction_rules_off,
-            made_by,
-            kind,
-            att.kind,
-            false,
-            ranged,
-        );
-        combat::add_rome_barbarian_bonus_rules(
-            &mut defender_strength,
-            view.rule_experiments.faction_rules_off,
-            faction,
-            made_by,
-            kind,
-            false,
-            att.owner.is_barbarian(),
-        );
-    }
+    let attacker_strength = us.attack::<PARTS>(combat::Attack {
+        ranged,
+        from: known_terrain(view, att.pos),
+        across_river: !ranged && view.has_river_between(att.pos, target),
+        prepared: att.prepared,
+        city: foe.is_none(),
+        foe: foe.as_ref(),
+    });
     let city_hp_percent = (matches!(defender, Defender::City { .. })
         && crate::data::city_hp_damage_percent(att.kind) != 100)
         .then(|| crate::data::city_hp_damage_percent(att.kind));
@@ -1110,7 +983,7 @@ pub fn forecast_attack_mode(
     })
 }
 
-/// Exact uniform-roll forecast for an already computed strength pair. Used by full battle
+/// The forecast for an already computed strength pair. Used by full battle
 /// forecasts and by UI what-if explanations (for example, if fortification is lost first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1122,7 +995,7 @@ pub struct PrimitiveOdds {
 }
 
 /// The attacked city's shot and the following attack share a turn but not a snapshot: the
-/// shot can wound or destroy a melee attacker before its attack. Keep the combined roll
+/// shot can wound or destroy a melee attacker before its attack. Keep the combined
 /// calculation in core so the card does not run a second combat engine in TypeScript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1154,68 +1027,57 @@ pub fn city_fire_outcome(
             (data::UNIT_HP - remaining) / 10
         }
     };
-    let rolls = i64::from(combat::ROLL_MAX - combat::ROLL_MIN + 1);
     // A walled city's bar takes its share of each hit before the health (`combat::city_hit`).
     let (walls_hp, wall_percent) = f.walls.as_ref().map_or((0, 100), |w| (w.hp, w.percent));
-    let (mut fire, mut attack, mut win, mut loss, mut dealt) = (0i64, 0i64, 0i64, 0i64, 0i64);
-    let mut to_walls = 0i64;
-    for city_roll in combat::ROLL_MIN..=combat::ROLL_MAX {
-        let shot =
-            combat::damage(cs.city_strength.total, cs.attacker_defense.total, city_roll).min(hp);
-        let left = hp - shot;
-        fire += i64::from(shot) * rolls * rolls;
-        if left <= 0 {
-            loss += rolls * rolls;
-        }
-        if left <= 0 && !f.ranged {
-            continue;
-        }
-        let attacker = if f.ranged {
-            f.attacker_strength.total
-        } else {
-            f.attacker_strength.total - (wounds(left) - wounds(hp))
-        };
-        for attack_roll in combat::ROLL_MIN..=combat::ROLL_MAX {
-            for defense_roll in combat::ROLL_MIN..=combat::ROLL_MAX {
-                let hit = combat::city_hit(
-                    walls_hp,
-                    f.defender_hp,
-                    combat::damage_to_city_hp(
-                        f.city_hp_percent.unwrap_or(100),
-                        combat::damage(attacker, defender, attack_roll),
-                    ),
-                    wall_percent,
-                );
-                let to_defender = hit.hp;
-                let to_attacker = if f.ranged {
-                    0
-                } else {
-                    combat::damage(defender, attacker, defense_roll)
-                };
-                if to_defender >= f.defender_hp && walls_hp - hit.walls <= 0 {
-                    win += 1;
-                }
-                if !f.ranged && to_attacker >= left {
-                    loss += 1;
-                }
-                dealt += i64::from(to_defender.min(f.defender_hp));
-                to_walls += i64::from(hit.walls);
-                attack += i64::from(to_attacker.min(left));
-            }
-        }
+    let fire = combat::damage(
+        cs.city_strength.total,
+        cs.attacker_defense.total,
+        combat::ROLL_MIN,
+    )
+    .min(hp);
+    let left = hp - fire;
+    if left <= 0 && !f.ranged {
+        return Some(CityFireOutcome {
+            fire,
+            attack: 0,
+            hp_after: 0,
+            can_die: true,
+            win: 0,
+            loss: 100,
+            dealt: 0,
+            walls: 0,
+        });
     }
-    let outcomes = rolls * rolls * rolls;
-    let fire = (fire / outcomes) as i32;
-    let attack = (attack / outcomes) as i32;
+    let attacker = if f.ranged {
+        f.attacker_strength.total
+    } else {
+        f.attacker_strength.total - (wounds(left) - wounds(hp))
+    };
+    let hit = combat::city_hit(
+        walls_hp,
+        f.defender_hp,
+        combat::damage_to_city_hp(
+            f.city_hp_percent.unwrap_or(100),
+            combat::damage(attacker, defender, combat::ROLL_MIN),
+        ),
+        wall_percent,
+    );
+    let attack = if f.ranged {
+        0
+    } else {
+        combat::damage(defender, attacker, combat::ROLL_MIN).min(left)
+    };
+    let dies = left - attack <= 0;
+    let wins = hit.hp >= f.defender_hp && walls_hp - hit.walls <= 0;
     Some(CityFireOutcome {
         fire,
         attack,
-        hp_after: (hp - fire - attack).max(0),
-        can_die: loss > 0,
-        win: (win * 100 / outcomes) as i32,
-        loss: (loss * 100 / outcomes) as i32,
-        dealt: (dealt / outcomes) as i32,
-        walls: (to_walls / outcomes) as i32,
+        hp_after: (left - attack).max(0),
+        can_die: dies,
+        win: if wins { 100 } else { 0 },
+        loss: if dies { 100 } else { 0 },
+        dealt: hit.hp.min(f.defender_hp),
+        walls: hit.walls,
     })
 }
 
@@ -1227,41 +1089,22 @@ pub fn primitive_odds(
     counterattack: bool,
     city_percent: i32,
 ) -> PrimitiveOdds {
-    // Both rolls are independent, so their 41x41 pairs factor into one sum per side.
-    let rolls = i64::from(combat::ROLL_MAX - combat::ROLL_MIN + 1);
-    let (mut win_rolls, mut loss_rolls, mut dealt_sum, mut taken_sum) = (0i64, 0i64, 0i64, 0i64);
-    for roll in combat::ROLL_MIN..=combat::ROLL_MAX {
-        let normal_damage = combat::damage(a, d, roll);
-        let to_defender = combat::damage_to_city_hp(city_percent, normal_damage);
-        let to_attacker = if counterattack {
-            combat::damage(d, a, roll)
-        } else {
-            0
-        };
-        if to_defender >= defender_hp {
-            win_rolls += 1;
-        }
-        if to_attacker >= attacker_hp {
-            loss_rolls += 1;
-        }
-        dealt_sum += i64::from(to_defender.min(defender_hp));
-        taken_sum += i64::from(to_attacker.min(attacker_hp));
-    }
-    let pairs = rolls * rolls;
-    let wins = win_rolls * rolls;
-    let losses = loss_rolls * rolls;
-    let dealt = dealt_sum * rolls;
-    let taken = taken_sum * rolls;
-
+    let to_defender =
+        combat::damage_to_city_hp(city_percent, combat::damage(a, d, combat::ROLL_MIN));
+    let to_attacker = if counterattack {
+        combat::damage(d, a, combat::ROLL_MIN)
+    } else {
+        0
+    };
     PrimitiveOdds {
-        win: (wins * 100 / pairs) as u32,
-        loss: (losses * 100 / pairs) as u32,
-        exp_to_atk: (taken / pairs) as i32,
-        exp_to_def: (dealt / pairs) as i32,
+        win: if to_defender >= defender_hp { 100 } else { 0 },
+        loss: if to_attacker >= attacker_hp { 100 } else { 0 },
+        exp_to_atk: to_attacker.min(attacker_hp),
+        exp_to_def: to_defender.min(defender_hp),
     }
 }
 
-/// [`primitive_odds`] against a city: each roll's hit goes through `combat::city_hit` (its Walls
+/// [`primitive_odds`] against a city: the hit goes through `combat::city_hit` (its Walls
 /// bar first at `wall_percent`, then its HP at `hp_percent`). `exp_to_def` counts both layers and
 /// `win` is the chance the city's HP reaches 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1282,47 +1125,32 @@ pub fn primitive_odds_city(
     hp_percent: i32,
     wall_percent: i32,
 ) -> CityOdds {
-    let rolls = i64::from(combat::ROLL_MAX - combat::ROLL_MIN + 1);
-    let (mut win, mut loss, mut broke) = (0i64, 0i64, 0i64);
-    let (mut dealt, mut taken, mut to_walls) = (0i64, 0i64, 0i64);
-    for roll in combat::ROLL_MIN..=combat::ROLL_MAX {
-        let hit = combat::city_hit(
-            walls_hp,
-            city_hp,
-            combat::damage_to_city_hp(hp_percent, combat::damage(a, d, roll)),
-            wall_percent,
-        );
-        let to_attacker = if counterattack {
-            combat::damage(d, a, roll)
-        } else {
-            0
-        };
-        if hit.hp >= city_hp && walls_hp - hit.walls <= 0 {
-            win += 1;
-        }
-        if walls_hp > 0 && hit.walls >= walls_hp {
-            broke += 1;
-        }
-        if to_attacker >= attacker_hp {
-            loss += 1;
-        }
-        dealt += i64::from(hit.walls + hit.hp);
-        to_walls += i64::from(hit.walls);
-        taken += i64::from(to_attacker.min(attacker_hp));
-    }
+    let hit = combat::city_hit(
+        walls_hp,
+        city_hp,
+        combat::damage_to_city_hp(hp_percent, combat::damage(a, d, combat::ROLL_MIN)),
+        wall_percent,
+    );
+    let to_attacker = if counterattack {
+        combat::damage(d, a, combat::ROLL_MIN)
+    } else {
+        0
+    };
+    let wins = hit.hp >= city_hp && walls_hp - hit.walls <= 0;
+    let breaks = walls_hp > 0 && hit.walls >= walls_hp;
     CityOdds {
         odds: PrimitiveOdds {
-            win: (win * 100 / rolls) as u32,
-            loss: (loss * 100 / rolls) as u32,
-            exp_to_atk: (taken / rolls) as i32,
-            exp_to_def: (dealt / rolls) as i32,
+            win: if wins { 100 } else { 0 },
+            loss: if to_attacker >= attacker_hp { 100 } else { 0 },
+            exp_to_atk: to_attacker.min(attacker_hp),
+            exp_to_def: hit.walls + hit.hp,
         },
-        exp_to_walls: (to_walls / rolls) as i32,
-        break_chance: (broke * 100 / rolls) as u32,
+        exp_to_walls: hit.walls,
+        break_chance: if breaks { 100 } else { 0 },
     }
 }
 
-/// Chance that a split counterattack destroys this attacker, at uniform defender rolls.
+/// Whether a split counterattack destroys this attacker, as a percent: 0 or 100.
 pub fn split_counterattack_loss(
     defender: i32,
     attacker: i32,
@@ -1332,12 +1160,12 @@ pub fn split_counterattack_loss(
     if attackers <= 0 {
         return 0;
     }
-    let lethal = (combat::ROLL_MIN..=combat::ROLL_MAX)
-        .filter(|roll| {
-            (combat::damage(defender, attacker, *roll) + attackers - 1) / attackers >= attacker_hp
-        })
-        .count() as i32;
-    lethal * 100 / (combat::ROLL_MAX - combat::ROLL_MIN + 1)
+    let hit = combat::damage(defender, attacker, combat::ROLL_MIN);
+    if (hit + attackers - 1) / attackers >= attacker_hp {
+        100
+    } else {
+        0
+    }
 }
 
 /// The siege tier of the viewer's unit `u` (0 when it has no Siege): the view-side twin of
@@ -1683,7 +1511,6 @@ mod tests {
         // The same lines resolution uses.
         let fight = crate::rules::battle::plan_fight(
             &s,
-            1,
             a,
             crate::rules::battle::Target::Unit(d),
             crate::rules::battle::FightKind::Melee,
@@ -2004,7 +1831,7 @@ mod tests {
         );
         assert!(supported.capture_chance <= alone.capture_chance);
 
-        // Resolution at average rolls lands close to the forecast's means.
+        // Resolution lands close to the forecast.
         for (u, to) in [(a, target), (b, target), (s1, target), (s2, target)] {
             s.units.get_mut(&u).unwrap().goto = Some(to);
         }
@@ -2190,5 +2017,69 @@ mod tests {
         );
         let non_cap_f = forecast_attack(&v, a, at(4, 5)).expect("forecast on non-capital");
         assert_eq!(non_cap_f.sack_gold, Some(240));
+    }
+
+    #[test]
+    fn quiet_forecasts_match_full_totals_odds_and_damage() {
+        let mut s = test_state(24, 16);
+        let melee = spawn_unit(&mut s, P0, UnitKind::Spearman, at(5, 5));
+        let archer = spawn_unit(&mut s, P0, UnitKind::Archer, at(4, 5));
+        spawn_unit(&mut s, P2, UnitKind::Spearman, at(6, 5));
+        let city = add_city(&mut s, P2, at(6, 6), 4);
+        s.cities
+            .get_mut(&city)
+            .unwrap()
+            .buildings
+            .insert(crate::BuildingKind::Walls);
+        s.map.get_mut(at(6, 5)).unwrap().terrain = Terrain::Hills;
+        let v = view0(&mut s);
+
+        for (unit, target, mode) in [
+            (melee, at(6, 5), AttackMode::Melee),
+            (melee, at(6, 6), AttackMode::Melee),
+            (archer, at(6, 5), AttackMode::Ranged),
+            (archer, at(6, 6), AttackMode::Ranged),
+        ] {
+            let full = forecast_attack_mode(&v, unit, target, mode).expect("full forecast");
+            let quiet = forecast_attack_mode_quiet(&v, unit, target, mode).expect("quiet forecast");
+            assert!(quiet.attacker_strength.parts.len() < full.attacker_strength.parts.len());
+            assert!(quiet.defender_strength.parts.len() < full.defender_strength.parts.len());
+            assert_eq!(quiet.attacker_strength.total, full.attacker_strength.total);
+            assert_eq!(quiet.defender_strength.total, full.defender_strength.total);
+            assert_eq!(quiet.win_chance, full.win_chance);
+            assert_eq!(quiet.loss_chance, full.loss_chance);
+            assert_eq!(
+                quiet.expected_damage_to_defender,
+                full.expected_damage_to_defender
+            );
+            assert_eq!(
+                quiet.expected_damage_to_attacker,
+                full.expected_damage_to_attacker
+            );
+            assert_eq!(quiet.city_strike.is_some(), full.city_strike.is_some());
+            if let (Some(qs), Some(fs)) = (&quiet.city_strike, &full.city_strike) {
+                assert!(qs.city_strength.parts.len() < fs.city_strength.parts.len());
+                assert!(qs.attacker_defense.parts.len() < fs.attacker_defense.parts.len());
+                assert_eq!(qs.city_strength.total, fs.city_strength.total);
+                assert_eq!(qs.attacker_defense.total, fs.attacker_defense.total);
+                assert_eq!(qs.expected_damage(100), fs.expected_damage(100));
+            }
+        }
+        let city_v = v.cities.iter().find(|c| c.id == city).unwrap();
+        let unit_v = v.units.iter().find(|u| u.id == melee).unwrap();
+        let full_s = forecast_city_strike(&v, city_v, unit_v, unit_v.pos).expect("full strike");
+        let quiet_s =
+            forecast_city_strike_quiet(&v, city_v, unit_v, unit_v.pos).expect("quiet strike");
+        assert!(quiet_s.city_strength.parts.len() < full_s.city_strength.parts.len());
+        assert!(quiet_s.attacker_defense.parts.len() < full_s.attacker_defense.parts.len());
+        assert_eq!(quiet_s.city_strength.total, full_s.city_strength.total);
+        assert_eq!(
+            quiet_s.attacker_defense.total,
+            full_s.attacker_defense.total
+        );
+        assert_eq!(
+            quiet_s.expected_damage(unit_v.hp),
+            full_s.expected_damage(unit_v.hp)
+        );
     }
 }

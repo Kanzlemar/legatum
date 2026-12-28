@@ -16,13 +16,13 @@ struct AdvisorCard: Decodable, Equatable {
     let steps: [AdvisorStepTag]
     let current: Int
     let acknowledge: Bool
-    /// The picker row the current step rings, when that picker is open.
+    /// The Production page's row the current step rings, when that page is open.
     let row: Int?
 
     var step: AdvisorStepTag? { steps.indices.contains(current) ? steps[current] : nil }
 
-    /// The control the current step rings ("turn", "research", "menu", "changeProduction", "found", "sleep",
-    /// "confirm"; "build" and "tech" ring `row`).
+    /// The control the current step rings ("turn", "thisTurn", "research", "changeProduction", "found", "sleep",
+    /// "confirm", "startResearch", "startBuild"; "build" rings `row`, "tech" its card on the Research page).
     var ringed: String? {
         guard let target = step?.target, target.kind == "control" else { return nil }
         return target.name
@@ -34,9 +34,9 @@ struct AdvisorCard: Decodable, Equatable {
     /// Why, and how the rule works: read by VoiceOver, or shown when the line is tapped.
     var reason: String { [why, detail].compactMap { $0 }.joined(separator: " ") }
 
-    /// The controls at the foot of the screen (the turn button, the tray's buttons, the open picker's rows): a tip
+    /// The controls at the foot of the screen (the turn button, the tray's buttons): a tip
     /// pointing at one sits under the top bar instead of above the foot.
-    static let lowControls: Set<String> = ["turn", "found", "sleep", "explore", "heal", "upgrade", "aim", "confirm", "build", "tech", "changeProduction"]
+    static let lowControls: Set<String> = ["turn", "thisTurn", "found", "sleep", "explore", "heal", "upgrade", "aim", "confirm", "build", "tech", "startResearch", "startBuild", "changeProduction"]
 }
 
 struct AdvisorStepTag: Decodable, Equatable {
@@ -79,8 +79,49 @@ enum AdvisorStore {
 }
 
 extension NativeGame {
-    /// The control the advisor rings now, if any.
-    var ringed: String? { snapshot?.advisor?.ringed }
+    /// An online-only modal page is open over the map.
+    var onlinePageOpen: Bool {
+        guard let online = snapshot?.online else { return false }
+        return onlineSeatsOpen || (watchPerspectivesOpen && online.watch != nil)
+    }
+
+    /// A page of the session's own that carries the advisor's tip in its dock.
+    static func hasAdvisorPage(_ s: Snapshot) -> Bool {
+        s.cityPage != nil || s.researchPage != nil || s.productionPage != nil
+    }
+
+    /// A page of the session's own that covers the map without an advisor tip.
+    static func hasSilentPage(_ s: Snapshot) -> Bool {
+        if s.unitPage != nil || s.airPage != nil || s.warPrompt != nil { return true }
+        if s.report != nil || s.gameReport != nil { return true }
+        if s.rivals != nil || s.empire != nil || s.deal != nil || s.ledger != nil { return true }
+        if s.citiesPage != nil || s.armyPage != nil || s.turnList?.page != nil { return true }
+        if s.supply?.page != nil || s.top?.goldPage != nil { return true }
+        return s.economy?.pageOpen == true || s.team?.pageOpen == true
+    }
+
+    /// A page of the session's own is open.
+    static func hasPage(_ s: Snapshot) -> Bool {
+        hasAdvisorPage(s) || hasSilentPage(s)
+    }
+
+    /// The advisor's tip currently shown on screen, or nil whenever another overlay or page hides it.
+    /// Single source of truth for the tip line (`GameView`), UI control rings (`ringed`, `advisedRow`),
+    /// and the map's tile ring (`syncMapAdvisor` -> `legatum_map_set_advisor_hidden`).
+    var advice: AdvisorCard? {
+        if guideOpen || fighting || !summary.isEmpty || strip != nil || mapTool != nil { return nil }
+        if sidePage != nil || onlinePageOpen { return nil }
+        guard let snapshot else { return nil }
+        if snapshot.moment != nil { return nil }
+        if snapshot.airAim != nil || snapshot.campaignOffer != nil { return nil }
+        if snapshot.look?.open == true { return nil }
+        if let selected = snapshot.selected, selected.isUnit, selected.promotion?.open == true { return nil }
+        if Self.hasSilentPage(snapshot) { return nil }
+        return snapshot.advisor
+    }
+
+    /// The control the advisor rings now, if any: shown and hidden together with `advice`.
+    var ringed: String? { advice?.ringed }
 
     /// Got it: a lesson is learned.
     func advisorSeen(_ id: String) {
@@ -94,9 +135,9 @@ extension NativeGame {
     }
 
     /// The tip sits under the top bar, not above the foot: its target is in the lower third of the screen, or a tray
-    /// (a unit, a picker, a forecast) fills the foot and a tip above it would stack two surfaces over the map.
+    /// (a unit, a forecast) fills the foot and a tip above it would stack two surfaces over the map.
     func adviceUp(_ card: AdvisorCard) -> Bool {
-        if let snapshot, snapshot.picker != nil || snapshot.preview != nil || snapshot.selected?.isUnit == true {
+        if let snapshot, snapshot.preview != nil || snapshot.selected?.isUnit == true {
             return true
         }
         if let name = card.ringed { return AdvisorCard.lowControls.contains(name) }
@@ -130,8 +171,8 @@ extension NativeGame {
     }
 }
 
-/// The advisor's tip (spec §6): your seal, the step in one line of 38 points, and × (44 points). VoiceOver reads why
-/// as the hint.
+/// The advisor's tip (spec §6): your seal, the step in one line of 38 points (two when a small phone would cut it), and
+/// × (44 points). VoiceOver reads why as the hint.
 struct AdvisorTipLine: View {
     let card: AdvisorCard
     @ObservedObject var game: NativeGame
@@ -141,10 +182,11 @@ struct AdvisorTipLine: View {
             HStack(spacing: 8) {
                 AdvisorSealMark(image: game.advisorSeal)
                 Text(card.line)
-                    .font(Atlas.body(15).weight(.semibold))
+                    .font(Atlas.strong(15))
                     .foregroundColor(Atlas.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.8)
+                    .padding(.vertical, 6)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore)
@@ -154,7 +196,7 @@ struct AdvisorTipLine: View {
                 game.dismissAdvice(card)
             } label: {
                 Image(systemName: "xmark")
-                    .font(Atlas.body(13).weight(.semibold))
+                    .font(Atlas.strong(13))
                     .foregroundColor(Atlas.muted)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -164,7 +206,7 @@ struct AdvisorTipLine: View {
             .padding(.vertical, -3)
             .accessibilityLabel(card.acknowledge ? "Got it" : "Not now")
         }
-        .frame(height: 38)
+        .frame(minHeight: 38)
         .padding(.leading, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plaque(corner: 12)

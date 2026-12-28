@@ -3,10 +3,13 @@
 // one-line notice (`mobile/moments/RivalNotice.tsx`). The turn report keeps every line.
 import { BUILDING_NAME, FACTION_GOAL, theName } from './data';
 import { cardTitle } from './celebrate/ageCardText';
-import { empireOfPlayer, headNameIfMet, UNKNOWN_EMPIRE, unmetTeam } from './empires';
+import { empireIfMet, empireOfPlayer, headNameIfMet, UNKNOWN_EMPIRE, unmetTeam } from './empires';
 import { goalCityKindOf } from './goalCities';
+import { upperFirst } from './plural';
+import { withThe } from './resources';
 import type { Event, Faction, PlayerId, PlayerView } from './types';
 import { eraName } from './ui/eraResearch';
+import { missionText } from './missions/catalog';
 
 export interface EraNoticeLine { key: string; /** 1-based, as the event. */ era: number; first: boolean; text: string }
 
@@ -51,7 +54,7 @@ export function rivalPointNotices(events: readonly Event[], view: PlayerView, tu
     const unmet = unmetTeam(view, p.team);
     // "the Celts", "the Romans": the people, as the alarms name them; in a team of several, the member that scored.
     const alone = view.players.filter((x) => x.team === p.team).length === 1;
-    const named = unmet ? UNKNOWN_EMPIRE : alone && !labels ? headNameIfMet(view, p.team) : empireOfPlayer(view, player);
+    const named = unmet ? UNKNOWN_EMPIRE : alone && !labels ? headNameIfMet(view, p.team) : withThe(empireOfPlayer(view, player));
     // A label wraps as one piece ("Switzerland · AI 2"), never between "AI" and its number.
     const name = labels ? named.replace(/ /g, '\u00a0') : named;
     const s = view.standings?.find((x) => x.team === p.team);
@@ -64,6 +67,16 @@ export function rivalPointNotices(events: readonly Event[], view: PlayerView, tu
         const card = view.eras?.find((x) => x.era === e.era)?.objectives.find((o) => o.slot === e.slot);
         const name = card?.name ?? cardTitle(e.objective);
         add(i, e.player, e.vp ?? card?.vp ?? 1, `${name}${e.how ? `: ${lowerFirst(e.how)}` : ' card scored'}.${exposure(view, e.player, card?.objective?.kind)}`);
+        break;
+      }
+      case 'MissionCompleted': {
+        const p = view.players.find((x) => x.id === e.player);
+        // An empire not met: its city would tell which people it is, as the mission's name would.
+        const met = !!p && !unmetTeam(view, p.team), text = met ? missionText(p.faction, e.chapter, e.route) : null;
+        const held = e.chapter >= 3 ? ' Take the city to end these VP.' : '';
+        // A city you do not know comes without a name.
+        const place = met && e.name ? e.name : '';
+        add(i, e.player, e.vp, `${text ? `Mission: ${text.name}${place && `, in ${place}`}.` : `It completed a mission${place && ` in ${place}`}.`}${held}`);
         break;
       }
       case 'GreatWorkCompleted':
@@ -80,14 +93,14 @@ export function rivalPointNotices(events: readonly Event[], view: PlayerView, tu
 }
 
 /**
- * Rival empires entering an era, from the turn's public `EraEntered` events: "India entered the Industrial era". Your own
+ * Rival empires entering an era, from the turn's public `EraEntered` events: "The Mongols entered the Industrial era". Your own
  * and your teammates' era-ups have their own cards; everyone's stay in the turn report. The first empire into an era
  * opens the Age, and the Age's score check names it (its opener line), so it is skipped here.
  */
 export function rivalEraNotices(events: readonly Event[], view: PlayerView, turn: number): EraNoticeLine[] {
   const team = new Set(view.players.filter((p) => p.team === view.team).map((p) => p.id));
   return events.flatMap((e, i) => e.type === 'EraEntered' && !team.has(e.player) && !e.first
-    ? [{ key: `${turn}:${i}`, era: e.era, first: e.first, text: `${empireOfPlayer(view, e.player)} entered the ${eraName(e.era - 1)} era${e.first ? ' first' : ''}` }] : [])
+    ? [{ key: `${turn}:${i}`, era: e.era, first: e.first, text: `${upperFirst(withThe(empireIfMet(view, e.player)))} entered the ${eraName(e.era - 1)} era${e.first ? ' first' : ''}` }] : [])
     .sort((a, b) => Number(b.first) - Number(a.first));
 }
 

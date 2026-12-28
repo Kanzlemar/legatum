@@ -6,8 +6,10 @@
 //! `app/src/ui/TechPanel.tsx` (the goal order) and the research page's `Conversion`. Prices and legality are
 //! the core's: these read the view's quotes and the session validates every order before it is kept.
 
+use crate::deals::thousands;
 use crate::founding::empire_of_player;
 use crate::pickers::item_name;
+use crate::report::with_the;
 use legatum_core::view::PlayerView;
 use legatum_core::{
     CityBuildFocus, CityId, Order, PlayerId, ProductionItem, ScienceConversion, TechId,
@@ -29,12 +31,14 @@ pub fn queued_buy(orders: &[Order], city: CityId) -> Option<ProductionItem> {
     })
 }
 
-/// Buy `item` in `city` this turn, or cancel it when it is the one queued: the city's one purchase, so any
-/// other purchase there (a tile) is dropped (TS `act.buy` / `act.cancelBuy`).
-pub fn toggle_buy_item(orders: &mut Vec<Order>, city: CityId, item: ProductionItem) {
-    let same = queued_buy(orders, city) == Some(item);
+/// Buy `item` in `city` this turn (`on`), or cancel it: the city's one purchase, so buying drops any other
+/// purchase there (a tile). Nothing when it already is so (TS `act.buy` / `act.cancelBuy`).
+pub fn set_buy_item(orders: &mut Vec<Order>, city: CityId, item: ProductionItem, on: bool) {
+    if on == (queued_buy(orders, city) == Some(item)) {
+        return;
+    }
     orders.retain(|o| !is_purchase(o, city));
-    if !same {
+    if on {
         orders.push(Order::BuyItem { city, item });
     }
 }
@@ -140,7 +144,11 @@ pub fn buy_offer(
     let reason = if other {
         Some(ONE_PURCHASE.to_string())
     } else if let Some(price) = price.filter(|p| *p > gold) {
-        Some(format!("Costs {price} Gold. You have {}.", gold.max(0)))
+        Some(format!(
+            "Costs {} Gold. You have {}.",
+            thousands(price),
+            thousands(gold.max(0))
+        ))
     } else if let Some(b) = option
         .buy_blocker
         .clone()
@@ -174,6 +182,15 @@ pub fn buy_offer(
 
 /// TS `cityAutomationFocus`: whether the city picks its own builds after this turn's edit.
 pub fn city_automated(view: &PlayerView, orders: &[Order], city: CityId) -> bool {
+    if let Some(target) = view.cities.iter().find(|c| c.id == city)
+        && (target
+            .detail
+            .as_deref()
+            .is_some_and(crate::plan::is_unannexed_outpost)
+            || crate::plan::is_province_managed_member(view, target, orders))
+    {
+        return false;
+    }
     match orders.iter().rev().find_map(|o| match o {
         Order::SetCityAutomation { city: c, focus, .. } if *c == city => Some(focus.is_some()),
         _ => None,
@@ -216,11 +233,13 @@ pub fn queued_city_buy(orders: &[Order]) -> Option<CityId> {
     })
 }
 
-/// Buy `city` this turn, or cancel it when it is the one queued: one purchase per turn (TS `withBuy`).
-pub fn toggle_buy_city(orders: &mut Vec<Order>, city: CityId) {
-    let same = queued_city_buy(orders) == Some(city);
+/// Buy `city` this turn (`on`), or cancel it: one purchase per turn. Nothing when it already is so (TS `withBuy`).
+pub fn set_buy_city(orders: &mut Vec<Order>, city: CityId, on: bool) {
+    if on == (queued_city_buy(orders) == Some(city)) {
+        return;
+    }
     orders.retain(|o| !matches!(o, Order::BuyCity { .. }));
-    if !same {
+    if on {
         orders.push(Order::BuyCity { city });
     }
 }
@@ -267,7 +286,7 @@ fn buy_blocker(view: &PlayerView, owner: PlayerId, blocker: &str) -> String {
     if reason.contains("at War with") {
         format!(
             "Make Peace with {} to buy it",
-            empire_of_player(view, owner)
+            with_the(&empire_of_player(view, owner))
         )
     } else {
         reason.trim_end_matches('.').to_string()
@@ -320,8 +339,8 @@ pub fn city_buy_offer(view: &PlayerView, orders: &[Order], city: CityId) -> Opti
         } else if free < buy.price {
             reason = Some(format!(
                 "Costs {} Gold. You have {}.",
-                buy.price,
-                free.max(0)
+                thousands(buy.price),
+                thousands(free.max(0))
             ));
         }
     }
@@ -472,7 +491,8 @@ pub fn goal_techs(view: &PlayerView, orders: &[Order]) -> Vec<GoalTech> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use legatum_core::{BuildingKind, Hex};
+    use legatum_core::diplomacy::RelationState;
+    use legatum_core::{BuildingKind, Faction, Hex};
 
     #[test]
     fn a_city_has_one_purchase_a_turn() {
@@ -484,9 +504,29 @@ mod tests {
             city,
             tile: Hex { q: 1, r: 1 },
         }];
-        toggle_buy_item(&mut orders, city, item);
-        assert_eq!(orders, vec![Order::BuyItem { city, item }]);
-        toggle_buy_item(&mut orders, city, item);
-        assert!(orders.is_empty());
+        let bought = vec![Order::BuyItem { city, item }];
+        // Sent twice, each does what it says once.
+        for on in [true, true] {
+            set_buy_item(&mut orders, city, item, on);
+            assert_eq!(orders, bought);
+        }
+        for on in [false, false] {
+            set_buy_item(&mut orders, city, item, on);
+            assert!(orders.is_empty());
+        }
+    }
+
+    /// At War, the way out names the owner; a plural people takes "the" (TS `buyBlocker`).
+    #[test]
+    fn a_blocked_purchase_names_the_peace_it_needs() {
+        let factions = [Faction::Byzantium, Faction::Mongols, Faction::Sparta];
+        let state = crate::tests::game_with(&[0, 1, 2], &factions, RelationState::War);
+        let view = crate::tests::view_of(state, 0);
+        let line = |owner: u8| {
+            let reason = format!("You are at War with P{owner}");
+            buy_blocker(&view, PlayerId(owner), &reason)
+        };
+        assert_eq!(line(1), "Make Peace with the Mongols to buy it");
+        assert_eq!(line(2), "Make Peace with Sparta to buy it");
     }
 }

@@ -24,6 +24,8 @@ use serde::Serialize;
 pub struct StatTile {
     /// "strength", "ranged", "moves", "health" or "sight".
     pub key: &'static str,
+    /// The web's icon beside the figure ("mark-heal").
+    pub icon: &'static str,
     pub value: String,
     pub word: String,
     pub tip: String,
@@ -102,8 +104,16 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
     let mut tiles = Vec::new();
     let bonus = strength_bonus(unit.strength, level);
     let full = unit.strength + bonus;
-    let short = unit.unsupplied.map(legatum_core::resources::name);
-    let lost = short.and(unit.unsupplied_loss).unwrap_or(0);
+    let short = match (
+        unit.unsupplied.map(legatum_core::resources::name),
+        unit.unsupplied_steel,
+    ) {
+        (Some(r), true) => Some(format!("{r} and Steel")),
+        (Some(r), false) => Some(r.to_string()),
+        (None, true) => Some("Steel".to_string()),
+        (None, false) => None,
+    };
+    let lost = short.as_ref().and(unit.unsupplied_loss).unwrap_or(0);
     if unit.military && full > 0 {
         let strength = full - lost;
         let mut tip = format!("Strength {strength} in attack and defence");
@@ -112,12 +122,13 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
         }
         tip.push('.');
         let mut more = vec![(format!("Level {level}"), bonus)];
-        if let Some(short) = short.filter(|_| lost > 0) {
+        if let Some(short) = short.as_deref().filter(|_| lost > 0) {
             tip += &format!(" Short of {short}: {full} once supplied.");
             more.push((format!("Short of {short}"), -lost));
         }
         tiles.push(StatTile {
             key: "strength",
+            icon: "fortify",
             value: strength.to_string(),
             word: "strength".into(),
             tip,
@@ -135,6 +146,7 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
         };
         tiles.push(StatTile {
             key: "ranged",
+            icon: "unit-archer",
             value: ranged.to_string(),
             word: format!("range {}", unit.range),
             tip: format!("Ranged strength {ranged}, {reach}. The target can't hit back."),
@@ -155,6 +167,7 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
     };
     tiles.push(StatTile {
         key: "moves",
+        icon: "mark-move",
         value: moves.to_string(),
         word: "moves".into(),
         // TS `movesSentence`.
@@ -176,6 +189,7 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
     );
     tiles.push(StatTile {
         key: "health",
+        icon: "mark-heal",
         value: unit.hp.to_string(),
         word: "health".into(),
         tip: format!(
@@ -191,17 +205,18 @@ fn stat_tiles(view: &PlayerView, unit: &UnitView) -> Vec<StatTile> {
         parts: Vec::new(),
     });
     if let Some(sight) = unit.sight.filter(|_| mine) {
-        let on_hills = view
-            .index(unit.pos)
-            .is_some_and(|i| view.tiles[i].terrain == Some(Terrain::Hills));
+        let ground = view.index(unit.pos).and_then(|i| view.tiles[i].terrain);
         tiles.push(StatTile {
             key: "sight",
+            icon: "effect-insight",
             value: sight.to_string(),
             word: "sight".into(),
-            tip: if on_hills {
-                format!("Sees {sight} tiles, counting 1 for Hills.")
-            } else {
-                format!("Sees {sight} tiles. Hills add 1.")
+            tip: match ground {
+                Some(Terrain::Hills) => format!("Sees {sight} tiles, counting 1 for Hills."),
+                Some(Terrain::Mountains) => {
+                    format!("Sees {sight} tiles, counting 2 for the Mountain.")
+                }
+                _ => format!("Sees {sight} tiles. Hills add 1."),
             },
             bad: false,
             parts: Vec::new(),
@@ -552,6 +567,51 @@ mod tests {
             tile(&unit_facts(&view, &u), "sight").tip,
             "Sees 3 tiles, counting 1 for Hills."
         );
+        view.tiles[i].terrain = Some(Terrain::Mountains);
+        u.sight = Some(4);
+        assert_eq!(
+            tile(&unit_facts(&view, &u), "sight").tip,
+            "Sees 4 tiles, counting 2 for the Mountain."
+        );
+    }
+
+    #[test]
+    fn steel_only_and_combined_shortage_apply_one_penalty_and_name_steel() {
+        let (view, mut u) = spearman();
+        u.kind = UnitKind::EarlyTank;
+        u.strength = 52;
+        u.unsupplied = None;
+        u.unsupplied_steel = true;
+        u.unsupplied_loss = Some(13);
+
+        let steel_only = unit_facts(&view, &u);
+        let st = tile(&steel_only, "strength");
+        assert_eq!(st.value, "39");
+        assert!(st.bad);
+        assert_eq!(
+            st.tip,
+            "Strength 39 in attack and defence. Short of Steel: 52 once supplied."
+        );
+        assert!(
+            st.parts
+                .iter()
+                .any(|p| p.label == "Short of Steel" && p.amount == -13)
+        );
+
+        u.unsupplied = Some(legatum_core::resources::Resource::Oil);
+        let combined = unit_facts(&view, &u);
+        let ct = tile(&combined, "strength");
+        assert_eq!(ct.value, "39");
+        assert!(ct.bad);
+        assert_eq!(
+            ct.tip,
+            "Strength 39 in attack and defence. Short of Oil and Steel: 52 once supplied."
+        );
+        assert!(
+            ct.parts
+                .iter()
+                .any(|p| p.label == "Short of Oil and Steel" && p.amount == -13)
+        );
     }
 
     #[test]
@@ -590,7 +650,7 @@ mod tests {
         price.add("Base upgrade Gold", 80);
         price.add("Faction", -10);
         price.add("Base upgrade Gold", 100);
-        u.upgrade_breakdown = Some(price);
+        u.upgrade_breakdown = Some(price.into());
         let name = |kind| unit_name(&view, u.owner, kind);
         let (a, b, c) = (
             name(UnitKind::Spearman),

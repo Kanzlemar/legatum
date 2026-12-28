@@ -52,13 +52,15 @@ struct AccountPage: View {
     @ObservedObject var account = NativeAccount.shared
     @ObservedObject var game: NativeGame
     let leaveLabel: String
+    var onlineHost: Bool? = nil
     let onLeave: () -> Void
     let onBack: () -> Void
 
     var body: some View {
         Group {
             if account.signedIn {
-                SyncedGamesPage(account: account, game: game, leaveLabel: leaveLabel, onLeave: onLeave, onBack: back)
+                SyncedGamesPage(account: account, game: game, leaveLabel: leaveLabel, onLeave: onLeave, onBack: back,
+                                onlineHost: onlineHost)
             } else {
                 SignInPage(account: account, onBack: back)
             }
@@ -140,7 +142,7 @@ private struct SignInPage: View {
                 if account.sentAgain { hint("New code sent.") }
             }
             VStack(alignment: .leading, spacing: 0) {
-                hint("Your email is only used for sign-in and synced saves.")
+                hint("Your email is only used for sign-in and synced games.")
                 Link(destination: Self.privacy) {
                     Text("Privacy")
                         .font(Atlas.body(15))
@@ -271,18 +273,17 @@ private struct SyncedGamesPage: View {
     let leaveLabel: String
     let onLeave: () -> Void
     let onBack: () -> Void
+    let onlineHost: Bool?
     @State private var armedAt = Date.distantPast
 
     private var games: [AccountState.SyncedGame] { account.state?.games ?? [] }
     private var local: [AccountState.LocalGame] { account.state?.local ?? [] }
     private var pick: AccountState.SyncedGame? { games.first { $0.campaign == account.chosen } }
-    /// Why the chosen game cannot be opened now.
+    /// Why the chosen game cannot be opened (or hosted) now.
     private var blocked: String? {
-        guard let pick else { return nil }
-        if let blocked = pick.blocked { return blocked }
-        guard let online = game.snapshot?.online else { return nil }
+        guard let pick, let isHost = onlineHost ?? game.snapshot?.online?.host else { return nil }
         // A host has no Leave: his leaving ends the game.
-        return "\(online.host ? "End" : "Leave") your online game before you open this one."
+        return "\(isHost ? "End" : "Leave") your online game before you \(pick.host ? "host" : "open") this one."
     }
     private var waiting: Bool { account.work != nil }
 
@@ -305,7 +306,7 @@ private struct SyncedGamesPage: View {
                     .buttonStyle(AtlasButtonStyle())
                     .disabled(account.refreshing || waiting)
                 }
-                if let line = emptyLine {
+                if let line = listLine {
                     Text(line)
                         .font(Atlas.body(15))
                         .foregroundColor(Atlas.muted)
@@ -333,16 +334,34 @@ private struct SyncedGamesPage: View {
                 RowSeparator()
                 let arming = account.armed == NativeAccount.deleteKey
                 accountRow(account.work == .deleting ? "Deleting…" : arming ? "Tap again to delete your account" : "Delete account",
-                           arming ? "Your synced saves go too. Games on this phone stay." : "Your synced saves go too",
+                           arming ? "Your synced games are deleted too. Games on this phone stay." : "Your synced games are deleted too",
                            danger: arming) {
-                    secondTap(NativeAccount.deleteKey, seconds: 5) { account.deleteAccount() }
+                    secondTap(NativeAccount.deleteKey, seconds: 5,
+                              announcement: "Tap again to delete your account. Your synced games are deleted too. Games on this phone stay.") {
+                        account.deleteAccount()
+                    }
                 }
             }
             .rowGroup()
         } dock: {
             VStack(alignment: .trailing, spacing: 8) {
                 if let problem = account.problem { DockLine(text: problem, colour: Atlas.bad) }
-                if let pick, blocked == nil {
+                if let pick, blocked == nil, pick.host {
+                    // Other players: hosted online, so the friends take their seats again. Nothing here is replaced.
+                    HStack(spacing: 8) {
+                        CancelButton(account: account)
+                        Button {
+                            Feel.commit()
+                            account.host(pick.campaign, in: game)
+                        } label: {
+                            Text(account.work == .opening(pick.campaign) ? "Loading…" : "Host turn \(pick.turn)")
+                                .frame(minWidth: 132)
+                        }
+                        .buttonStyle(AtlasButtonStyle(filled: true))
+                        .disabled(waiting)
+                        .accessibilityLabel("Host \(pick.name), turn \(pick.turn), online")
+                    }
+                } else if let pick, blocked == nil {
                     ForEach(costs(of: pick), id: \.self) { DockLine(text: $0) }
                     HStack(spacing: 8) {
                         CancelButton(account: account)
@@ -376,9 +395,13 @@ private struct SyncedGamesPage: View {
         }
     }
 
-    /// Why no synced game is listed: "none yet" only once the list has loaded.
-    private var emptyLine: String? {
-        guard games.isEmpty else { return nil }
+    /// Why no synced game is listed ("none yet" only when the last try to load the list worked), or that the ones
+    /// listed are from before a refresh that failed.
+    private var listLine: String? {
+        guard games.isEmpty else {
+            return account.state?.listed == true ? nil
+                : "This list may be out of date. Tap Refresh to try again."
+        }
         if account.state?.listed != true {
             return account.refreshing ? "Looking for synced games…"
                 : "Could not load your synced games. Tap Refresh to try again."
@@ -400,7 +423,7 @@ private struct SyncedGamesPage: View {
 
     /// Run `act` on the second tap; the first arms the row for a few seconds. A double tap never completes it: a second
     /// tap within 0.35 s does nothing (the web's `useTwoTap`).
-    private func secondTap(_ key: String, seconds: Double, _ act: () -> Void) {
+    private func secondTap(_ key: String, seconds: Double, announcement: String, _ act: () -> Void) {
         if account.armed == key {
             guard Date().timeIntervalSince(armedAt) > 0.35 else { return }
             account.armed = nil
@@ -411,6 +434,7 @@ private struct SyncedGamesPage: View {
             let now = Date()
             account.armed = key
             armedAt = now
+            UIAccessibility.post(notification: .announcement, argument: announcement)
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if armedAt == now { account.armed = nil } }
         }
     }
@@ -427,7 +451,7 @@ private struct SyncedGamesPage: View {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(row.name) · Turn \(row.turn)")
-                            .font(Atlas.body(17).weight(.semibold))
+                            .font(Atlas.strong(17))
                             .foregroundColor(Atlas.ink)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(account.work == .removing(row.campaign) ? "Removing…"
@@ -452,7 +476,9 @@ private struct SyncedGamesPage: View {
             .buttonStyle(RowStyle())
             .accessibilityAddTraits(on ? [.isSelected] : [])
             Button {
-                secondTap(row.campaign, seconds: 4) {
+                let spoken = row.removal?.replacingOccurrences(of: "Tap × again", with: "Tap again")
+                    ?? "Tap again to remove \(row.name), turn \(row.turn), from your account."
+                secondTap(row.campaign, seconds: 4, announcement: spoken) {
                     if on { account.chosen = nil }
                     account.remove(row.campaign)
                 }
@@ -473,9 +499,9 @@ private struct SyncedGamesPage: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Turn \(local.turn) on this phone")
-                    .font(Atlas.body(17).weight(.semibold))
+                    .font(Atlas.strong(17))
                     .foregroundColor(Atlas.ink)
-                Text("\(local.name) · not synced yet")
+                Text("\(local.name) · not synced")
                     .font(Atlas.body(13))
                     .foregroundColor(Atlas.muted)
             }

@@ -2,9 +2,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TitleScreen } from './TitleScreen';
+import { resetTitleLaunchForTest, TitleScreen } from './TitleScreen';
 import { useGame } from '../store';
 import { RelayRefusal } from '../net/browserHost';
+import * as versions from '../platform/versions';
 
 vi.mock('./TitleArt', () => ({ TitleArt: () => null }));
 
@@ -148,4 +149,69 @@ it('the name field never promises a game-list name: the list does not show typed
   await type('Ada \u{1F600}');
   expect(label().textContent).toBe('Your name');
   expect(host.querySelectorAll('.mp-name > span').length).toBe(1);
+});
+
+it('opens on the Multiplayer menu when Hosted games asks for it, once', async () => {
+  const reopen = async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<TitleScreen />));
+    await flush();
+  };
+  act(() => useGame.getState().openMultiplayer('multi'));
+  await reopen();
+  expect(button(/^Host Game/)!.classList.contains('primary')).toBe(false);
+  // After "Host a game", Host Game leads.
+  act(() => useGame.getState().openMultiplayer('host'));
+  await reopen();
+  expect(button(/^Host Game/)!.classList.contains('primary')).toBe(true);
+  expect(button(/^Join Game/)!.classList.contains('primary')).toBe(false);
+  await reopen();
+  expect(button(/^Host Game/)).toBeFalsy();
+  expect(button(/^Multiplayer/)).toBeTruthy();
+});
+
+it('shows fresh host failure instead of letting a stale store error mask it', async () => {
+  act(() => useGame.setState({ error: 'Stale error from earlier screen' }));
+  expect(host.querySelector('.title-notice')?.textContent).toBe('Stale error from earlier screen');
+  hosting(async () => 'Fresh host failure');
+  await act(async () => must(/^Host Game/).click());
+  await flush();
+  expect(host.querySelector('.title-notice')?.textContent).toBe('Fresh host failure');
+});
+
+it('keeps Host Game non-primary while opening even when opened with hostFirst', async () => {
+  act(() => useGame.getState().openMultiplayer('host'));
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<TitleScreen />));
+  await flush();
+  expect(must(/^Host Game/).classList.contains('primary')).toBe(true);
+  hosting(() => new Promise(() => {}));
+  await act(async () => must(/^Host Game/).click());
+  expect(must(/^Host Game/).disabled).toBe(true);
+  expect(host.querySelectorAll('button.primary:disabled').length).toBe(0);
+});
+
+it('consumes a ?menu=multi launch once so returning to the title opens the main menu', async () => {
+  resetTitleLaunchForTest();
+  vi.spyOn(versions, 'pageLaunch').mockReturnValue({ kind: 'menu', menu: 'multi' });
+  try {
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<TitleScreen />));
+    await flush();
+    expect(button(/^Host Game/)).toBeTruthy();
+
+    // Returning to the title screen (remount) must land on the main menu, not trap in 'multi'.
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<TitleScreen />));
+    await flush();
+    expect(button(/^Host Game/)).toBeFalsy();
+    expect(button(/^Multiplayer/)).toBeTruthy();
+  } finally {
+    vi.restoreAllMocks();
+    resetTitleLaunchForTest();
+  }
 });

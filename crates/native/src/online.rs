@@ -21,9 +21,10 @@ pub mod wire;
 use crate::session::ClientSession;
 use host::{HostSide, Pumped};
 use legatum_client::lobby::{self, LobbyMode, MapSizeId};
+use legatum_client::observer;
 use legatum_core::forecast::BattleForecast;
-use legatum_core::{AiDifficulty, Faction, Hex, Order, OrderError, PlayerView, UnitId};
-use seat::{Conn, GameEvent, SeatLink, SeatStatus};
+use legatum_core::{AiDifficulty, Faction, Hex, Order, OrderError, PlayerId, PlayerView, UnitId};
+use seat::{Conn, GameEvent, SeatLink, SeatStatus, Watch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -132,6 +133,16 @@ pub struct RemoteTurn {
     forecast_req: HashMap<u64, ForecastAsk>,
     /// How many forecast questions may still go, and when that was counted (ms).
     forecast_room: (f64, f64),
+    /// What the host last said about watching: whether it unlocked the whole map for this seat, and whose view it sent.
+    pub watch: Watch,
+    /// The host lets a seat whose whole team is out choose whose view it sees.
+    pub perspectives: bool,
+    /// Whose view to ask the host for (inside, `None`: the whole map), until it goes.
+    pub want_perspective: Option<Option<u8>>,
+    /// Watching while this phone moves the game on: Ready by itself once each turn has had its time.
+    pub playing: bool,
+    /// How long the fights of the turn on screen play, in ms (0 when none do).
+    pub fights_ms: f64,
 }
 
 impl RemoteTurn {
@@ -153,6 +164,11 @@ impl RemoteTurn {
             asked: RefCell::new(Vec::new()),
             forecast_req: HashMap::new(),
             forecast_room: (FORECAST_BURST, 0.0),
+            watch: Watch::default(),
+            perspectives: false,
+            want_perspective: None,
+            playing: false,
+            fights_ms: 0.0,
         }
     }
 
@@ -251,9 +267,9 @@ impl RemoteTurn {
     }
 
     /// Ready, or back to planning (the turn button).
-    pub fn toggle_ready(&mut self) {
-        self.ready = !self.ready;
-        self.want_ready = Some(self.ready);
+    pub fn set_ready(&mut self, ready: bool) {
+        self.ready = ready;
+        self.want_ready = Some(ready);
     }
 
     /// The seats and Ready as the game screen shows them.
@@ -264,25 +280,37 @@ impl RemoteTurn {
                 .find(|p| p.id.0 == player)
                 .is_none_or(|p| p.alive)
         };
+        let player_of = |s: &SeatStatus| view.players.iter().find(|p| p.id.0 == s.player);
+        let unmet = |s: &SeatStatus| {
+            player_of(s).is_some_and(|p| legatum_client::diplomacy::unmet_team(view, p.team))
+        };
         let people = |s: &SeatStatus| {
-            view.players
-                .iter()
-                .find(|p| p.id.0 == s.player)
+            if unmet(s) {
+                return "Not met yet".into();
+            }
+            player_of(s)
                 .map(|p| legatum_core::data::faction_name(p.faction).to_string())
                 .unwrap_or_else(|| people_name(&s.faction))
         };
         let adjective = |s: &SeatStatus| {
-            view.players
-                .iter()
-                .find(|p| p.id.0 == s.player)
-                .map(|p| legatum_core::data::faction_adjective(p.faction).to_string())
-                .unwrap_or_else(|| people_adjective(&s.faction))
+            if unmet(s) {
+                return None;
+            }
+            Some(
+                player_of(s)
+                    .map(|p| legatum_core::data::faction_adjective(p.faction).to_string())
+                    .unwrap_or_else(|| people_adjective(&s.faction)),
+            )
         };
-        let others = || {
-            self.seats
-                .iter()
-                .filter(|s| s.seat != self.seat && alive(s.player))
+        let face = |s: &SeatStatus| {
+            if unmet(s) {
+                return None;
+            }
+            player_of(s)
+                .map(|p| format!("{:?}", p.faction))
+                .or_else(|| portrait_of(&s.faction))
         };
+        let others = || self.others_alive(view);
         let away: Vec<&SeatStatus> = if self.conn == Conn::Open {
             others().filter(|s| !s.connected).collect()
         } else {
@@ -313,6 +341,7 @@ impl RemoteTurn {
                     name: shown_name(s),
                     people: people(s),
                     people_adjective: adjective(s),
+                    faction: face(s),
                     me,
                     ready,
                     connected,
@@ -331,8 +360,131 @@ impl RemoteTurn {
             connection: self.conn,
             host: self.host,
             seconds_left: self.seconds_left,
+            watch: None,
         }
     }
+
+    /// The other seats whose empires are still in the game.
+    fn others_alive<'a>(
+        &'a self,
+        view: &'a PlayerView,
+    ) -> impl Iterator<Item = &'a SeatStatus> + 'a {
+        self.seats.iter().filter(move |s| {
+            s.seat != self.seat
+                && view
+                    .players
+                    .iter()
+                    .find(|p| p.id.0 == s.player)
+                    .is_none_or(|p| p.alive)
+        })
+    }
+
+    /// The connected seat that moves the game on once every human empire has fallen: the first (the web's
+    /// `observerController`). This phone counts as connected.
+    fn pacer(&self) -> Option<&SeatStatus> {
+        self.seats
+            .iter()
+            .filter(|s| s.seat == self.seat || s.connected)
+            .min_by_key(|s| s.seat)
+    }
+
+    /// Watching, this phone moves the game on: every human empire has fallen and it is the first connected seat
+    /// (the web's `canResolveToEnd`). With no seats known yet, it is. The host takes seat 0 and its leaving ends the
+    /// game, so the seat that moves the game on is always the host's. Not in a game played on past its victory: as on
+    /// the web, every seat is then Ready by itself.
+    pub fn paces(&self, view: &PlayerView) -> bool {
+        !view.finished
+            && !view.continued_after_victory
+            && !view.players.iter().any(|p| p.is_human && p.alive)
+            && self.pacer().is_none_or(|s| s.seat == self.seat)
+    }
+
+    /// Watching, Ready goes by itself (the web's `readyObserver`): the turn never waits for a seat that is out of the
+    /// game, unless this phone moves the game on.
+    pub(crate) fn auto_ready(&self, view: &PlayerView, seat: PlayerId) -> bool {
+        seat_out(view, seat)
+            && !view.finished
+            && self.conn == Conn::Open
+            && !self.ready
+            && self.want_ready.is_none()
+            && !self.paces(view)
+    }
+
+    /// What the watch screen draws once this seat's empire is out of the game (`seat` is its player, `map` the
+    /// handle the map draws the view under); none while it plays.
+    pub fn watch_status(&self, view: &PlayerView, seat: PlayerId, map: u32) -> Option<OnlineWatch> {
+        if !seat_out(view, seat) {
+            return None;
+        }
+        let current = self.watch.perspective.map(PlayerId);
+        let rows = if self.watch.observer && self.perspectives {
+            observer::perspective_rows(view, current)
+        } else {
+            Vec::new()
+        };
+        let paces = self.paces(view);
+        let line = if view.finished || paces {
+            None
+        } else if view.players.iter().any(|p| p.is_human && p.alive) {
+            let waiting: Vec<String> = self
+                .others_alive(view)
+                .filter(|s| !s.ready)
+                .map(shown_name)
+                .collect();
+            (!waiting.is_empty()).then(|| format!("Waiting for {}", names_list(waiting)))
+        } else if view.continued_after_victory {
+            None
+        } else {
+            self.pacer()
+                .map(|s| format!("{} controls the remaining turns.", shown_name(s)))
+        };
+        Some(OnlineWatch {
+            turn: observer::end_turn(view),
+            end_line: observer::end_line(view),
+            leaders: observer::leaders(view),
+            perspective: rows.iter().find(|r| r.on).cloned(),
+            perspectives: rows,
+            paces,
+            playing: paces && self.playing,
+            ready: self.ready,
+            line,
+            next_in_ms: (paces && self.playing && !self.ready && self.conn == Conn::Open)
+                .then(|| observer::step_delay_ms(observer::Speed::One, self.fights_ms)),
+            map,
+        })
+    }
+}
+
+/// This seat's empire is out of the game.
+pub(crate) fn seat_out(view: &PlayerView, seat: PlayerId) -> bool {
+    view.players.iter().any(|p| p.id == seat && !p.alive)
+}
+
+/// An online game this seat's empire is out of, as the watch screen draws it (the web's spectator mode: `ObserverBar`,
+/// `SeatBar`'s Observing): the turn, the leaders, whose eyes the map is seen through, and who moves the game on.
+#[derive(Debug, Serialize)]
+pub struct OnlineWatch {
+    /// The turn the map shows (a finished game's: the one it ended on).
+    pub turn: u32,
+    /// How the game ended, once it has.
+    pub end_line: Option<String>,
+    pub leaders: Vec<observer::Leader>,
+    /// Whose eyes the map is seen through, and every choice: none until the host lets this seat choose (its whole
+    /// team, AI teammates included, is out).
+    pub perspective: Option<observer::PerspectiveRow>,
+    pub perspectives: Vec<observer::PerspectiveRow>,
+    /// This phone moves the game on: every human empire has fallen and it is the first connected seat.
+    pub paces: bool,
+    /// Moving the game on by itself (Play).
+    pub playing: bool,
+    /// This seat is Ready (one that does not move the game on is Ready by itself, and waits).
+    pub ready: bool,
+    /// Who the turn waits for, or who moves the game on.
+    pub line: Option<String>,
+    /// While playing: how long this turn stays before Ready goes by itself.
+    pub next_in_ms: Option<u32>,
+    /// The map's handle for this view: the map is shown again when it changes.
+    pub map: u32,
 }
 
 /// A seat's player as the screens name them: "A player" when they gave no name.
@@ -347,8 +499,12 @@ fn shown_name(s: &SeatStatus) -> String {
 /// One line on who is away and what that means for their empires this turn (`awayLine(…, 'turn')`).
 fn away_line(view: &PlayerView, away: &[&SeatStatus]) -> Option<String> {
     let empire = |s: &SeatStatus| {
-        if view.players.iter().any(|p| p.id.0 == s.player) {
-            legatum_client::founding::empire_of_player(view, legatum_core::PlayerId(s.player))
+        if let Some(p) = view.players.iter().find(|p| p.id.0 == s.player) {
+            if legatum_client::diplomacy::unmet_team(view, p.team) {
+                format!("{}'s empire", shown_name(s))
+            } else {
+                legatum_client::founding::empire_of_player(view, p.id)
+            }
         } else {
             s.faction.clone()
         }
@@ -402,6 +558,8 @@ pub struct TurnStatus {
     pub connection: Conn,
     pub host: bool,
     pub seconds_left: Option<u32>,
+    /// This seat's empire is out of the game: the watch screen (`OnlineWatch`).
+    pub watch: Option<OnlineWatch>,
 }
 
 #[derive(Debug, Serialize)]
@@ -409,8 +567,13 @@ pub struct SeatLine {
     pub seat: usize,
     pub name: String,
     pub people: String,
-    /// "Mongol", "Swiss": names the empire ("the Mongol empire"); `people` is plural.
-    pub people_adjective: String,
+    /// "Mongol", "Swiss": names the empire ("the Mongol empire"); `people` is plural. None while unmet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people_adjective: Option<String>,
+    /// Whose portrait the row shows: the people it plays in this game. None for an empire not met, and for a seat this
+    /// view doesn't list whose choice is Random.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faction: Option<String>,
     pub me: bool,
     pub ready: bool,
     pub connected: bool,
@@ -517,7 +680,7 @@ pub struct Online {
     kept: Option<KeptSeat>,
     /// Bumped whenever the game screen has something new to draw.
     game_version: u64,
-    /// Why the online game is over for this phone (removed, the room closed), until the player goes back.
+    /// Why the online game is over for this phone (its seat lost, the room closed), until the player goes back.
     ended: Option<String>,
     problem: Option<String>,
     joining: Option<String>,
@@ -525,7 +688,61 @@ pub struct Online {
     note: Option<String>,
     /// The seats of a game under way could not be read: its host is away.
     seats_host_away: bool,
+    /// A saved game chosen to host (Multiplayer's Host a saved game): Host hosts it, until it opens.
+    chosen_save: Option<ChosenSave>,
 }
+
+/// A saved game chosen to host: the engine save inside the file, and the line that names it.
+struct ChosenSave {
+    game: String,
+    playtest: Option<String>,
+    /// "Switzerland & Byzantium · Turn 40": the human players' peoples, as the title names a game.
+    line: String,
+}
+
+impl ChosenSave {
+    /// A save file's text (the `legatum-save` envelope: a chosen file, a synced game, an autosave), checked as
+    /// the web's `hostOnlineFromSave` checks it, or the player's line saying why it cannot be hosted.
+    fn read(text: &str) -> Result<ChosenSave, String> {
+        use legatum_client::savefile;
+        let envelope = savefile::parse_save_file(text)?;
+        if envelope.client != "wasm" {
+            return Err(CANNOT_HOST_SAVE.into());
+        }
+        legatum_wasm::Game::from_save_json(&envelope.game)
+            .map_err(|e| savefile::load_error_message(&e, envelope.playtest.as_deref()))?;
+        // Named as the title and Account name a game: its human players' peoples, then the turn.
+        let peoples: Vec<String> = serde_json::from_str::<Value>(&envelope.game)
+            .ok()
+            .and_then(|g| g.get("players")?.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| p.get("is_human").and_then(Value::as_bool) == Some(true))
+            .filter_map(|p| p.get("faction")?.as_str().map(people_name))
+            .collect();
+        let who = if !peoples.is_empty() {
+            peoples.join(" & ")
+        } else if !envelope.names.is_empty() {
+            envelope.names.join(" & ")
+        } else {
+            "Saved game".to_string()
+        };
+        let turn = envelope.turn.max(1);
+        Ok(ChosenSave {
+            line: format!("{who} · Turn {turn}"),
+            game: envelope.game,
+            playtest: envelope.playtest,
+        })
+    }
+}
+
+/// The web's words for a save its host cannot read (`hostOnlineFromSave`).
+pub const CANNOT_HOST_SAVE: &str =
+    "This save cannot be hosted. Choose another file, or host a new game.";
+/// The title's saved game went from the phone before it could be hosted.
+pub const SAVE_GONE: &str = "This saved game is no longer on this phone. Choose Host a saved game to open a file, or host a new game.";
+/// The web's words for Save to file before the hosted game has a turn (`saveHostedGameToFile`).
+pub const NO_GAME_YET: &str = "There is no game to save yet.";
 
 /// One request (`{"m": "host", "name": "Ada", "code": ""}`).
 #[derive(Debug, Deserialize)]
@@ -548,12 +765,21 @@ pub enum OnlineRequest {
     Code {
         code: String,
     },
-    /// Host a new game on this phone, or (with `save`) a saved game: the host takes seat 0 and guests take the
-    /// others from the list (TS `startHosting` with `fromSave`). The screens do not offer a save yet; the tests do.
+    /// Host a new game on this phone, or a saved game: the one chosen (`ChooseAutosave`,
+    /// `legatum_online_choose_save`), or `save`, an engine save (the tests' way in). The host takes seat 0 and guests
+    /// take the others from the list (TS `startHosting` with `fromSave`).
     Host {
         #[serde(default)]
         save: Option<String>,
     },
+    /// Choose one of the phone's autosaves to host (the title's game with other players): `dir` is the store's folder.
+    ChooseAutosave {
+        dir: String,
+        campaign: String,
+        turn: u32,
+    },
+    /// Host a new game instead of the chosen save.
+    DropSave,
     /// Join a listed game.
     Join {
         room: String,
@@ -577,12 +803,15 @@ pub enum OnlineRequest {
     RoomChange {
         change: Value,
     },
-    /// Host: take a player out of a seat, or open a disconnected seat (room or game).
+    /// Host: take a player out of a seat, or open a disconnected seat (room or game). `name` is the player the host
+    /// saw there: refused when someone else has the seat by now.
     Remove {
         seat: usize,
+        name: String,
     },
     OpenSeat {
         seat: usize,
+        name: String,
     },
     /// Host: start the game.
     Start,
@@ -633,6 +862,8 @@ pub struct OnlineView {
     pub note: Option<String>,
     /// Host a game is the page's call to action (no game to join leads it).
     pub host_leads: bool,
+    /// The saved game chosen to host ("Switzerland & Byzantium · Turn 40"): the dock says Host this save.
+    pub host_save: Option<String>,
     pub room: Option<RoomView>,
     pub connection: Option<Conn>,
     pub notice: Option<String>,
@@ -701,6 +932,7 @@ pub struct RoomSeat {
     pub team_id: i64,
     /// "you", "human", "ai" or "closed".
     pub kind: &'static str,
+    /// Whose portrait the row shows; none for a random people, or an open or closed seat.
     pub faction: Option<String>,
     pub ready: bool,
     pub mine: bool,
@@ -718,6 +950,13 @@ pub struct GameSeat {
     pub people: String,
     /// "Mongol", "Swiss": for "Take the Mongol seat".
     pub people_adjective: String,
+    /// Whose portrait the row shows; none for a random people.
+    pub faction: Option<String>,
+}
+
+/// The people whose portrait a seat shows: a random one has none yet.
+fn portrait_of(faction: &str) -> Option<String> {
+    (faction != "Random").then(|| faction.to_string())
 }
 
 fn people_name(faction: &str) -> String {
@@ -790,6 +1029,7 @@ impl Online {
             joining: None,
             note: None,
             seats_host_away: false,
+            chosen_save: None,
         }
     }
 
@@ -852,11 +1092,17 @@ impl Online {
         )
     }
 
+    fn advance_now(&mut self, now: f64) {
+        if now.is_finite() {
+            self.now = self.now.max(now);
+        }
+    }
+
     /// Answer one request with the view after it.
     pub fn call(&mut self, request: &str, now: f64) -> Result<OnlineView, String> {
         let request: OnlineRequest =
             serde_json::from_str(request).map_err(|e| format!("bad request: {e}"))?;
-        self.now = self.now.max(now);
+        self.advance_now(now);
         self.handle(request);
         self.pump();
         Ok(self.view())
@@ -891,6 +1137,27 @@ impl Online {
                 }
             }
             OnlineRequest::Host { save } => self.host(save),
+            OnlineRequest::ChooseAutosave {
+                dir,
+                campaign,
+                turn,
+            } => {
+                let dir = std::path::Path::new(&dir);
+                let meta = crate::saves::game_turns(dir, &campaign)
+                    .into_iter()
+                    .find(|m| m.turn == turn);
+                let text = meta.map(|m| crate::saves::read(dir, &m));
+                match text {
+                    Some(Ok(text)) => self.choose_save(&text),
+                    _ => self.problem = Some(SAVE_GONE.into()),
+                }
+            }
+            OnlineRequest::DropSave => {
+                if !matches!(self.hosting, Hosting::Starting) && self.role.is_none() {
+                    self.chosen_save = None;
+                    self.problem = None;
+                }
+            }
             OnlineRequest::Join {
                 room,
                 playing,
@@ -953,8 +1220,8 @@ impl Online {
                     }
                 }
             }
-            OnlineRequest::Remove { seat } => self.admin(seat, true),
-            OnlineRequest::OpenSeat { seat } => self.admin(seat, false),
+            OnlineRequest::Remove { seat, name } => self.admin(seat, &name, true),
+            OnlineRequest::OpenSeat { seat, name } => self.admin(seat, &name, false),
             OnlineRequest::Start => {
                 if let Some(Role::Host(host)) = &mut self.role {
                     match host.start(now) {
@@ -1040,8 +1307,29 @@ impl Online {
         }
     }
 
-    fn admin(&mut self, seat: usize, remove: bool) {
+    /// The player in `seat` now, as the host's screen names it (OnlineScreens.swift).
+    fn player_in(&mut self, seat: usize) -> Option<String> {
+        if let Some(session) = &mut self.session {
+            let seats = &session.remote_mut()?.seats;
+            return seats.iter().find(|s| s.seat == seat).map(shown_name);
+        }
+        let room = self.room_view()?;
+        room.seats
+            .into_iter()
+            .find(|s| s.index == seat)
+            .map(|s| s.occupant.unwrap_or_else(|| "this player".into()))
+    }
+
+    fn admin(&mut self, seat: usize, name: &str, remove: bool) {
         let in_game = self.session.is_some();
+        if self.player_in(seat).as_deref() != Some(name) {
+            // In a game the players page already shows who has the seat.
+            if !in_game {
+                self.problem = Some("That player is no longer in that seat.".into());
+            }
+            return;
+        }
+        self.problem = None;
         if let Some(link) = &mut self.link
             && matches!(self.role, Some(Role::Host(_)))
         {
@@ -1082,8 +1370,13 @@ impl Online {
         };
         let mut lobby = lobby::new_lobby(LobbyMode::Host, seed.to_string(), AiDifficulty::Hard);
         lobby.slots[0].name = self.name.clone();
+        // The tests hand an engine save; the screens host the save the player chose.
+        let chosen = self.chosen_save.as_ref();
+        let save = save.or_else(|| chosen.map(|c| c.game.clone()));
+        let playtest = chosen.and_then(|c| c.playtest.clone());
         let made = match &save {
-            Some(save) => HostSide::from_save(save, lobby, &self.code, self.now),
+            Some(save) => HostSide::from_save(save, lobby, &self.code, self.now)
+                .map_err(|e| legatum_client::savefile::load_error_message(&e, playtest.as_deref())),
             None => HostSide::new(lobby, &self.code, self.now),
         };
         let host = match made {
@@ -1105,6 +1398,53 @@ impl Online {
         link.opened(self.now);
         self.link = Some(link);
         self.announce();
+    }
+
+    /// A save file chosen to host (Multiplayer's Host a saved game): it stays chosen, and Host hosts it, until its game
+    /// opens or the player hosts a new game instead. A file that cannot be hosted is refused in the web's words.
+    pub fn choose_save(&mut self, text: &str) {
+        if matches!(self.hosting, Hosting::Starting) || self.role.is_some() {
+            return;
+        }
+        match ChosenSave::read(text) {
+            Ok(chosen) => {
+                self.chosen_save = Some(chosen);
+                self.problem = None;
+            }
+            Err(e) => self.problem = Some(e),
+        }
+    }
+
+    /// The hosted game as a save file (the web's `onlineSaveFile`: the host engine's save in a `legatum-save` envelope
+    /// marked `online`), so it can be hosted again later. Only the host has it.
+    pub fn hosted_save(&mut self, saved_at_ms: i64) -> Result<String, String> {
+        let Some(Role::Host(host)) = &self.role else {
+            return Err("Only the host keeps this game.".into());
+        };
+        let game = host.net.save_game()?;
+        let view = self
+            .session
+            .as_ref()
+            .map(|s| s.player_view())
+            .ok_or(NO_GAME_YET)?;
+        let mut envelope = legatum_client::envelope::build_envelope(
+            game,
+            legatum_client::envelope::EnvelopeInfo {
+                turn: view.turn,
+                names: view
+                    .players
+                    .iter()
+                    .filter(|p| p.is_human)
+                    .map(|p| p.name.clone())
+                    .collect(),
+                saved_at_ms,
+                playtest: None,
+                build: None,
+                pending_orders: None,
+            },
+        );
+        envelope.extra.insert("online".into(), Value::Bool(true));
+        Ok(envelope.to_text())
     }
 
     fn announce(&mut self) {
@@ -1288,6 +1628,8 @@ impl Online {
                         }
                         self.hosting = Hosting::Idle;
                         self.note = None;
+                        // The saved game is hosted: back on the list, Host a game starts a new one.
+                        self.chosen_save = None;
                         self.open_tunnel();
                     }
                     None => {
@@ -1345,7 +1687,7 @@ impl Online {
 
     /// One message on the wanted socket (`gen`): text for a guest, a binary frame for the host's tunnel.
     pub fn receive(&mut self, r#gen: u32, bytes: &[u8], now: f64) {
-        self.now = self.now.max(now);
+        self.advance_now(now);
         if self.socket.as_ref().map(|s| s.r#gen) != Some(r#gen) {
             return;
         }
@@ -1441,10 +1783,18 @@ impl Online {
                     game_id,
                     turn,
                     resync,
+                    watch,
                 } => match &mut self.session {
-                    Some(session) => session.remote_view(*view, &game_id, turn, resync),
+                    Some(session) => {
+                        if let Some(r) = session.remote_mut() {
+                            r.perspectives = link.perspectives;
+                        }
+                        session.remote_view(*view, &game_id, turn, resync, watch)
+                    }
                     None => {
-                        let remote = RemoteTurn::new(game_id, link.seat.unwrap_or(0), host);
+                        let mut remote = RemoteTurn::new(game_id, link.seat.unwrap_or(0), host);
+                        remote.watch = watch;
+                        remote.perspectives = link.perspectives;
                         match ClientSession::remote(*view, resync.unwrap_or_default(), remote) {
                             Ok(mut session) => {
                                 if let Some(r) = session.remote_mut() {
@@ -1520,10 +1870,14 @@ impl Online {
         let (Some(session), Some(link)) = (&mut self.session, &mut self.link) else {
             return;
         };
+        session.remote_watch_ready();
         let (turn, orders) = session.remote_plan();
         let Some(r) = session.remote_mut() else {
             return;
         };
+        if let Some(who) = r.want_perspective.take() {
+            link.set_perspective(who);
+        }
         if r.sent.as_ref() != Some(&orders) && link.send_orders(turn, &orders) {
             r.sent = Some(orders.clone());
             r.validating.push_back(orders);
@@ -1552,20 +1906,17 @@ impl Online {
         }
     }
 
-    /// The host removed us, or closed its room: the online game is over for this phone.
+    /// The seat is no longer ours, or the host closed its room: the online game is over for this phone.
     fn check_ended(&mut self) {
         let Some(link) = &self.link else {
             return;
         };
-        let why = if link.removed {
-            Some("The host removed you from this game.")
-        } else if link.room_closed && !link.local {
-            Some("The host closed the game room.")
-        } else {
-            None
-        };
+        let closed = link.room_closed && !link.local;
+        let why = link
+            .seat_lost
+            .or(closed.then_some("The host closed the game room."));
         if let Some(why) = why {
-            if link.removed
+            if link.seat_lost.is_some()
                 && let Some(Role::Guest { room, .. }) = &self.role
                 && self.kept.as_ref().is_some_and(|k| &k.room == room)
             {
@@ -1598,9 +1949,11 @@ impl Online {
             _ => None,
         };
         let rows = self.game_rows();
+        // A chosen save is why the player came: hosting it leads (the web's `leadRoom` is null with `hostSave`).
         let host_leads = host_problem.as_ref().is_none_or(|(_, fails)| !fails)
-            && !rows.iter().any(|r| r.can_join)
+            && (self.chosen_save.is_some() || !rows.iter().any(|r| r.can_join))
             || host_problem.as_ref().is_some_and(|(_, fails)| !fails);
+        let saved_line = self.chosen_save.as_ref().map(|c| c.line.clone());
         OnlineView {
             screen,
             name: self.name.clone(),
@@ -1617,8 +1970,11 @@ impl Online {
             host_line: match (&self.hosting, &host_problem) {
                 (Hosting::Starting, _) => "Opening your game…".into(),
                 (_, Some((line, _))) => line.clone(),
-                _ => "Friends join you".into(),
+                _ => saved_line
+                    .clone()
+                    .unwrap_or_else(|| "Friends join you".into()),
             },
+            host_save: saved_line,
             host_busy: matches!(self.hosting, Hosting::Starting),
             host_blocked: host_problem.as_ref().is_some_and(|(_, fails)| *fails),
             note: self.note.clone(),
@@ -1708,6 +2064,7 @@ impl Online {
                     name: s.name.clone(),
                     people: people_name(&s.faction),
                     people_adjective: people_adjective(&s.faction),
+                    faction: portrait_of(&s.faction),
                 })
                 .collect();
             return Some(RoomView {
@@ -1830,7 +2187,7 @@ impl Online {
                 } else {
                     match (&occupant_name, connected) {
                         (Some(n), true) => n.clone(),
-                        (Some(n), false) => format!("{n} · reserved"),
+                        (Some(n), false) => format!("{n} · not connected"),
                         (None, _) => "Waiting for a player".into(),
                     }
                 };
@@ -1855,7 +2212,7 @@ impl Online {
                 team: format!("Team {label}"),
                 team_id: team,
                 kind: slot_kind,
-                faction: (kind != "closed").then_some(faction),
+                faction: portrait_of(&faction).filter(|_| kind != "closed" && !open),
                 ready: ready || (i == 0 && connected),
                 mine,
                 open,
@@ -2005,8 +2362,11 @@ pub unsafe extern "C" fn legatum_online_new(config: *const c_char) -> *mut Onlin
     let Ok(text) = unsafe { CStr::from_ptr(config) }.to_str() else {
         return std::ptr::null_mut();
     };
-    match serde_json::from_str::<Config>(text) {
-        Ok(config) => Box::into_raw(Box::new(Online::new(config))),
+    match guarded(|| {
+        let config: Config = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        Ok(Online::new(config))
+    }) {
+        Ok(online) => Box::into_raw(Box::new(online)),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -2066,6 +2426,64 @@ pub unsafe extern "C" fn legatum_online_receive(
         online.receive(r#gen, bytes, now_ms);
         Ok(online.view())
     }))
+}
+
+/// Choose a save file to host (`len` bytes of a `legatum-save` envelope: a file the player picked, or a synced game
+/// just downloaded), answered as `legatum_online_call`; a save that cannot be hosted is the view's `notice`.
+///
+/// # Safety
+/// `online` must be live; `text` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn legatum_online_choose_save(
+    online: *mut Online,
+    text: *const u8,
+    len: usize,
+    now_ms: f64,
+) -> *mut c_char {
+    answer(guarded(|| {
+        if online.is_null() || text.is_null() {
+            return Err("no online game or save".into());
+        }
+        // SAFETY: as the caller promised.
+        let (online, bytes) = unsafe { (&mut *online, std::slice::from_raw_parts(text, len)) };
+        online.advance_now(now_ms);
+        match std::str::from_utf8(bytes) {
+            Ok(text) => online.choose_save(text),
+            Err(_) => online.problem = Some(legatum_client::savefile::NOT_A_SAVE_MESSAGE.into()),
+        }
+        online.pump();
+        Ok(online.view())
+    }))
+}
+
+/// The hosted game as a save file's text (Save to file), stamped `saved_at_ms`; null with the reason in `*error`
+/// (free both with `legatum_engine_free`) when this phone does not host a game under way.
+///
+/// # Safety
+/// `online` must be live; `error` null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn legatum_online_save(
+    online: *mut Online,
+    saved_at_ms: i64,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    let saved = guarded(|| {
+        if online.is_null() {
+            return Err("no online game".into());
+        }
+        // SAFETY: as the caller promised.
+        unsafe { &mut *online }.hosted_save(saved_at_ms)
+    });
+    match saved {
+        Ok(text) => c_text(text),
+        Err(e) => {
+            if !error.is_null() {
+                // SAFETY: the caller passes a writable pointer.
+                unsafe { *error = c_text(e) };
+            }
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// The next message to send on the wanted socket, `*len` bytes (text for a guest, a frame for the host), or null when
@@ -2231,6 +2649,79 @@ mod tests {
         assert_eq!(
             names_list(vec!["Ada".into(), shown_name(&seat("")), "Cy".into()]),
             "Ada, A player and Cy"
+        );
+    }
+
+    #[test]
+    fn online_players_status_hides_unmet_and_random_seats() {
+        let mut view = legatum_core::player_view(
+            &legatum_core::new_game(&crate::session::solo_setup(7, Faction::Switzerland)),
+            PlayerId(0),
+        );
+        // Only seat 0 (self) and seat 1 are met; seats 2 and 3 are unmet (seat 3 picked Random in lobby).
+        view.diplomacy.met = vec![view.players[0].team, view.players[1].team];
+        let mut r = RemoteTurn::new("g".into(), 0, true);
+        let mk = |seat: usize, name: &str, faction: &str| SeatStatus {
+            seat,
+            player: seat as u8,
+            name: name.into(),
+            faction: faction.into(),
+            connected: true,
+            reserved: true,
+            ready: false,
+            orders: 0,
+            stand_in: false,
+        };
+        r.seats = vec![
+            mk(0, "Host", "Switzerland"),
+            mk(
+                1,
+                "Met",
+                legatum_core::data::faction_name(view.players[1].faction),
+            ),
+            mk(
+                2,
+                "Unmet",
+                legatum_core::data::faction_name(view.players[2].faction),
+            ),
+            mk(3, "Mystery", "Random"),
+        ];
+        let status = r.status(&view);
+        assert_eq!(status.seats[0].people, "Switzerland");
+        assert_eq!(status.seats[0].people_adjective.as_deref(), Some("Swiss"));
+        assert_eq!(
+            status.seats[1].people,
+            legatum_core::data::faction_name(view.players[1].faction)
+        );
+        assert_eq!(
+            status.seats[1].people_adjective.as_deref(),
+            Some(legatum_core::data::faction_adjective(
+                view.players[1].faction
+            ))
+        );
+        let face = |i: usize| Some(format!("{:?}", view.players[i].faction));
+        assert_eq!(status.seats[0].faction, face(0));
+        assert_eq!(status.seats[1].faction, face(1));
+        for idx in [2, 3] {
+            assert_eq!(status.seats[idx].people, "Not met yet");
+            assert_eq!(status.seats[idx].faction, None);
+            assert_eq!(status.seats[idx].people_adjective, None);
+            let encoded = serde_json::to_value(&status.seats[idx]).unwrap();
+            assert!(encoded.get("people_adjective").is_none());
+            assert!(encoded.get("faction").is_none());
+        }
+        // An unmet disconnected seat's away line never names its empire, with or without AI stand-in.
+        r.conn = Conn::Open;
+        r.seats[2].connected = false;
+        r.seats[2].stand_in = false;
+        assert_eq!(
+            r.status(&view).away.as_deref(),
+            Some("Unmet is not connected, so Unmet's empire gets no orders this turn.")
+        );
+        r.seats[2].stand_in = true;
+        assert_eq!(
+            r.status(&view).away.as_deref(),
+            Some("Unmet is not connected, so a Hard AI plays Unmet's empire this turn.")
         );
     }
 }
