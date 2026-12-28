@@ -8,8 +8,8 @@
   teeth. The plate behind the spinner needs the olive too, or it shows as a white collar.
 - Judge the colour in the game. Olive copied from the painting (about 103, 98, 56) came out nearly black-green on the 3D map, and
   126, 120, 80 matches the painting there. The first line between the colours also hid all the metal from the player's seat.
-- `python3 tools/art/fighter/build.py` rebuilds both levels from the Git objects at the pinned revision. The picture is a WebP, so its
-  hash also depends on the encoder: Pillow 10.2.0 with libwebp 1.3.2 made this one.
+- `tools/art/tabletop/units/propellers.py` builds the Fighter since 2026-12-28 (#3707). The picture is a WebP, so its hash also depends
+  on the encoder: Pillow 10.2.0 with libwebp 1.3.2 made this one.
 - The stand hung wholly on the stone's bone, so in the last 21 poses of the fall its tip came out through the aircraft (more once the
   canopy changed). Its eight tip corners now hang on the aircraft's bone and its eight foot corners on the stone's. A pack change needs
   a check of where its stand enters, in every pose and at both levels.

@@ -1,9 +1,10 @@
-"""Give three aircraft packs the Jet Bomber's swept stand. Run from the repository root
+"""Give the Jet Fighter pack the Jet Bomber's swept stand. Run from the repository root
 with Python and NumPy.
 
-The original generator is unavailable, so this reads the shipped packs from a pinned
+The original generator is unavailable, so this reads the shipped pack from a pinned
 commit and replaces only the straight pin. The airframes, stone, paint and clips stay as
-they were. `parts.json` holds what was measured from the paintings.
+they were. `parts.json` holds what was measured from the paintings. The Biplane and the Bomber had their
+stands from here too, and are now built by `tools/art/tabletop/units/propellers.py`.
 """
 
 import hashlib
@@ -19,19 +20,16 @@ from build import CORNER, lathe, stand  # noqa: E402
 
 SOURCE = "c48ef4dd781d994966224625a1587a833bff102e"
 PACKS = Path("assets/tabletop")
-# The straight pin: the last corners of each level in all three packs.
+# The straight pin: the last corners of each level.
 PIN = 16
 
 
-def support(near, turned):
+def support(near):
     """The far copy, which also casts the shadow, keeps every other side and four rings."""
     v, faces = stand()
     if not near:
         v = v.reshape(8, 10)[[0, 2, 4, 7], ::2].ravel()
         faces = lathe([(0, 0, i, 1, 1, 0, 0) for i in range(4)], 5, False)[1]
-    if turned:
-        v["p"][:, :2] *= -1
-        v["n"][:, :2] *= -1
     # Keep the foot on the stone and the tip inside the aircraft as it falls.
     weights = np.zeros((len(v), 8), "u1")
     h = v["p"][:, 2]
@@ -42,9 +40,7 @@ def support(near, turned):
 
 
 def main():
-    # The painted Biplane's stand leans toward the tail, the other two toward the nose, so
-    # the Biplane takes the same stand turned half round.
-    for name in ("biplane", "bomber", "jet-fighter"):
+    for name in ("jet-fighter",):
         pack = PACKS / f"unit-{name}"
 
         def source(file):
@@ -60,7 +56,7 @@ def main():
             kept = n - PIN
             faces = indices[b : b + m].reshape(-1, 3)
             faces = faces[(faces < kept).all(axis=1)]
-            v, tris, weights = support(a == 0, name == "biplane")
+            v, tris, weights = support(a == 0)
             level["corners"] = [len(out["mesh.v"]) // CORNER.itemsize, kept + len(v)]
             level["indices"] = [len(out["mesh.i"]) // 2, faces.size + tris.size]
             out["mesh.v"] += corners[a : a + kept].tobytes() + v.tobytes()
