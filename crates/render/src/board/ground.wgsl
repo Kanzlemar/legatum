@@ -318,6 +318,7 @@ fn ring_at(bearing: f32) -> vec2f {
 fn gate_at(e: i32) -> vec2f { return ACROSS/2.*vec2(cos(f32(e)*1.0471976),sin(f32(e)*1.0471976)); }
 // Small stones lying about: how much of one is here, the light on it, and which stone it is.
 fn stones(p: vec2f, scale: f32) -> vec3f {
+    if scale <= 3. { return vec3(0.); }
     let soft = .04+.5/scale;
     var out = vec3(0.);
     for (var k = 0; k < 9; k++) {
@@ -688,7 +689,9 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     let b = here.biome;
     let bare = 1.-rock;
     let size = mix(vec2(4.6,.85)*b.x+vec2(5.7,1.35)*b.y+vec2(5.8,1.5)*b.z+vec2(5.2,1.25)*b.w,vec2(3.1,.8),max(rock,.6*farm.cover));
-    var under = brushed_on(p,dir,size*vec2(1.,1.35),.15,1u,scale);
+    // On bare rock the strokes that lie under the others hardly show.
+    var under: Stroke;
+    if rock < 1. { under = brushed_on(p,dir,size*vec2(1.,1.35),.15,1u,scale); }
     var over = brushed_on(p,dir,size,.15,9u,scale);
     // From far off the strokes are too fine to be strokes, and melt into the color they lie on.
     let close = smoothstep(.8,2.5,scale);
@@ -698,7 +701,8 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
     // Each stroke is the colour of the ground under its own middle, so where grounds meet they meet stroke by stroke.
     let q = p+mix(under.away*under.cover,over.away,over.cover*.8);
     // Along a border each stroke strays a little, and the two grounds interlock.
-    let g = grounds_at(q+4.5*vec2(over.shade,under.shade),scale);
+    var g = here;
+    if rock < 1. { g = grounds_at(q+4.5*vec2(over.shade,under.shade),scale); }
     // Bare rock covers it all.
     var c = vec3f(0.);
     if rock < 1. {
@@ -777,12 +781,13 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
         let snow = smoothstep(line-.03,line+.04,lie.w+.03*over.shade);
         var w = mix(vec3(178.,179.,182.),vec3(207.,203.,192.),smoothstep(.40,.56,shade));
         w = mix(w,vec3(236.,228.,212.),smoothstep(.60,.80,shade))/255.;
-        // Rocks at a river's source on a hill take the stone of its own ground, and carry no snow.
+        // Rocks at a river's source on a Hill take the stone of its own ground, and carry no snow. That goes by the hex
+        // itself, or the side of a mountain by a Hill turns grey.
         let stone = mat3x3f(vec3(99.,101.,94.),vec3(127.,129.,118.),vec3(151.,153.,139.))*(b.x+b.y)
             +mat3x3f(vec3(120.,96.,72.),vec3(160.,130.,98.),vec3(188.,158.,122.))*b.z
             +mat3x3f(vec3(132.,135.,133.),vec3(158.,161.,158.),vec3(182.,185.,181.))*b.w;
         let low = mix(mix(stone[0],stone[1],smoothstep(.34,.42,shade)),stone[2],smoothstep(.82,.92,shade))/255.;
-        c = mix(c,mix(mix(s,w,snow),low,smoothstep(.4,.6,g.hills)),rock);
+        c = mix(c,mix(mix(s,w,snow),low,f32((info.z&3u) == HILLS)),rock);
     }
     // Dark strokes under, then own colour and pale ones over them, each with a little of its own.
     let bold = mix(.095*(b.x+b.y)+.03*b.z+.065*b.w,.13,rock)*(1.-.5*farm.cover);
