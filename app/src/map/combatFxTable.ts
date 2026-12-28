@@ -5,11 +5,10 @@
 import { ARC, INTERCEPT_BURSTS, interceptImpacts, interceptPoses, rnd, type CombatPlan, type FxCapture, type FxClash, type FxDeath, type FxIntercept, type FxLoot, type FxShot, type Pt, type ShotKind } from './combatFx';
 import { AIR_HEIGHT, GUNPOWDER, HEAVY, PER_SHOT, airAt, cachedSprite, drawAircraft, drawInterceptLabel, drawLootAmount, drawPlane, drawRazed, drawTrail, easeOut, playFx, washDab, type AirShade, type FxView } from './combatFxDraw';
 import { airPlanImage } from '../unitArt';
+import { MACHINES } from './unitPoses';
 import type { Rect } from './compass';
 import type { Terrain } from '../types';
 
-/** Units that burn when they are lost: vehicles, and guns with their powder beside them. */
-const MACHINES: ReadonlySet<string> = new Set(['FieldCannon', 'Howitzer', 'Artillery', 'RocketArtillery', 'EarlyTank', 'Tank', 'MainBattleTank', 'MechanisedInfantry', 'CombatDrone', 'HunterKiller', 'AutonomousArmour']);
 /** What goes up in flames where it lands. A stone, a ball and small shot only hit. */
 const BURSTS: ReadonlySet<ShotKind> = new Set(['shell', 'rocket', 'drone', 'bombs']);
 export type Ground = 'earth' | 'sand' | 'snow' | 'stone' | 'water';
@@ -362,12 +361,14 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
         turned(shellSprite('bombs'), end.x, end.y - drop, mark * 0.19, 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
         continue;
       }
-      const p = path(k), q = path(Math.max(0, k - 0.03)), dl = Math.hypot(p.x - q.x, p.y - q.y) || 1, d = { x: (p.x - q.x) / dl, y: (p.y - q.y) / dl }, z = high(k), under = ground(k, z, shA, shB);
+      // At the very moment of launch there is no way behind it to point along: out of a raised bow it points the way it is about to go.
+      const p = path(k), q = path(Math.max(0, k - 0.03)), next = k === 0 && held?.tail ? path(0.001) : p, dl = Math.hypot(next.x - q.x, next.y - q.y) || 1, d = { x: (next.x - q.x) / dl, y: (next.y - q.y) / dl }, z = high(k), under = ground(k, z, shA, shB);
       if (s.kind === 'arrows' || s.kind === 'bolts') {
-        const len = shaft * volley!.long, show = veil(p.x - d.x * len * 0.45, p.y - d.y * len * 0.45, len * 0.4), back = path(Math.max(0, k - (s.kind === 'bolts' ? 0.3 : 0.17))), ang = Math.atan2(d.y, d.x);
-        shades.moveTo(under.x - sx * len * 0.75, under.y - sy * len * 0.75); shades.lineTo(under.x, under.y);
-        streak(back, { x: p.x - d.x * len * 0.5, y: p.y - d.y * len * 0.5 }, len * 0.13, show);
-        turned(shaftSprite(s.kind, false), p.x - d.x * len * 0.45, p.y - d.y * len * 0.45, len / 2, ang, d.x < 0, show);
+        // Out of a bow held up at `tail` the feathers leave the hand, whatever way the shaft points. The point is back on the path as it lands.
+        const len = shaft * volley!.long, lead = held?.tail ? len * 0.95 * (1 - k) : 0, mid = { x: p.x + d.x * (lead - len * 0.45), y: p.y + d.y * (lead - len * 0.45) }, show = veil(mid.x, mid.y, len * 0.4), back = path(Math.max(0, k - (s.kind === 'bolts' ? 0.3 : 0.17))), ang = Math.atan2(d.y, d.x);
+        shades.moveTo(under.x + sx * (lead - len * 0.75), under.y + sy * (lead - len * 0.75)); shades.lineTo(under.x + sx * lead, under.y + sy * lead);
+        streak(back, { x: mid.x - d.x * len * 0.05, y: mid.y - d.y * len * 0.05 }, len * 0.13, show);
+        turned(shaftSprite(s.kind, false), mid.x, mid.y, len / 2, ang, d.x < 0, show);
       } else if (s.kind === 'shot') {
         const back = path(Math.max(0, k - 0.12));
         const r = Math.max(1.4, mark * 0.032);
@@ -459,7 +460,7 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       air(on, d.seed, d.t + 60, 720, p.x, p.y, 9, 0.1, 0.26, 0.22, 0.6, 0.95);
       air(on, d.seed + 2, d.t + 160, 1000, p.x, p.y + hp * 0.06, 16, 0.07, 0.16, 0.85, 0.01, 0.85);
       // The water closes over its stand (`Pose::sunk` in board.rs), which would else be gone from one frame to the next.
-      air(on, d.seed + 5, d.t + 300, 560, p.x, p.y + hp * 0.06, 12, 0.14, 0.26, 0.42, 0.01, 1);
+      air(on, d.seed + 5, d.t + 400, 560, p.x, p.y + hp * 0.06, 12, 0.14, 0.26, 0.42, 0.01, 1);
       thrown(on, d.seed, d.t + 60, p.x, p.y, 0.6, 12);
       thrown('wood', d.seed + 3, d.t + 120, p.x, p.y, 0.45, 5);
       return;
@@ -468,6 +469,8 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
     air(on, d.seed + 2, lands, machine ? 900 : 480, p.x, p.y + hp * 0.06, machine ? 9 : 14, 0.09, machine ? 0.23 : 0.27, machine ? 0.6 : 0.8, 0.1, machine ? 0.75 : 1);
     thrown(on, d.seed, lands, p.x, p.y + hp * 0.05, 0.55, machine ? 9 : 5, !machine);
     if (!machine) return;
+    // Its wide stand goes under in a ring of dust.
+    air(on, d.seed + 5, d.t + 310, 640, p.x, p.y + hp * 0.06, 14, 0.12, 0.25, 0.6, 0.03, 0.9);
     glow(d.t, p.x, p.y - hp * 0.2, hp * 0.55, 160);
     air('fire', d.seed + 4, d.t, 620, p.x, p.y - hp * 0.12, 7, 0.08, 0.2, 0.16, 0.4, 0.95);
     air('soot', d.seed, d.t + 60, 1450, p.x, p.y - hp * 0.05, 16, 0.13, 0.38, 0.2, 1.8, 0.75, { x: 0.28, y: -0.1 });
