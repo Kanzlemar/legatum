@@ -22,7 +22,7 @@ const EDGE: f32 = 3.4;
 /// How far out from the line anything stands: the Walls of Constantinople, at the stage that reaches furthest.
 const OUT: f32 = 2.35;
 /// What stays open past that, to the water and to the end of its room.
-const SPARE: f32 = 0.25;
+const SPARE: f32 = 0.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {

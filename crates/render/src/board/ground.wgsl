@@ -42,7 +42,7 @@ const BARE_SEA = 16u;
 const TOWN = 64u;
 const WALLED = 128u;
 // How much ground a town's map covers (`works::TOWN`).
-const ROUND = 112.;
+const ROUND = 128.;
 // The layers of `yards` that are land works' (`works::YARDS`). Then one for each town.
 const YARDS = 16u;
 // Natural wonders, in the order of their pack. Then every one an empire built (`GROUND` in landmarks.rs).

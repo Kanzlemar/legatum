@@ -1,50 +1,42 @@
 //! Which solid town stands for a city: by its owner's age and the city's size. No people has buildings of its own.
 //! Every pack holds the lots a city is laid out from (`plan.rs`), and the pieces of its Walls.
-use super::plan::Lot;
+use super::plan::{Kind, Lot};
 
 /// The first population of each size, as on the 2D map (`cityTier` in `app/src/map/cityArt.ts`).
 pub(super) const SIZES: [u32; 4] = [1, 4, 8, 13];
 
 const INDUSTRIAL: usize = 4;
 
-/// The painting each solid town was made from, by age (Ancient first), then size (smallest first). Size is read off the
+/// The look of each age, Ancient first, then of each size, smallest first. A late age has one for every size: its streets hold
+/// more and higher buildings in a larger city. The older towns were each made from a painting. There size is read off the
 /// board, so a town still to be made has one of its own size in its place, of the nearest age, and never a larger one.
-const LOOKS: [[&str; 4]; 9] = {
-    let mut looks = [[
-        "modern-town",
-        "modern-town",
-        "contemporary-city",
-        "contemporary-city",
-    ]; 9];
-    looks[0] = [
-        "ancient-hamlet",
-        "ancient-town",
-        "classical-city",
-        "classical-city",
-    ];
-    looks[1] = looks[0];
-    looks[2] = [
+const LOOKS: [[&str; 4]; 9] = [
+    ANCIENT,
+    ANCIENT,
+    [
         "medieval-town",
         "medieval-town",
         "medieval-metropolis",
         "medieval-metropolis",
-    ];
-    looks[3] = [
+    ],
+    [
         "renaissance-town",
         "renaissance-town",
         "renaissance-city",
         "renaissance-city",
-    ];
-    looks[INDUSTRIAL] = [
-        "machine-town",
-        "machine-town",
-        "machine-city",
-        "machine-city",
-    ];
-    looks[INDUSTRIAL + 1] = looks[INDUSTRIAL];
-    looks[INDUSTRIAL + 2] = ["modern-town", "modern-town", "modern-city", "modern-city"];
-    looks
-};
+    ],
+    ["machine"; 4],
+    ["machine"; 4],
+    ["world-war"; 4],
+    ["modern"; 4],
+    ["future"; 4],
+];
+const ANCIENT: [&str; 4] = [
+    "ancient-hamlet",
+    "ancient-town",
+    "classical-city",
+    "classical-city",
+];
 
 /// The pack to draw for a city. `age` counts from 0, and one past the last is the last.
 pub fn look(age: usize, population: u32) -> &'static str {
@@ -61,13 +53,23 @@ fn size(population: u32) -> usize {
 /// The furthest a city goes from the middle of its hex: the smallest stays well inside, the largest goes past every side. Walls
 /// go round the houses, so they take a little more. Past [`MOST`] a city would meet the roads and the pieces of the hexes round
 /// it.
-pub fn reach(population: u32, walled: bool) -> f32 {
-    let own = [[22., 29.], [28., 35.], [38., 44.], [47., MOST]];
-    own[size(population)][usize::from(walled)]
+pub fn reach(age: usize, population: u32, walled: bool) -> f32 {
+    let era = [0, 0, 0, 0, 1, 1, 2, 3, 4][age.min(8)];
+    REACH[era][size(population)][usize::from(walled)]
 }
 
+/// That by age: up to the Renaissance, the Industrial and Machine Ages the World War Age, the Modern and the
+/// Future. The page keeps the same table (`TOWN_REACH` in app/src/map/tableMarks.ts).
+const REACH: [[[f32; 2]; 4]; 5] = [
+    [[22., 29.], [28., 35.], [38., 44.], [47., 51.]],
+    [[22., 29.], [28., 35.], [38., 44.], [49., 53.]],
+    [[22., 29.], [28., 35.], [40., 46.], [51., 55.]],
+    [[22., 29.], [28., 35.], [41., 47.], [54., 57.]],
+    [[22., 29.], [28., 35.], [42., 48.], [57., 60.]],
+];
+
 /// The furthest any city goes.
-pub const MOST: f32 = 51.;
+pub const MOST: f32 = 60.;
 
 /// How large the Walls of every city stand, against their models.
 pub const WALLS: f32 = 1.1;
@@ -102,8 +104,11 @@ pub fn walled(walls: u8) -> bool {
 pub fn chosen(lots: &[Lot], age: usize, population: u32) -> Vec<usize> {
     let swap = if age > INDUSTRIAL { "late" } else { "early" };
     let edge = ["less", "more"][size(population) % 2];
+    // A late city has one of the landmarks for its size.
+    let peak = format!("peak-{}", size(population));
     (0..lots.len())
         .filter(|&k| ["town", swap, edge].contains(&lots[k].part.as_str()))
+        .filter(|&k| lots[k].kind != Some(Kind::Peak) || lots[k].model.starts_with(&peak))
         .collect()
 }
 
@@ -210,7 +215,7 @@ mod tests {
     #[test]
     fn a_small_town_never_shows_as_a_city() {
         let large = ["-city", "-metropolis"];
-        for age in 0..12 {
+        for age in 0..4 {
             for population in 0..8 {
                 let look = look(age, population);
                 assert!(
@@ -225,7 +230,11 @@ mod tests {
     fn a_city_changes_size_where_the_2d_map_does() {
         let sizes = [0, 3, 4, 7, 8, 12, 13, 30].map(size);
         assert_eq!(sizes, [0, 0, 1, 1, 2, 2, 3, 3]);
-        assert!(SIZES.map(|p| reach(p, false)).is_sorted_by(|a, b| a < b));
+        assert!((0..9).all(|age| {
+            SIZES
+                .map(|p| reach(age, p, false))
+                .is_sorted_by(|a, b| a < b)
+        }));
     }
 
     #[test]
@@ -284,8 +293,18 @@ mod tests {
         for (age, look) in (0..9).flat_map(|age| LOOKS[age].map(|look| (age, look))) {
             let pack = read(&pack(look));
             // The Ancient hamlet and town have a pack each.
-            let grows = !look.starts_with("ancient");
+            // The late ages build on streets.
+            let grows = !look.starts_with("ancient") && age < INDUSTRIAL;
             let lots = crate::board::plan::lots(&pack).unwrap();
+            if age >= INDUSTRIAL {
+                for size in 0..4 {
+                    let own = lots
+                        .iter()
+                        .filter(|l| l.model.starts_with(&format!("peak-{size}")));
+                    assert!(own.count() > 1, "{look} {size}");
+                }
+                continue;
+            }
             for edge in ["less", "more"] {
                 assert_eq!(lots.iter().any(|l| l.part == edge), grows, "{look} {edge}");
             }

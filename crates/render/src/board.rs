@@ -713,7 +713,7 @@ impl Board {
             let had = self.settling.grew(city.tile).map(|was| {
                 let laid = old.as_ref().filter(|o| o.of.0 == of.0);
                 match laid {
-                    Some(old) => old.plan.places.iter().map(|p| p.lot).collect(),
+                    Some(old) => old.plan.numbers().into_iter().collect(),
                     None => BTreeSet::from_iter(towns::chosen(lots, age(was), population(was))),
                 }
             });
@@ -761,7 +761,7 @@ impl Board {
                 }
             };
             if let Some(had) = had {
-                let has = new.plan.places.iter().map(|p| p.lot);
+                let has = new.plan.numbers();
                 self.settling.keep(city.tile, had, has);
             }
             self.towns.insert(city.tile, new);
@@ -852,14 +852,17 @@ impl Board {
             let lots = &self.lots[&from];
             let taken = (self.garrisons.get(&tile)).map_or(vec![], Garrison::takes);
             let clear = |p: &&plan::Place| !taken.iter().any(|t| p.under(t));
-            let places = own.plan.places.iter().filter(clear);
-            let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
+            let places = own.plan.places.iter().zip(own.plan.numbers());
+            let places = places.filter(|(p, _)| clear(p));
+            let (houses, numbers): (Vec<_>, Vec<_>) = places
+                .map(|(p, n)| ((&lots[p.lot].model[..], *p), n))
+                .unzip();
             let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
             let ring = walls(towns::ring(city.walls, roads).collect());
             let scale = plan::scale(lots);
             let came = self.settling.town(tile);
             let fresh =
-                |k: usize| !matches!(came, Some(Came::Lots(old)) if old.contains(&houses[k].1.lot));
+                |k: usize| !matches!(came, Some(Came::Lots(old)) if old.contains(&numbers[k]));
             let parts = came.map(|_| &fresh as &dyn Fn(usize) -> bool);
             let mesh = (self.models).build(d, &name, &from, &houses, ring, scale, &ground, parts);
             let ringed = (own.plan.walls.as_ref()).filter(|_| towns::walled(city.walls));
@@ -2698,7 +2701,7 @@ fn changed<T: PartialEq>(before: &[T], after: &[T], tile: impl Fn(&T) -> u32) ->
 }
 
 /// How far from its middle a town of any size changes the ground.
-const TOWN: f32 = 56.;
+const TOWN: f32 = 64.;
 /// How far a tomb's court reaches from the middle, or a ruin's, or a natural wonder.
 const COURT: f32 = 26.;
 /// The same for a wonder an empire built.
@@ -2783,7 +2786,7 @@ fn population(city: &City) -> u32 {
 }
 
 fn reach(city: &City) -> f32 {
-    towns::reach(population(city), city.walls > 0)
+    towns::reach(age(city), population(city), city.walls > 0)
 }
 
 fn age(city: &City) -> usize {

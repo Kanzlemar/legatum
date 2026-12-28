@@ -103,7 +103,7 @@ const WORN: [(&str, u8); 16] = [
 /// The side of a yard's map, over so many units of ground round the hex's middle: [`ROUND`] for a work, [`TOWN`] for a town.
 pub const YARD: u32 = 72;
 const ROUND: f32 = 72.;
-pub const TOWN: f32 = 112.;
+pub const TOWN: f32 = 128.;
 
 /// How many of the maps are the works'. A town's own come after them.
 pub const YARDS: usize = WORN.len();

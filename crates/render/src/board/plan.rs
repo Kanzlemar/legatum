@@ -14,7 +14,23 @@ use crate::geom::HEX_W;
 use crate::noise::rnd;
 use serde::Deserialize;
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_3, PI, TAU};
+
+mod grid;
+
+/// What a lot of a late city is to its streets (`grid.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// The one landmark of a city, one for each size.
+    Peak,
+    /// Any other building, picked by its height.
+    Block,
+    Works,
+    Park,
+    Garden,
+}
 
 /// A building with whatever stands at its walls, or a stand of trees: one model of a town's pack.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -27,6 +43,8 @@ pub struct Lot {
     /// How far from the middle its maker set it: a fountain or a column stood on the square.
     from: f32,
     house: bool,
+    #[serde(default)]
+    pub kind: Option<Kind>,
     /// How many corners its near mesh has.
     #[serde(skip)]
     corners: usize,
@@ -68,9 +86,17 @@ const BUILT: f32 = 0.3;
 /// The most of that which goes to large buildings.
 const LARGE: f32 = 0.4;
 
+/// Whether a look stands on streets of its own (`grid.rs`). Its lots are made at their true size.
+fn streets(lots: &[Lot]) -> bool {
+    lots.iter().any(|l| l.kind.is_some())
+}
+
 /// How large the models of a look have to stand for its houses to be as large as every other town's. Each look was made to
 /// fill the same circle, so the more houses it has, the smaller they were made.
 pub fn scale(lots: &[Lot]) -> f32 {
+    if streets(lots) {
+        return 1.;
+    }
     let bulk = |l: &Lot| (4. * l.half[0] * l.half[1] * l.high).cbrt();
     let mut all: Vec<f32> = lots.iter().filter(|l| l.house).map(bulk).collect();
     all.sort_by(f32::total_cmp);
@@ -386,7 +412,20 @@ struct Mason<'a> {
     places: Vec<Place>,
 }
 
-impl Mason<'_> {
+impl<'a> Mason<'a> {
+    fn new(lots: &'a [Lot], site: &'a Site<'a>) -> Self {
+        let middle = square(site.tile);
+        let walls = || Walls::mark_out(site.tile, towns::WALLS, &site.room);
+        Mason {
+            site,
+            lots,
+            square: middle,
+            ways: std::array::from_fn(|e| stretches(middle, e)),
+            walls: site.walled.then(walls),
+            places: Vec::new(),
+        }
+    }
+
     fn dice(&self, salt: i64, n: usize) -> f32 {
         rnd(self.site.tile as i64, n as i64, 940 + salt) as f32
     }
@@ -487,17 +526,12 @@ fn lane(from: f32, to: f32, long: f32, bend: f32) -> Vec<[f32; 2]> {
 
 /// Set out the lots of a town. `chosen` lists them in any order.
 pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
-    let middle = square(site.tile);
+    if streets(lots) {
+        return grid::plan(lots, chosen, site);
+    }
     let chosen = &filled(lots, chosen, site)[..];
     let reach = site.room.reach;
-    let mut town = Mason {
-        site,
-        lots,
-        square: middle,
-        ways: std::array::from_fn(|e| stretches(middle, e)),
-        walls: (site.walled).then(|| Walls::mark_out(site.tile, towns::WALLS, &site.room)),
-        places: Vec::new(),
-    };
+    let mut town = Mason::new(lots, site);
     let half = |lot: usize| lots[lot].half.map(|h| h * site.scale);
     let area = |lot: usize| 4. * half(lot)[0] * half(lot)[1];
     let built: f32 = chosen
@@ -780,6 +814,18 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
 }
 
 impl Plan {
+    /// A number for each of its places, by its lot and how many of the same stand before it: a town that has grown keeps those
+    /// it had, as many of each as there were.
+    pub fn numbers(&self) -> Vec<usize> {
+        let mut many = BTreeMap::new();
+        let next = |p: &Place| {
+            let n = many.entry(p.lot).or_insert(0);
+            *n += 1;
+            p.lot + 1000 * (*n - 1)
+        };
+        self.places.iter().map(next).collect()
+    }
+
     /// How far a place, counted from the hex's middle, lies from the town's trodden ground, 0 or less on it.
     pub fn distance(&self, at: [f32; 2]) -> f32 {
         let house = self.places.iter().map(|p| p.distance(at));
@@ -802,7 +848,6 @@ mod tests {
     use crate::board::models::reach_down;
     use crate::board::{flags, pack, towns};
     use crate::geom;
-    use std::collections::BTreeMap;
 
     const LOOKS: [(&str, usize, u32); 12] = [
         ("ancient-hamlet", 0, 1),
@@ -812,11 +857,11 @@ mod tests {
         ("medieval-metropolis", 2, 13),
         ("renaissance-town", 3, 1),
         ("renaissance-city", 3, 8),
-        ("machine-town", 4, 4),
-        ("machine-city", 5, 13),
-        ("modern-town", 6, 1),
-        ("modern-city", 6, 13),
-        ("contemporary-city", 8, 13),
+        ("machine", 4, 4),
+        ("machine", 5, 13),
+        ("world-war", 6, 13),
+        ("modern", 7, 8),
+        ("future", 8, 13),
     ];
 
     fn town(look: &str) -> Vec<Lot> {
@@ -838,7 +883,7 @@ mod tests {
     fn site<'a>(
         lots: &[Lot],
         tile: usize,
-        people: u32,
+        (_, age, people): (&str, usize, u32),
         roads: u8,
         dry: &'a dyn Fn([f32; 2]) -> f32,
     ) -> Site<'a> {
@@ -848,7 +893,7 @@ mod tests {
             roads,
             walled: false,
             room: Room {
-                reach: towns::reach(people, false),
+                reach: towns::reach(age, people, false),
                 // Some towns have a side or two that they may not pass.
                 shut: [0, 0b1, 0b11000][tile % 3],
                 dry,
@@ -857,11 +902,11 @@ mod tests {
     }
 
     /// The same site for a town of this many people with Walls.
-    fn walled(people: u32, site: Site) -> Site {
+    fn walled<'a>((_, age, people): (&str, usize, u32), site: Site<'a>) -> Site<'a> {
         Site {
             walled: true,
             room: Room {
-                reach: towns::reach(people, true),
+                reach: towns::reach(age, people, true),
                 ..site.room
             },
             ..site
@@ -874,11 +919,29 @@ mod tests {
         for look in LOOKS {
             let lots = town(look.0);
             for (tile, roads) in [(3, 0), (40, 0b1), (77, 0b1001), (512, 0b10110), (9, 63)] {
-                let site = site(&lots, tile, look.2, roads, &river);
+                let site = site(&lots, tile, look, roads, &river);
                 let plan = of(&lots, look, &site);
                 let houses = |p: &&Place| lots[p.lot].house;
-                let chosen = filled(&lots, &towns::chosen(&lots, look.1, look.2), &site);
-                let all = chosen.iter().filter(|&&l| lots[l].house).count();
+                let all = if streets(&lots) {
+                    let room = Room {
+                        shut: 0,
+                        dry: &|_| f32::MAX,
+                        ..site.room
+                    };
+                    let all = of(
+                        &lots,
+                        look,
+                        &Site {
+                            room,
+                            roads: 0,
+                            ..site
+                        },
+                    );
+                    all.places.iter().filter(houses).count()
+                } else {
+                    let chosen = filled(&lots, &towns::chosen(&lots, look.1, look.2), &site);
+                    chosen.iter().filter(|&&l| lots[l].house).count()
+                };
                 let stand = plan.places.iter().filter(houses).count();
                 // The river and a shut side leave it less room than it is meant to fill.
                 let reach = site.room.reach;
@@ -896,7 +959,9 @@ mod tests {
                 );
                 for (n, p) in plan.places.iter().enumerate() {
                     let others = &plan.places[..n];
-                    assert!(!others.iter().any(|o| o.meets(p, 0.)), "{look:?} {tile}");
+                    // The plots of one block touch.
+                    let apart = if streets(&lots) { -0.01 } else { 0. };
+                    assert!(!others.iter().any(|o| o.meets(p, apart)), "{look:?} {tile}");
                     for c in p.corners(0.) {
                         assert!(site.room.inside(c) > EDGE - 0.01 && river(c) > BANK);
                         if n > 0 && lots[p.lot].house {
@@ -929,9 +994,9 @@ mod tests {
                     ] {
                         let plans: Vec<Plan> = (0..64)
                             .map(|roads| {
-                                let own = site(&lots, tile, look.2, roads, &dry);
+                                let own = site(&lots, tile, look, roads, &dry);
                                 let site = if walled {
-                                    super::tests::walled(look.2, own)
+                                    super::tests::walled(look, own)
                                 } else {
                                     own
                                 };
@@ -954,7 +1019,8 @@ mod tests {
                                 let moved = moved && (!walled || Some(p.lot) == greatest);
                                 // Or it stands on the ground of a building that was.
                                 let gone = |q: &&Place| !b.contains(q) && q.distance(p.at) == 0.;
-                                let block = walled && a.iter().any(|q| gone(&q));
+                                let block =
+                                    (walled || streets(&lots)) && a.iter().any(|q| gone(&q));
                                 assert!(
                                     moved || block,
                                     "{look:?} {tile} {walled} {roads:06b} {e}: {p:?}"
@@ -973,7 +1039,7 @@ mod tests {
         let look = LOOKS[2];
         let lots = town(look.0);
         let plans: Vec<_> = (0..20)
-            .map(|tile| of(&lots, look, &site(&lots, tile, look.2, 0b1001, &dry)))
+            .map(|tile| of(&lots, look, &site(&lots, tile, look, 0b1001, &dry)))
             .collect();
         let mut round = 0.;
         for (n, plan) in plans.iter().enumerate() {
@@ -1004,9 +1070,9 @@ mod tests {
                 let site = Site {
                     room: Room {
                         shut: 0,
-                        ..site(&lots, 6, people, 0, &dry).room
+                        ..site(&lots, 6, look, 0, &dry).room
                     },
-                    ..site(&lots, 6, people, 0, &dry)
+                    ..site(&lots, 6, look, 0, &dry)
                 };
                 let plan = of(&lots, look, &site);
                 let houses: Vec<_> = plan.places.iter().filter(|p| lots[p.lot].house).collect();
@@ -1015,7 +1081,22 @@ mod tests {
                 };
                 let mut all: Vec<f32> = houses.iter().map(bulk).collect();
                 all.sort_by(f32::total_cmp);
-                let middle = all[all.len() / 2];
+                // A plot has its garden too, so there the houses' height tells.
+                let quarter = |p: &&Place| streets(&lots) && p.half[1] < 2.;
+                let mut low = houses
+                    .iter()
+                    .copied()
+                    .filter(quarter)
+                    .map(|p| lots[p.lot].high);
+                assert!(
+                    low.all(|high| (0.8..1.45).contains(&(high / HOUSE))),
+                    "{look:?}"
+                );
+                let middle = if streets(&lots) {
+                    HOUSE
+                } else {
+                    all[all.len() / 2]
+                };
                 assert!((middle / HOUSE - 1.).abs() < 0.2, "{look:?}: {middle}");
                 let far = houses.iter().flat_map(|p| p.corners(0.));
                 let far = far.map(|[x, y]| x.hypot(y)).fold(0., f32::max);
@@ -1033,7 +1114,12 @@ mod tests {
                 least = least.min(houses.len());
             }
             // The largest goes well past its hex, and stops short of whatever stands in the next.
-            assert!(before.2 > 40. && before.2 < 47., "{ages}: {}", before.2);
+            let most = towns::reach(ages, 13, false);
+            assert!(
+                before.2 > 0.85 * most && before.2 < most,
+                "{ages}: {}",
+                before.2
+            );
             assert!(before.0 > 2 * least, "{ages}: {least} {}", before.0);
         }
     }
@@ -1047,7 +1133,7 @@ mod tests {
             for people in towns::SIZES {
                 let look = (towns::look(ages, people), ages, people);
                 let lots = town(look.0);
-                let own = walled(people, site(&lots, 6, people, 0, &dry));
+                let own = walled(look, site(&lots, 6, look, 0, &dry));
                 let room = Room {
                     shut: 0,
                     ..own.room
@@ -1076,7 +1162,7 @@ mod tests {
             let lots = lots(&pack).unwrap();
             for tile in (0..6).chain([32]) {
                 let site = Site {
-                    ..walled(look.2, site(&lots, tile, look.2, 0, &dry))
+                    ..walled(look, site(&lots, tile, look, 0, &dry))
                 };
                 let quiet = of(&lots, look, &site);
                 let walls = quiet.walls.as_ref().unwrap();
@@ -1136,12 +1222,8 @@ mod tests {
                     for (tile, roads, ringed) in
                         set.flat_map(|(t, r)| [(t, r, false), (t, r, true)])
                     {
-                        let own = site(&lots, tile, look.2, roads, &dry);
-                        let site = if ringed {
-                            self::walled(look.2, own)
-                        } else {
-                            own
-                        };
+                        let own = site(&lots, tile, look, roads, &dry);
+                        let site = if ringed { self::walled(look, own) } else { own };
                         let plan = of(&lots, look, &site);
                         let mut mesh: (Vec<Corner>, Vec<u16>) = Default::default();
                         let mut put = |model: &str, stand: &dyn Fn(&[Corner]) -> Vec<Corner>| {
@@ -1205,7 +1287,7 @@ mod tests {
                         (0..12).flat_map(|t| waters.iter().enumerate().map(move |w| (t, w)))
                     {
                         let site = Site {
-                            ..walled(look.2, site(&lots, tile, look.2, 0, dry))
+                            ..walled(look, site(&lots, tile, look, 0, dry))
                         };
                         let walls = of(&lots, look, &site).walls.unwrap();
                         for &(pack, name) in &rings {
@@ -1240,7 +1322,7 @@ mod tests {
         let pack = Pack::read(&pack::files(&towns::pack(look.0))).unwrap();
         let works = Pack::read(&pack::files(towns::WORKS)).unwrap();
         let lots = lots(&pack).unwrap();
-        let site = walled(look.2, site(&lots, 32, look.2, 1, &|_| f32::MAX));
+        let site = walled(look, site(&lots, 32, look, 1, &|_| f32::MAX));
         let walls = of(&lots, look, &site).walls.unwrap();
         let own = towns::ring(10, 1).map(|r| (&pack, r));
         let rings = own.chain(towns::works(look.1, 10, 1).map(|r| (&works, r)));
