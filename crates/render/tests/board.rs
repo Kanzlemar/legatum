@@ -1271,8 +1271,8 @@ fn a_declared_track_runs_by_the_ground_under_it() {
     }
 }
 
-/// The Barbarian Spearman has no clip for standing and breathes. Once his list says how he walks, nothing may move the feet it
-/// names, whichever bones they are: he stands still, and sets off and stops from there.
+/// Without his clip for standing, which this takes out, the Barbarian Spearman breathes. Once his list says how he walks, nothing
+/// may move the feet it names, whichever bones they are: he stands still, and sets off and stops from there.
 #[test]
 fn a_declared_foot_never_breathes() {
     let Some(gpu) = gpu() else {
@@ -2023,7 +2023,6 @@ fn people_stand_still_on_a_stopped_clock_and_never_jump() {
             .map(|(a, b)| u64::from(a.abs_diff(*b)));
         off.sum::<u64>()
     };
-    // The Barbarian Spearman has no clip of his own, and breathes.
     let kinds = ["Spearman", "Archer", "Rifleman", "Horseman", "Pikeman"].map(|k| (k, None));
     for (kind, people) in kinds
         .into_iter()
