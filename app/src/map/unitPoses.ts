@@ -2,7 +2,7 @@ import { unitClass } from '../data';
 import { pixelToHex, tileIndex } from '../hex';
 import type { Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { shownPlane } from './aircraftHud';
-import { asPiece, flyersOf, flying, sighted, type AirLook, type AirSpot, type Flyer } from './airFlights';
+import { asPiece, flyersOf, sighted, type AirLook, type AirSpot, type Flyer } from './airFlights';
 import { deathPos, DEATH_MS, glideEase, lungeAmount, stepPos, world, type CombatPlan, type FxStep, type Pt, type ShotKind } from './combatFx';
 import { CITY_UNIT_DROP, HEX_SIZE, stackOffset, stackSpacing } from './grid';
 import type { RenderInput } from './render';
@@ -521,9 +521,9 @@ export function unitPoser() {
       });
       memory = next;
       if (fx) shown.flyers.forEach((f, i) => {
-        const now = flying(f, fx.t);
-        if (!now) return;
-        const { spot } = now, { home, share } = sighted(view, f, now);
+        const spot = f.at(fx.t);
+        if (!spot) return;
+        const { home, share } = sighted(view, f, spot);
         air.set(f.id, { home, share });
         // One that set out as a sprite stays one until it is back.
         if (home >= 0 && looks.get(f.id)?.solid !== false) rows.push(shown!.members.length + i, home, spot.x, spot.y, spot.heading, 1,

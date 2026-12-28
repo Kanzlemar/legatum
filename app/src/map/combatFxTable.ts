@@ -326,7 +326,7 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
     if (v.far) {
       // From the weapon, also where the piece stands beside the middle of its hex.
       const held = v.muzzle?.(s), out = held ?? { x: a.x, y: a.y - hp * 0.5 };
-      if (!solid) flying(s, out, b, held);
+      if (!solid || dropped) flying(s, dropped || out, b, held);
       if (GUNPOWDER.has(s.kind)) speck('smoke', s.seed + 9, s.launch, 800, { x: out.x + (b.x - out.x) * 0.12, y: out.y + (b.y - out.y) * 0.12 + hp * 0.14 }, 3, 0.34, 0.2, 0.85);
       wave(on, s.seed, s.launch + s.flight, b, thick, s.hit && BURSTS.has(s.kind));
       return;

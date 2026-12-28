@@ -78,7 +78,7 @@ import { drawImproveHot, drawImproveTiles, drawKeptChip, drawPlaceTiles, drawPri
 import { type ConfirmMark, drawConfirmMark } from './confirmMark';
 import { drawAirCandidates, drawAirLabels, drawAirOffscreen, drawAirRings, drawTileCandidates, type AirOverlay } from './airOverlay';
 import { shownPlane } from './aircraftHud';
-import { flyerOf, flying, isOut, middleOf, type AirLook } from './airFlights';
+import { isOut, middleOf, seenIn, type AirLook } from './airFlights';
 import { standardBox, traceStandard } from './unitStandard';
 import { bySeal, badgeRadius, badgeRect, drawPieceBadge, drawPlateStem, leftMark, pieceHeight, pieceRank, pieceSpot, placePlates, plateStem, restingBadges, shotStart, slidePlate, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces, weaponSpot } from './tableMarks';
 import { unworkedClaimIndexes } from './unworkedClaims';
@@ -1609,8 +1609,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     };
     const { plan } = inp.fx, up = (p: Pt, rise: number) => worldToScreen(cam, w, h, p.x, p.y, rise);
     if (table) fxView.plane = (of, which, t) => {
-      const f = flyerOf(plan, of, which), look = f && inp.flyers?.get(f.id), now = f && look?.solid ? flying(f, t) : null;
-      return { solid: !!look?.solid, share: look?.share ?? 1, at: now && up(now.spot, middleOf(now.spot)) };
+      const { solid, share, spot } = seenIn(plan, view, inp.flyers, of, which, t);
+      return { solid, share, at: solid && spot ? up(spot, middleOf(spot)) : null };
     };
     const fell = (d: FxDeath) => deathPos(inp.fx!.plan, d);
     if (table) drawTableFx(ctx, inp.fx.plan, inp.fx.t, { ...fxView, plates: bannerCovers, up,

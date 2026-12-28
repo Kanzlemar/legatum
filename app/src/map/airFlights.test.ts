@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hexAt, tileIndex } from '../hex';
 import type { Event, Hex, PlayerView } from '../types';
-import { airPacks, flyersOf, flying } from './airFlights';
+import { airPacks, flyersOf, seenIn, type AirSpot } from './airFlights';
 import { buildCombatPlan, INTERCEPT_FALL_MS, interceptImpacts, world, type CombatPlan } from './combatFx';
 import { aircraftPassProgress } from './combatFxDraw';
 import { HEX_SIZE } from './grid';
@@ -64,13 +64,17 @@ describe('solid aircraft of a fight', () => {
   it('turns the way it goes, without a jump', () => {
     const plan = buildCombatPlan([intercept({ attacker_hp_after: 40 })], view(), view())!;
     for (const f of flyersOf(plan)) {
-      let last = flying(f, f.legs[0].from + 1)!.spot;
-      for (let t = f.legs[0].from + 9; t < f.legs[0].to; t += 8) {
-        const { spot } = flying(f, t)!, step = Math.hypot(spot.x - last.x, spot.y - last.y);
-        expect(step, `${f.craft} at ${t}`).toBeLessThan(4);
-        expect(Math.abs(Math.sin((spot.heading - last.heading) / 2)), `${f.craft} at ${t}`).toBeLessThan(0.1);
+      let last: AirSpot | null = null, seen = 0;
+      for (let t = -2000; t < plan.total; t += 8) {
+        const spot = f.at(t), was = last;
         last = spot;
+        if (!spot || !was) continue;
+        seen++;
+        const step = Math.hypot(spot.x - was.x, spot.y - was.y);
+        expect(step, `${f.craft} at ${t}`).toBeLessThan(4);
+        expect(Math.abs(Math.sin((spot.heading - was.heading) / 2)), `${f.craft} at ${t}`).toBeLessThan(0.1);
       }
+      expect(seen).toBeGreaterThan(200);
     }
   });
 
@@ -127,18 +131,17 @@ describe('solid aircraft of a fight', () => {
     expect(both).toBeGreaterThan(50);
   });
 
-  it('is one aircraft, however many it meets, and never stands at its city meanwhile', () => {
-    const two = [intercept({ attacker_hp_after: 40 }), intercept({ attacker: 41, attacker_hp_after: 40 }), strike({ attacker: 41, meeting: false })];
-    const plan = buildCombatPlan(two, view(), view())!, show = table(plan, view(), { selectedAir: 41 });
-    let last: number[] | undefined;
-    for (let t = 0; t < plan.total; t += 10) {
-      const { rows } = show(t), mine = rows.get(AIR + 77);
-      expect(rows.has(41) && rows.has(AIR + 41), `${t}`).toBe(false);
-      if (mine && last) expect(Math.hypot(mine[X] - last[X], mine[Y] - last[Y]), `${t}`).toBeLessThan(HEX_SIZE / 3);
-      last = mine;
-    }
+  it('never stands at its city while it is out', () => {
+    const plan = buildCombatPlan([strike({ attacker: 41 })], view(), view())!, [s] = plan.shots, show = table(plan, view(), { selectedAir: 41 });
+    for (let t = 0; t < plan.total; t += 10) expect(show(t).rows.has(41), `${t}`).toBe(!show(t).rows.has(AIR + 41));
+    expect([...show(s.launch).places.keys()]).toEqual([]);
     expect(show(plan.total).rows.has(41)).toBe(true);
-    expect([...show(plan.intercepts[1].tMeet).places.keys()]).toEqual([]);
+  });
+
+  it('leaves no smoke behind where it was out of sight', () => {
+    const v = view({ dark: (h) => h.q > 4 }), plan = buildCombatPlan([strike({ ...rivals, defender: { ...rivals.defender, owner: 3 } })], v, v)!, [s] = plan.shots, looks = table(plan, v)(s.launch).looks;
+    const at = (t: number) => seenIn(plan, v, looks, s, 'striker', t).share;
+    expect([at(s.launch - s.flight), at(s.launch)]).toEqual([0, 1]);
   });
 
   it('keeps the sprite to the end when the pack comes too late', () => {

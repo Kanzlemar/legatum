@@ -1146,6 +1146,15 @@ impl Board {
         [x + dx, y + dy]
     }
 
+    /// Only what stands on the ground steps aside: the page drops the bombs of what flies on its own line.
+    fn place(&self, p: &Pose) -> [f32; 2] {
+        if p.air.is_some() {
+            p.at
+        } else {
+            self.stand(p.at)
+        }
+    }
+
     /// Where a piece stands on each wonder, natural or built.
     fn places(&self) -> impl Iterator<Item = (u32, Place)> {
         let sight = self.land.sight.iter();
@@ -1789,7 +1798,7 @@ impl Board {
         self.fires.clear();
         self.crowds.iter_mut().for_each(Crowd::clear);
         let pieces: Vec<_> = (self.poses.iter())
-            .map(|p| (self.piece(p), self.stand(p.at)))
+            .map(|p| (self.piece(p), self.place(p)))
             .collect();
         let places: BTreeMap<u32, Place> = self.places().collect();
         let built: Vec<_> = (self.landmarks.iter())
@@ -2745,6 +2754,16 @@ mod tests {
         assert!(draws(0., 9., 62., 0.).0.is_empty());
         let (had, [eye, _]) = draws(1., 8., 62., 0.);
         assert!(had.is_empty() && eye.is_empty());
+        // Over the middle of a walled town it keeps its line, where a garrison steps aside.
+        let town = serde_json::json!([0, [[34, 170, 1, 1, "Sparta", 1, 0]]]);
+        board.update_cities(&town.to_string()).unwrap();
+        board.set_view([x, y], 1., 90., 0., [128., 128.]).unwrap();
+        let mut stands = |clip: f32| {
+            board.pose_units(&[0., 34., x, y, 1., 1., clip, 0.35, 62., 0.4, 0., x, y]);
+            board.place(&board.poses[0])
+        };
+        assert_ne!(stands(0.), [x, y]);
+        assert_eq!(stands(8.), [x, y]);
     }
 
     #[test]

@@ -234,6 +234,12 @@ it('paints no sprite of an aircraft that is solid, and drops one set of bombs fr
   expect(images(1350, solid)).toBeGreaterThan(0);
 });
 
+it('drops one mark from a solid aircraft far out too', () => {
+  const marks = (t: number, at?: Pt) => calls(plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), t, { far: true, ...(at && { plane: { solid: true, share: 1, at } }) }).filter((c) => c.name === 'drawImage');
+  expect(marks(1350, { x: 260, y: 20 }).length).toBe(marks(1350).length);
+  expect(marks(1350, { x: 260, y: 20 }).length).toBeGreaterThan(0);
+});
+
 it('follows the solid aircraft of an interception with its smoke and fire, and paints neither of them', () => {
   const x = { striker: 'JetBomber', fighter: 'Fighter', strikerId: 1, fighterId: 2, strikerFrom: { x: 100, y: 200 }, base: { x: 420, y: 200 }, meet: { x: 300, y: 200 }, meetHex: { q: 4, r: 3 }, t0: 0, tMeet: 1500, tOut: 2450,
     strikerHit: true, fighterHit: false, strikerDown: true, fighterDown: false, strikerMine: true, fighterMine: false, seed: 5 } as FxIntercept;
