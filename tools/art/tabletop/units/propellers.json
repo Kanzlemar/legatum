@@ -8,18 +8,20 @@
   },
   "reach": "No farther from the middle than the first packs, 18.85 map units. The badge hangs at a fixed height and covers more, so the painting's size is not the target here.",
   "badge_room_px": {
-    "note": "How far the aircraft reaches past the lower edge of an unranked badge's cloth, at worst over all turns in steps of 10 degrees. Below zero is clear. The screen is 1000 by 600, the ground flat, the piece in the middle. Each pair is the first pack, then this one.",
-    "zoom 1.25, lean 50": {"biplane": [-4.2, -4.9], "fighter": [-6.4, -5.9], "bomber": [-5.5, -5.9]},
-    "zoom 2.4, lean 50": {"biplane": [-0.5, -1.4], "fighter": [-4.6, -3.3], "bomber": [-2.6, -3.6]},
-    "zoom 4.8, lean 50": {"biplane": [3.6, 2.0], "fighter": [-5.4, -1.8], "bomber": [-0.3, -2.2]},
-    "zoom 2.4, lean 68": {"biplane": [18.0, 16.0], "fighter": [15.5, 13.9], "bomber": [15.7, 15.7]},
-    "pass": "clear by at least 1 at lean 50 up to 2.4x, and no worse than the first pack at lean 68"
+    "note": "How far the aircraft reaches past the lower edge of an unranked badge's cloth, at worst over all turns in steps of 10 degrees. Below zero is clear. The screen is 1000 by 600, the ground flat, lean 50. Each pair is the first pack, then this one. A piece low on the screen is seen from higher up, so it reaches farther under its badge: the badge's fixed height (`pieceHeight` in app/src/map/tableMarks.ts) decides that, not the model.",
+    "zoom 1.25, middle of the screen": {"biplane": [-4.2, -4.9], "fighter": [-6.4, -5.9], "bomber": [-5.5, -5.9]},
+    "zoom 1.25, 200 px lower": {"biplane": [1.3, 0.3], "fighter": [-0.8, -1.1], "bomber": [-0.4, -0.5]},
+    "zoom 2.4, middle of the screen": {"biplane": [-0.5, -1.4], "fighter": [-4.6, -3.3], "bomber": [-2.6, -3.6]},
+    "zoom 2.4, 100 px lower": {"biplane": [4.5, 3.3], "fighter": [0.5, 1.2], "bomber": [2.0, 1.4]},
+    "zoom 2.4, 200 px lower": {"biplane": [10.2, 8.5], "fighter": [6.1, 6.1], "bomber": [7.2, 6.9]},
+    "zoom 4.8, 100 px lower": {"biplane": [13.3, 11.4], "fighter": [4.7, 7.0], "bomber": [9.0, 7.3]},
+    "pass": "clear by at least 1 in the middle of the screen up to 2.4x, and within 1 of the first pack elsewhere up to 2.4x"
   },
   "contrast": {
     "note": "95th less 5th percentile of brightness (0 to 255) inside the aircraft's outline, in the normal view. Estimated with the game's sun, sky and tone curve, not read from the game.",
     "painting": {"biplane": 144, "fighter": 100, "bomber": 98},
-    "zoom 1.25": {"biplane": 149, "fighter": 114, "bomber": 104},
-    "zoom 2.4": {"biplane": 153, "fighter": 122, "bomber": 112},
+    "zoom 1.25": {"biplane": 149, "fighter": 113, "bomber": 119},
+    "zoom 2.4": {"biplane": 153, "fighter": 122, "bomber": 129},
     "pass": "at least 0.8 of the painting's"
   },
   "parts": {

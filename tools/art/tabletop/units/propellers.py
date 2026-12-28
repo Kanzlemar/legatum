@@ -117,10 +117,11 @@ def worn(rgb, away, pale, seed, a, b, reach=0.35, strength=0.7):
 
 def glazing(across, down, bars, frame, seed=0, sky=0.25):
     """Panes in a frame: dark inside, with the sky lying along one shoulder. `bars` is the distance to the nearest bar."""
-    depth = np.array([66, 78, 82.0]) + np.array([26, 30, 30.0]) * noise(across, down, 50 + seed, (0.9, 0.7))[..., None]
-    shine = np.exp(-(((across - sky) / 0.2) ** 2)) + np.exp(-(((across + sky) / 0.2) ** 2))
-    shine = 0.85 * shine + 0.35 * step(0.5, 0.95, np.abs(across))
-    glass = over(depth, [206, 220, 222], shine)
+    depth = np.array([40, 62, 80.0]) + np.array([20, 28, 32.0]) * noise(across, down, 50 + seed, (0.9, 0.7))[..., None]
+    # Keep the light narrow: a broad one turns the whole canopy white at map size.
+    shine = np.exp(-(((across - sky) / 0.09) ** 2)) + np.exp(-(((across + sky) / 0.09) ** 2))
+    shine = 0.6 * shine + 0.15 * step(0.5, 0.95, np.abs(across))
+    glass = over(depth, [176, 204, 214], shine)
     edge = np.clip(1.5 - np.abs(bars) / 0.11, 0, 1)
     return over(glass * (1 - 0.35 * np.exp(-((np.abs(bars) - 0.2) / 0.12) ** 2))[..., None], frame, edge)
 
@@ -683,7 +684,8 @@ def fighter(m):
         return mid - h * tip, mid + h * tip
 
     def root(rgb, a, y, c, edge):
-        curve_ = 3.5 + 1.1 * (2 * c - 1) ** 2
+        # A thin band, as painted: a wide one runs into the pale stand and the wing looks cut off.
+        curve_ = 2.6 + 0.6 * (2 * c - 1) ** 2
         rgb = mix(tone(METAL, y, a, 133, 0.1), rgb, step(-0.06, 0.06, a - curve_)[..., None])
         rgb = seam(rgb, a - curve_, 0.08, 0.35)
         # Flaps and ailerons end before the tip, and the gun ports smoke.
@@ -854,13 +856,13 @@ def bomber(m):
     m.turned("pod", hub, (0, 1, 0), rows, 12 if near else 8, strip_spot([(r[0] + 13) / 8.25 for r in rows]), 60, 50, mirror=True)
 
     def cowl(s, t):
-        rgb = tone(METAL * 0.9, 4 * s, 7 * t, 243, 0.1)
+        rgb = tone(METAL_PALE, 4 * s, 7 * t, 243, 0.08)
         flaps = near_to(t * 9, np.arange(0, 10))
         rgb = np.where((s < 0.24)[..., None], seam(tone(OLIVE, 4 * s, 7 * t, 245), flaps * 0.8, 0.08), rgb)
         rgb = seam(rgb, (s - 0.24) * 4.4, 0.09, 0.6)
         rgb = rivets(seam(rgb, (s - 0.56) * 4.4, 0.07, 0.35), 7 * t, np.abs(s - 0.56) * 4.4 - 0.25)
         rgb = np.where((s > 0.24)[..., None], seam(rgb, near_to(t, (0.33, 0.68)) * 7, 0.07, 0.35), rgb)
-        rgb = over(rgb, METAL_PALE, 0.7 * np.exp(-((s - 0.86) / 0.05) ** 2))
+        rgb = over(rgb, [240, 237, 228], 0.7 * np.exp(-((s - 0.86) / 0.05) ** 2))
         return over(rgb, DARK * 0.6, step(0.93, 0.98, s))
     m.sheet.ask("cowl", (46, 70), cowl)
     rows = [(-4.85, 1.7), (-4.7, 2.16), (-3.6, 2.1), (-1.9, 2.08), (-1.05, 1.86), (-0.85, 1.55), (-1.6, 1.42)]
