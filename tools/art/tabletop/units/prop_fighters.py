@@ -94,7 +94,7 @@ class Sheet(propellers.Sheet):
         return Image.fromarray(np.rint(out).astype("u1"))
 
 
-def wires(m, name, lines, wide=0.045):
+def wires(m, name, lines, wide=0.055):
     """Rigging, a little thicker than life. Each line has its twin on the other side."""
     for a, b in lines:
         m.bar(name, a, b, (wide, wide), along=(0.3, 1, 0.2), sides=3, spot=((0.3, 0.1), (0.7, 0.9)), mirror=True, gloss=60)

@@ -258,7 +258,7 @@ def biplane(m):
         m.bar("strut", IN.at(low_, 115.7, foot), IN.at(top_, 115.7, UPPER - 2), (0.27, 0.13), sides=6 if near else 4, mirror=True, gloss=80)
     for top_, low_ in ((28, 26.5), (56, 60)):
         m.bar("strut", IN.at(low_, 12.6, 13), IN.at(top_, 28.3, UPPER - 2), (0.25, 0.12), sides=6 if near else 4, mirror=True, gloss=80)
-    m.sheet.ask("wire", (8, 8), plain(np.array([128, 122, 108.0]), 83, 0.05))
+    m.sheet.ask("wire", (8, 8), plain(np.array([206, 196, 172.0]), 83, 0.05))
     m.sheet.ask("leg", (10, 30), plain(OLIVE * 1.05, 85))
     axle = IN.at(37.5, 0, -45.3)
     if near:
