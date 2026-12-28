@@ -100,6 +100,11 @@ One wind blows over the board, the way the sea's swell runs. Trees, hedges and t
 with them (`wind.rs` says how far, `wind.wgsl` when). A plant asks for 8 Hz while it is in view, in sight and large enough for
 its top to move about half a device pixel. Anything else the wind carries should drift the same way.
 
+Now and then the wind takes a veil of snow off the crest of a snowy peak (`drift.rs`, `drift.wgsl`), about 11 seconds in every 75,
+each peak in its own time. It needs the peak and all six hexes round it in sight, so it never reaches the fog of war or remembered
+land. A veil is a few flat threads that stream level and sink over the lee slope. While one blows it asks for 8 Hz, and a snowy
+or bare peak in view that waits asks for one frame a second, so that the next gust is noticed on a board where nothing else moves.
+
 ## Walking on the 3D map
 
 A march row carries elapsed steps and total steps, plus the distance the wheels have rolled. A foot

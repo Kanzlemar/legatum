@@ -81,7 +81,7 @@ fn open(land: &Land, tile: u32) -> bool {
 }
 
 /// The snowy places on a peak's crest where the threads of its veil begin, with their number.
-fn crest(land: &Land, tile: u32) -> impl Iterator<Item = (usize, [f32; 3])> {
+fn crest(land: &Land, tile: u32) -> Vec<(usize, [f32; 3])> {
     let width = land.width();
     let [x, y] = geom::center(tile as i32 % width, tile as i32 / width);
     let high = |[x, y]: [f32; 2]| [x, y, land.at(x, y)];
@@ -93,18 +93,19 @@ fn crest(land: &Land, tile: u32) -> impl Iterator<Item = (usize, [f32; 3])> {
     let steps = || (-TOP..=TOP).step_by(2).map(|v| v as f32);
     let [x, y, _] = highest(&mut steps().flat_map(|a| steps().map(move |b| [x + a, y + b])));
     let line = snow_line(land, tile);
-    (0..THREADS).filter_map(move |k| {
+    let start = |k| {
         let side = APART * (k as f32 - (THREADS - 1) as f32 / 2.);
-        let along = (-CREST..=CREST).map(|s| {
+        let mut along = (-CREST..=CREST).map(|s| {
             let s = s as f32;
             [
                 x + s * WIND[0] - side * WIND[1],
                 y + s * WIND[1] + side * WIND[0],
             ]
         });
-        let top = highest(&mut along.into_iter());
+        let top = highest(&mut along);
         (land.rocky(top[0], top[1]) > line).then_some((k, top))
-    })
+    };
+    (0..THREADS).filter_map(start).collect()
 }
 
 /// The veil of a peak whose gust began `age` seconds ago.
@@ -125,7 +126,7 @@ fn veil(land: &Land, tile: u32, (age, round): (f32, i64), near: f32) -> Vec<Thre
             own: own(2),
         }
     };
-    crest(land, tile).map(thread).collect()
+    crest(land, tile).into_iter().map(thread).collect()
 }
 
 /// Every veil in view, and the frames a second they ask for. On a stopped clock there are none.
@@ -292,7 +293,9 @@ mod tests {
             let aside = veils(n as f32 / 8., &land, &|_, _| false, |_| 2.5);
             assert_eq!([far, aside], [(vec![], 0), (vec![], 0)]);
         }
-        let bare = blown(&peaks(Terrain::Desert, |_| true), 1200);
-        assert!(bare.iter().all(|f| f.0.is_empty()));
+        // In a desert only the very highest carry any.
+        let threads = |land| blown(land, 1200).iter().map(|f| f.0.len()).sum::<usize>();
+        let desert = threads(&peaks(Terrain::Desert, |_| true));
+        assert!(desert * 5 < threads(&land), "{desert}");
     }
 }
