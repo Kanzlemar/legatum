@@ -2,11 +2,11 @@ import type { Event, Faction, PlayerView, UnitKind } from '../types';
 import { itemName, itemSummary, itemDescription, UNIT_KINDS, FACTIONS, UNIT_STATS, unitStatsFor, NO_CLASS_BONUS } from '../data';
 import { lostClassBonus } from '../unitNotes';
 import { hasUnlimitedAirRange, isAircraft, strikeRange } from '../airText';
-import { unitArtSlug } from '../unitArt';
+import { unitArtSlug, unitMiniatureUrl, unitPanelUrl } from '../unitArt';
 import type { Moment } from './moments';
 
 export type UnitIntroId = string;
-export interface UnitIntroCard { id: UnitIntroId; kind: UnitKind; faction: Faction }
+export interface UnitIntroCard { id: UnitIntroId; kind: UnitKind; faction: Faction; /** Came from upgrading a unit, not from a city. */ upgraded?: boolean }
 /** Reuse the existing art identity, including faction replacements; films may arrive later. */
 export const unitIntroId = (kind: UnitKind, faction: Faction): UnitIntroId | null =>
   unitArtSlug(kind, faction);
@@ -49,6 +49,26 @@ export function unitIntroCopy(card: UnitIntroCard) {
   const noClassBonus = lostClassBonus(card.kind);
   return { name: itemName(item, card.faction), summary, description: [withoutLead(moves(description), summary), noClassBonus && NO_CLASS_BONUS].filter(Boolean).join(' '), stats, aircraft: isAircraft(card.kind), strikeRange: !isAircraft(card.kind) ? null : hasUnlimitedAirRange(card.kind) ? 'Map' : strikeRange(card.kind), guide: card.kind === 'Settler' ? 'cities' as const : card.kind === 'Scout' ? 'start' as const : 'combat' as const };
 }
+/** Built, not trained: guns, armour, drones and aircraft. */
+const MACHINES = new Set<UnitKind>(['FieldCannon', 'Artillery', 'Howitzer', 'RocketArtillery', 'EarlyTank', 'Tank', 'MainBattleTank', 'AutonomousArmour',
+  'HunterKiller', 'CombatDrone', 'Biplane', 'Fighter', 'Bomber', 'JetFighter', 'JetBomber', 'StealthFighter', 'StealthBomber']);
+/** The film's headline: "You trained your first / Archer". */
+export const unitSceneCaption = (card: UnitIntroCard, copy: ReturnType<typeof unitIntroCopy>) => ({
+  kicker: card.upgraded ? 'You now have your first' : MACHINES.has(card.kind) ? 'You built your first' : 'You trained your first', title: copy.name });
+/** What fades in over the film: the miniature, what the unit does and its numbers. The held card's facts, once. */
+export function unitScene(card: UnitIntroCard, copy: ReturnType<typeof unitIntroCopy>) {
+  const { stats } = copy;
+  const src = unitMiniatureUrl(card.kind, card.faction);
+  return {
+    picture: src ? { src, x2: unitPanelUrl(card.kind, card.faction) } : null,
+    line: [copy.summary, copy.description].filter(Boolean).map((t) => /[.!?]$/.test(t) ? t : `${t}.`).join(' '),
+    stats: [
+      ...(stats.strength > 0 ? [{ value: stats.strength, label: 'strength' }] : []),
+      ...(!copy.aircraft && stats.ranged > 0 ? [{ value: stats.ranged, label: 'ranged' }, { value: stats.range, label: 'range' }] : []),
+      copy.aircraft ? { value: copy.strikeRange!, label: 'strike range' } : { value: stats.moves, label: stats.moves === 1 ? 'move' : 'moves' },
+    ],
+  };
+}
 /** Only successful, resolved acquisitions, never unlocks, orders, or a newly visible rival. */
 export function unitIntroMoments(events: Event[], before: PlayerView | null, after: PlayerView, history: string[]): Moment[] {
   if (!before) return [];
@@ -67,7 +87,7 @@ export function unitIntroMoments(events: Event[], before: PlayerView | null, aft
       (event.type === 'UnitUpgraded' ? u.id === event.unit && beforeUnits.some(old => old.id === u.id && old.kind !== kind) : !beforeUnits.some(old => old.id === u.id)));
     if (!unit) return;
     history.push(key(after.me, id));
-    const card = { id, kind, faction };
+    const card = { id, kind, faction, ...(event.type === 'UnitUpgraded' ? { upgraded: true } : {}) };
     result.push({ id: `unit-intro:${after.turn}:${after.me}:${id}`, eventIndex, tier: 'major', owner: after.me, faction,
       partner: false, at: 'pos' in unit ? unit.pos : after.cities.find(city => city.id === unit.city)?.pos ?? null, title: unitIntroCopy(card).name, effect: '', lore: '', details: [], deltas: [], unitIntro: card });
   });
