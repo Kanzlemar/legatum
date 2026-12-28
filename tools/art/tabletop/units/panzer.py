@@ -35,6 +35,8 @@ TRUNNION = (0, 0.95, FIRE)
 MUZZLE = 4.10
 SKIRT = 1.64
 DECK = 0.10  # how much higher the guards and all on them sit than the numbers in `hull`
+BOX_TOP = 1.70  # the superstructure's roof
+ROOF = [2.35, 2.35, 2.38, 2.38, 2.29, 2.29, 2.38, 2.38]  # the turret's, at its eight corners
 
 
 # ---------------------------------------------------------------- hull
@@ -50,7 +52,7 @@ def hull(fine):
     box = Part()
     foot = [(-1.40, -0.98), (1.40, -0.98), (1.40, 1.50), (1.31, 1.62), (-1.31, 1.62), (-1.40, 1.50)]
     head = [(-1.36, -0.98), (1.36, -0.98), (1.36, 1.44), (1.27, 1.54), (-1.27, 1.54), (-1.36, 1.44)]
-    box.loft(prism(foot, head, 1.14, 1.70), crease=20, wrap=True, ends=(False, True))
+    box.loft(prism(foot, head, 1.14, BOX_TOP), crease=20, wrap=True, ends=(False, True))
     # The engine's deck behind: walls that lean in, a roof that falls toward the tail.
     foot = [(-1.18, -2.76), (1.18, -2.76), (1.18, -0.98), (-1.18, -0.98)]
     head = [(-0.98, -2.66), (0.98, -2.66), (0.98, -0.98), (-0.98, -0.98)]
@@ -181,8 +183,7 @@ def turret(fine):
     # A six-sided house: a front plate, cheeks, long sides, and a tail that draws in.
     foot = [(-0.64, y - 1.06), (0.64, y - 1.06), (1.00, y - 0.34), (0.98, y + 0.42), (0.80, y + 0.92), (-0.80, y + 0.92), (-0.98, y + 0.42), (-1.00, y - 0.34)]
     head = [(-0.52, y - 0.94), (0.52, y - 0.94), (0.79, y - 0.28), (0.78, y + 0.38), (0.66, y + 0.76), (-0.66, y + 0.76), (-0.78, y + 0.38), (-0.79, y - 0.28)]
-    roof = [2.35, 2.35, 2.38, 2.38, 2.29, 2.29, 2.38, 2.38]
-    b.loft(prism(foot, head, 1.85, roof), crease=20, wrap=True, ends=(False, True))
+    b.loft(prism(foot, head, 1.85, ROOF), crease=20, wrap=True, ends=(False, True))
     # The stowage bin on its tail.
     b.loft(prism([(-0.72, y - 1.56), (0.72, y - 1.56), (0.80, y - 1.06), (-0.80, y - 1.06)][::1],
                  [(-0.70, y - 1.52), (0.70, y - 1.52), (0.78, y - 1.02), (-0.78, y - 1.02)], 1.90, 2.26), crease=20, wrap=True, ends=(True, True))
@@ -450,7 +451,7 @@ def sizes(own, line):
     lower = [p for p in line.line / M if p[1] < WHEEL_Z - WHEEL_R + 0.012]
     contact = max(p[0] for p in lower) - min(p[0] for p in lower)
     return {
-        "hull length": nose - tail, "superstructure roof": 1.70 + DECK, "turret roof": 2.38, "drive wheel over its teeth": 2 * (SPROCKET_R + 0.05), "idler with its belt": 2 * (IDLER_R + 0.04),
+        "hull length": nose - tail, "superstructure roof": BOX_TOP + DECK, "turret roof": max(ROOF), "drive wheel over its teeth": 2 * (SPROCKET_R + 0.05), "idler with its belt": 2 * (IDLER_R + 0.04),
         "length with gun": reach(["gun"], 1)[1] - tail, "width over plates": 2 * reach(["skirt"], 0)[1],
         "width over guards": 2 * TRACK[1] + 0.02, "height": reach(["hatch"], 2)[1], "fire height": FIRE, "ground clearance": reach(["hull"], 2)[0],
         "track width": TRACK[1] - TRACK[0], "link pitch": line.long / M / line.links, "track contact": contact, "middle to middle of tracks": sum(TRACK),

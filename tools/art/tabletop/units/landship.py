@@ -28,6 +28,7 @@ LINKS = 80
 # The outside of the track, seen from the left, from the middle of its foot toward the nose and round.
 RIM = [(0.0, 0.0), (1.0, 0.0), (2.1, 0.14), (3.1, 0.52), (3.75, 1.04), (4.02, 1.55), (3.80, 1.90), (3.10, 2.06), (1.7, 2.19), (0.0, 2.24),
        (-1.0, 2.17), (-2.3, 1.80), (-3.3, 1.35), (-3.86, 0.98), (-4.025, 0.62), (-3.86, 0.28), (-3.2, 0.09), (-1.8, 0.0)]
+CAB = (1.98, 2.80)  # the cab's foot, tail and front
 FIRE, GUN_X, GUN_Y = 1.54, 1.70, 1.28
 WHEEL_X, ROLLING, PLACES = 1.0, {}, []
 
@@ -74,7 +75,8 @@ def hull(fine):
     # The armoured fuel tank low between the horns, and the towing eye below it.
     b.box((1.16, 0.52, 0.56), (0, -3.60, 0.98), fine, bevel=0.02)
     # The cab: flat walls, the front one leaning back a little.
-    foot, head = [(-0.74, 1.94), (0.74, 1.94), (0.74, 2.80), (-0.74, 2.80)], [(-0.71, 1.99), (0.71, 1.99), (0.71, 2.70), (-0.71, 2.70)]
+    rear, front = CAB
+    foot, head = [(-0.74, rear), (0.74, rear), (0.74, front), (-0.74, front)], [(-0.71, rear + 0.05), (0.71, rear + 0.05), (0.71, front - 0.1), (-0.71, front - 0.1)]
     b.loft(prism(foot, head, 1.70, 2.46), crease=20, wrap=True, ends=(False, True))
     # Two flaps over the vision slots ahead, one on each side.
     lean = turned(0, 7.5)
@@ -284,7 +286,7 @@ def sizes(own, line):
     top, nose = rim[rim[:, 1].argmax()], rim[rim[:, 0].argmax()]
     return {"length": np.ptp(rim[:, 0]), "width over sponsons": 2 * reach("sponson", 0)[1], "width without them": 2 * TRACK[1], "height": reach("hatch", 2)[1],
             "track height": top[1], "foremost point above ground": nose[1], "track width": TRACK[1] - TRACK[0], "plate pitch": line.long / M / LINKS,
-            "gun above ground": FIRE, "sponson length": np.ptp(reach("sponson", 1)), "cab length": 0.86, "barrel beyond its shield": BORE[-1][1] - 0.24}
+            "gun above ground": FIRE, "sponson length": np.ptp(reach("sponson", 1)), "cab length": CAB[1] - CAB[0], "barrel beyond its shield": BORE[-1][1] - 0.24}
 
 
 if __name__ == "__main__":

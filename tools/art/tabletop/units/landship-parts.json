@@ -1,6 +1,6 @@
 {
  "type": "Mark IV Male (1917)",
- "about": "Sizes in metres of the real vehicle. landship.py builds the model at 4.66 map units to a metre and stops if one is off by more than its share, 5% unless it says otherwise.",
+ "about": "Sizes in metres of the real vehicle. landship.py builds the model at 4.66 map units to a metre and stops if one is off by more than 5%.",
  "sources": {
   "MK": "https://www.tanks-encyclopedia.com/ww1/gb/tank_MkIV.php (read in the Internet Archive)",
   "WP": "https://en.wikipedia.org/wiki/Mark_IV_tank",
@@ -59,8 +59,7 @@
   },
   "cab length": {
    "metres": 0.8,
-   "from": "drawing; within 10%, as it is a short part on a small drawing",
-   "within": 0.1
+   "from": "drawing"
   },
   "barrel beyond its shield": {
    "metres": 0.95,

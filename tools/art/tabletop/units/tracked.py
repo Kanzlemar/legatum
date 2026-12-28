@@ -412,12 +412,12 @@ def level(k, body, belt, belt_body, charts, size, trim):
 
 
 def measured(parts, found):
-    """Hold the model against the real type: each listed size, in metres, within its share."""
+    """Hold the model against the real type: each listed size, in metres, within 5%."""
     wrong = []
     for name, row in parts["sizes"].items():
         off = found[name] / row["metres"] - 1
         print(f"  {name:32}{row['metres']:7.3f} m {found[name]:7.3f} m {off:+7.1%}")
-        if abs(off) > row.get("within", 0.05):
+        if abs(off) > 0.05:
             wrong.append(name)
     assert set(found) == set(parts["sizes"]), set(found) ^ set(parts["sizes"])
     assert not wrong, f"more than allowed from the real one: {wrong}"
