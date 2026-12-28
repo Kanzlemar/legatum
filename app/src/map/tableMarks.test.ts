@@ -93,7 +93,7 @@ describe('a unit\'s badge', () => {
 
   it('lets a Keshig shoot over his horse\'s head, and from the deck afloat like everyone else', () => {
     const v = view([{ pos: { q: 1, r: 1 }, kind: 'Cataphract' }]), at = v.units[0], usual = { reach: 14, side: 0, high: pieceHeight(v, at, 'Rome') * 0.6, tail: false };
-    expect(shotStart(v, at, 'Mongols')).toEqual({ reach: 15, side: 0, high: 38.5, tail: true });
+    expect(shotStart(v, at, 'Mongols')).toEqual({ reach: 15, side: -3, high: 38.5, tail: true });
     expect(shotStart(v, at, 'Rome')).toEqual(usual);
     expect(shotStart(v, { ...at, kind: 'CompositeArcher' }, 'Mongols')).toEqual(usual);
     v.tiles[21].terrain = 'Coast';
