@@ -16,7 +16,7 @@ const FOOT: f32 = 1.5;
 /// Where the line lies at the least, so that every road is on its straight way in at its gate (`ELBOW` in plan.rs).
 const LEAST: f32 = 16.5;
 /// The share of the ground a regular line would take in that a town wants inside its own.
-const ENOUGH: f32 = 0.72;
+const ENOUGH: f32 = 0.8;
 /// How far it stays from the end of a town's room.
 const EDGE: f32 = 3.4;
 /// How far out from the line anything stands: the Walls of Constantinople, at the stage that reaches furthest.
@@ -59,7 +59,7 @@ impl Walls {
         let dice = |k: usize, salt| rnd(tile as i64, k as i64, salt) as f32;
         // The furthest a corner goes in a direction.
         let most = |a: f32| dry.far(along(a), EDGE);
-        let least = 0.72;
+        let least = 0.76;
         let draw = |n: usize, wild: f32| Walls {
             corners: std::array::from_fn(|k| {
                 let a = FRAC_PI_6 + k as f32 * FRAC_PI_3;
@@ -114,7 +114,7 @@ impl Walls {
     /// Drawn in from the water and the end of its room, as far as its roads let it.
     fn drained(mut self, dry: &Room) -> Self {
         let wet = |walls: &Self, e: usize| walls.open(e, dry) < SPARE;
-        for _ in 0..20 {
+        for _ in 0..40 {
             let mut still = true;
             for k in 0..6 {
                 if wet(&self, k) || wet(&self, (k + 1) % 6) {
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
     use crate::board::{pack, towns};
 
-    const REACH: f32 = 47.;
+    const REACH: f32 = towns::MOST;
 
     fn room(reach: f32) -> Room<'static> {
         Room {
@@ -334,7 +334,7 @@ mod tests {
         };
         [
             Walls::hexagon(1.).round(&ring([21., 11.]), &room(REACH)),
-            Walls::hexagon(1.32).round(&ring([24., 24.]), &room(REACH)),
+            Walls::hexagon(towns::WALLS).round(&ring([24., 24.]), &room(REACH)),
             Walls::hexagon(0.9).round(&[], &room(REACH)),
         ]
     }
@@ -342,7 +342,7 @@ mod tests {
     /// Left to themselves all towns of one size would have the same line.
     #[test]
     fn no_two_walls_are_alike_and_few_are_regular() {
-        for reach in [22., REACH] {
+        for reach in [29., REACH] {
             let all: Vec<_> = (0..40)
                 .map(|tile| Walls::mark_out(tile, towns::WALLS, &room(reach)))
                 .collect();

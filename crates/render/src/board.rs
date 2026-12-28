@@ -521,7 +521,7 @@ impl Board {
                 Some((of, by, near, turn)) if (*of, *by) == (model, way) && *near == towns => *turn,
                 _ => {
                     // It leaves room for a town beside it, as large as that may ever grow.
-                    let most = towns::reach(u32::MAX);
+                    let most = towns::MOST;
                     let taken = |[a, b]: [f32; 2]| {
                         let far = towns.iter().map(|&t| {
                             let [c, d] = geom::center(t as i32 % w, t as i32 / w);
@@ -689,7 +689,7 @@ impl Board {
         move |[x, y]| {
             let far = near.iter().map(|([a, b], plan)| {
                 let at = [x - a, y - b];
-                match at[0].hypot(at[1]) - towns::reach(u32::MAX) {
+                match at[0].hypot(at[1]) - towns::MOST {
                     out if out > 6. => out,
                     _ => plan.distance(at),
                 }
@@ -1143,7 +1143,7 @@ impl Board {
             let far = walls.map_or(0.95 * reach(c), |w| w.reach([-east, north]));
             (3. + far) * (1. - relief::smooth(0., 31., (a - x).hypot(b - y)))
         };
-        let wide = |c: &&City| reach(c) > 0.5 * geom::HEX_W;
+        let wide = |c: &&City| reach(c) > geom::HEX_SIZE;
         let out = (self.cities.iter().filter(|c| !wide(c))).map(out);
         let out = out.fold(0., f32::max);
         let [mut dx, mut dy] = [-east * out, north * out];
@@ -1341,7 +1341,7 @@ impl Board {
         let built = self.landmarks().into_iter().map(|t| (t, LANDMARK));
         let ring = |c: &City| match c.walls {
             0 => reach(c),
-            _ => reach(c) + 2.,
+            _ => reach(c) + 1.,
         };
         let towns = self.cities.iter().map(|c| (c.tile, ring(c)));
         courts
@@ -2218,7 +2218,7 @@ fn population(city: &City) -> u32 {
 }
 
 fn reach(city: &City) -> f32 {
-    towns::reach(population(city))
+    towns::reach(population(city), city.walls > 0)
 }
 
 fn age(city: &City) -> usize {

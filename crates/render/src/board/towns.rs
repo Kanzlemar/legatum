@@ -59,10 +59,15 @@ fn size(population: u32) -> usize {
 }
 
 /// How far a city goes from the middle of its hex: the smallest stays well inside, the largest is about one and a half hexes
-/// wide. Past that it would meet the roads and the pieces of the hexes round it.
-pub fn reach(population: u32) -> f32 {
-    [22., 28., 38., 47.][size(population)]
+/// wide. Walls go round the houses, so they take a little more. Past [`MOST`] a city would meet the roads and the pieces of
+/// the hexes round it.
+pub fn reach(population: u32, walled: bool) -> f32 {
+    let own = [[22., 29.], [28., 35.], [38., 44.], [47., MOST]];
+    own[size(population)][usize::from(walled)]
 }
+
+/// The furthest any city goes.
+pub const MOST: f32 = 51.;
 
 /// How large the Walls of every city stand, against their models.
 pub const WALLS: f32 = 1.1;
@@ -220,7 +225,7 @@ mod tests {
     fn a_city_changes_size_where_the_2d_map_does() {
         let sizes = [0, 3, 4, 7, 8, 12, 13, 30].map(size);
         assert_eq!(sizes, [0, 0, 1, 1, 2, 2, 3, 3]);
-        assert!(SIZES.map(reach).is_sorted_by(|a, b| a < b));
+        assert!(SIZES.map(|p| reach(p, false)).is_sorted_by(|a, b| a < b));
     }
 
     #[test]
