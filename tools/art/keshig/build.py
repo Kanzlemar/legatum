@@ -423,7 +423,7 @@ LIMB = np.array([(0, 0), (0.05, 1.2), (-0.8, 3.2), (-2.6, 4.9), (-4.6, 5.7), (-6
 # As the string runs forward, the limbs spring open: so much of the string's own way each of these places takes.
 GIVE = np.array([0, 0, 0.02, 0.09, 0.19, 0.343])
 SLACK = np.linalg.norm(G - N) - 2.9  # from full draw to where the string stands straight, a hand's breadth and a half behind the grip
-HANDLE = G - 0.75 * UP - 0.45 * RIGHT  # the arrow lies over his thumb, on the right of the bow
+HANDLE = G - 1.6 * UP - 0.75 * RIGHT  # the arrow lies over his closed hand, on the right of the bow, and touches neither
 
 
 def rider(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, hand=None, look=0, arrow=1.0, hold=1.0, let=0.0):
