@@ -100,11 +100,12 @@ One wind blows over the board, the way the sea's swell runs. Trees, hedges and t
 with them (`wind.rs` says how far, `wind.wgsl` when). A plant asks for 8 Hz while it is in view, in sight and large enough for
 its top to move about half a device pixel. Anything else the wind carries should drift the same way.
 
-Birds (`board/birds.rs`) soar now and then over a wood or a coast. Each part of the map, 9 by 8 hexes, may have one flock of two to
-five in a round of 55 seconds. The clock alone decides where and when, so the same moment always gives the same birds. A flock
-needs its hex and all six neighbours in the seat's current sight, and no town or unit near enough for its sign to be crossed.
-When one comes near, the flock flies off downwind, as it does at the end of its stay. They are larger than life, or no one would
-see them, and sail slowly enough for 8 Hz.
+Birds (`board/birds.rs`) fly only where what lies behind them is plain: four to six gulls wheel over the water along a coast, or a
+loose wedge of seven to eleven brown birds crosses open grass and fields. Each part of the map, 9 by 8 hexes, may have one flock in
+a round of 60 seconds. The clock alone decides where and when, so the same moment always gives the same birds. All the hexes under a
+flock's way must be in the seat's current sight, with no town or unit near enough for its sign to be crossed. When one comes near,
+the flock makes off. They are larger than life, or no one would see them, and sail slowly enough for 8 Hz. From far off (0.65 of the
+page's pixels to a map unit) there are none, and they ask for no frames.
 
 ## Walking on the 3D map
 
