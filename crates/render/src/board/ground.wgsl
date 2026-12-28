@@ -339,7 +339,9 @@ fn course(at: vec2f, hex: vec4u, wonder: u32, rough: f32, pixel: f32) -> Course 
     let bits = hex.w;
     let ways = countOneBits(bits&63u);
     let open = (bits&TOWN) == 0u && wonder == 0u;
-    let on = select(1.,smoothstep(1.,16.,length(at)+rough),ways == 1u && open);
+    // In a town it frays out on the square, over less ground.
+    let ends = select(smoothstep(1.,16.,length(at)+rough),smoothstep(0.,9.,distance(at,square_of(hex))+.7*rough),(bits&TOWN) != 0u);
+    let on = select(1.,ends,ways == 1u && wonder == 0u);
     // The gate is as large as its town.
     let town = f32(hex.x>>8u)/100.;
     let wide = select(2.55,1.9,(bits&TOWN) != 0u);
