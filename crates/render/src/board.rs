@@ -346,6 +346,8 @@ impl Board {
         if another {
             self.pages.clear();
             self.ground.resize(d, &self.land, size);
+            // The last seat's borders are not this one's to see, and the page lays its own anew.
+            self.marks = [0.; 4];
             (self.cities, self.improvements, self.sites) = Default::default();
             (self.units, self.poses, self.growth) = Default::default();
             self.roads = vec![0; (size[0] * size[1]) as usize];
