@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { hexAt, hexToPixel } from '../hex';
 import type { UnitView } from '../types';
 import { DEATH_MS, fxUnits, world, type CombatPlan } from './combatFx';
-import { HEX_SIZE, tokenHalf } from './grid';
+import { HEX_SIZE, tokenHalf, townStack } from './grid';
 import type { RenderInput } from './render';
 import { POSE_WIDTH, unitPoser, type Walk } from './unitPoses';
 
@@ -295,8 +295,11 @@ it('leaves its place in a town to the board, and stands beside its partner exact
   const centre = hexToPixel(hex(33), HEX_SIZE);
   expect(rows.get(1)!.x - centre.x).toBeCloseTo(18 * 1.16 / 2, 3);
   expect(rows.get(20)!.x - centre.x).toBeCloseTo(-18 * 1.16 / 2, 3);
-  // The board reckons with no more than this in a town, however far out the view is.
-  for (const zoom of [0.12, 0.28, 0.5, 1]) for (const row of [1, 20].map(id => player().show(pair(undefined, zoom)).get(id)!)) expect(Math.hypot(row.x - centre.x, row.y - centre.y)).toBeLessThan(19.1);
+  // In a town, at the same two places however far out the view is.
+  for (const zoom of [0.12, 0.28, 1, 2.4]) {
+    const both = player().show(quiet(v => { v.units.push(unit(20, 'Settler', 0, 33)); v.units.at(-1)!.military = false; v.cities.push({ id: 1, pos: hex(33) } as never); })(undefined, zoom));
+    [1, 20].forEach((id, i) => { expect(both.get(id)!.x - centre.x).toBeCloseTo(townStack(i).x, 3); expect(both.get(id)!.y - centre.y).toBeCloseTo(townStack(i).y, 3); });
+  }
 });
 
 it('steps from the open hex into its place instead of jumping there', () => {

@@ -8,7 +8,7 @@ import type { BuildingKind, Faction, Hex, PlayerView, UnitKind, UnitView } from 
 import type { LookId } from '../brand/look';
 import type { CityTier } from './cityArt';
 import type { Rect } from './compass';
-import { HEX_SIZE, isFar, sealRadius, tableStack } from './grid';
+import { HEX_SIZE, isFar, sealRadius, stackOffset, stackSpacing, townStack } from './grid';
 import { ELEPHANT_ASIDE, elephantWithGear, isRigid, unitPiece } from './unitModel';
 import { TOKEN_INK } from './sprites';
 import { ATLAS, mapPlayerColor } from './style';
@@ -162,7 +162,7 @@ export function restingBadges(view: PlayerView, cam: Camera, w: number, h: numbe
   const out: PieceBox[] = [];
   for (const [key, { sorted }] of stacks) sorted.forEach((u, i) => {
     const at = hexToPixel(u.pos, HEX_SIZE);
-    if (sorted.length > 1) { const o = tableStack(i, cam.zoom); at.x += o.x; at.y += o.y; }
+    if (sorted.length > 1) { const o = stackOffset(i, hexPx, stackSpacing(hexPx)), to = towns.has(key) ? townStack(i) : { x: o.x / cam.zoom, y: o.y / cam.zoom }; at.x += to.x; at.y += to.y; }
     if (sorted.length === 1 && u.kind === 'Knight' && elephantWithGear(view, unitPiece(view, u), tileIndex(u.pos, view.width, view.height))) { at.x += ELEPHANT_ASIDE.x; at.y += ELEPHANT_ASIDE.y; }
     const spot = pieceSpot(cam, w, h, at, pieceHeight(view, u, factions.get(u.owner)));
     if (towns.has(key) && isFar(hexPx)) { const p = hexToPixel(u.pos, HEX_SIZE); spot.badge = bySeal(worldToScreen(cam, w, h, p.x, p.y), hexPx); }

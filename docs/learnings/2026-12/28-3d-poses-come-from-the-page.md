@@ -8,4 +8,7 @@ away from it. Every drawing test and picture passed, because their poses were wr
   `stand`.
 - Look at a unit's place in the running game too (`live.sh`), not only in a scene.
 - The page also spreads units that share a hex, by a step in screen points, so far out the pair stood further apart in the land
-  than up close. A place among houses needs a step fixed in the land (`grid.ts::tableStack`, `Garrison::apart`).
+  than up close. In a town the two places are fixed in the land (`grid.ts::townStack`, `PAIR` in `board.rs`).
+- Move a piece by what its place needs, never onto a place worked out from where it comes from: that put a unit walking in on the
+  very spot of the one already there, for most of the last stretch. It still crosses his place for a moment at some turns of the
+  view, as the place before a small town goes round with the camera and every road in crosses it. `two_in_a_town_stand_beside_each_other_clear_of_its_houses` walks one in past the other.

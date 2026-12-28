@@ -146,7 +146,7 @@ pub struct Board {
     towns: BTreeMap<u32, Town>,
     /// The towns to put together once the land lies still: laid out anew, or with other ground under their feet.
     unbuilt: BTreeSet<u32>,
-    /// The garrison of each town that has one.
+    /// The garrison of each large town that has one.
     garrisons: BTreeMap<u32, Garrison>,
     /// Whether the ground under a town is worn in other places than what was sent.
     worn_anew: bool,
@@ -178,30 +178,39 @@ struct Town {
     yard: Vec<[u8; 4]>,
 }
 
-/// Who stands in a town.
-#[derive(Clone, Debug, PartialEq)]
+/// Where the page puts the first of two in a town, from the middle; the other stands opposite (`townStack` in grid.ts). The widest
+/// base and a walker's have room there.
+const PAIR: [f32; 2] = [13.6, -7.85];
+const APART: f32 = 15.7;
+/// Where it rests siege gear in a town, for one alone and for the first of two (`gearSpot` in unitPoses.ts).
+const GEAR_ALONE: [f32; 2] = [22.5, 12.];
+const GEAR_PAIRED: [f32; 2] = [2., 24.5];
+/// How far from its owner gear stands before a small town: clear of a rider's base.
+const GEAR_OFF: f32 = 26.;
+
+/// Who stands in a large town.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Garrison {
-    /// Two stand this far to either side of the middle, clear of each other.
-    apart: Option<f32>,
+    two: bool,
     /// Its widest base.
     base: f32,
     gear: bool,
 }
 
 impl Garrison {
-    /// The ground it takes of a large town, past the open middle.
+    /// The ground it takes, past the open middle.
     fn takes(&self) -> Vec<plan::Taken> {
-        let own = match self.apart {
-            Some(x) => vec![[x, 0.], [-x, 0.]],
-            None if self.base > plan::PARADE => vec![[0.; 2]],
-            None => vec![],
+        let [x, y] = PAIR;
+        let mut all = match self.two {
+            true => vec![
+                plan::Taken(PAIR, self.base),
+                plan::Taken([-x, -y], self.base),
+            ],
+            false if self.base > plan::PARADE => vec![plan::Taken([0.; 2], self.base)],
+            false => vec![],
         };
-        let mut all: Vec<_> = (own.into_iter())
-            .map(|at| plan::Taken(at, self.base))
-            .collect();
         if self.gear {
-            // Where the page rests it in a town (`gearSpot` in unitPoses.ts), for a rider's and any other.
-            let at = self.apart.map_or([20.5, 11.5], |_| [-1., 24.3]);
+            let at = if self.two { GEAR_PAIRED } else { GEAR_ALONE };
             all.push(plan::Taken(at, 11.5));
         }
         all
@@ -782,11 +791,7 @@ impl Board {
         if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
             let (from, roads) = (town(city), self.roads[tile as usize]);
             let lots = &self.lots[&from];
-            let garrison = self
-                .garrisons
-                .get(&tile)
-                .filter(|_| plan::wide(reach(city)));
-            let taken = garrison.map_or(vec![], Garrison::takes);
+            let taken = (self.garrisons.get(&tile)).map_or(vec![], Garrison::takes);
             let clear = |p: &&plan::Place| !taken.iter().any(|t| p.under(t));
             let places = own.plan.places.iter().filter(clear);
             let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
@@ -822,33 +827,22 @@ impl Board {
     /// What each garrison takes of its town. It goes by the hex a piece belongs to and never by where it is on its way, so
     /// nothing is built again while one moves.
     fn garrisons(&self) -> BTreeMap<u32, Garrison> {
-        let mut guests: BTreeMap<u32, Vec<&Pose>> =
-            (self.cities.iter()).map(|c| (c.tile, vec![])).collect();
+        let wide = self.cities.iter().filter(|c| plan::wide(reach(c)));
+        let mut all: BTreeMap<_, _> = wide.map(|c| (c.tile, (0, Garrison::default()))).collect();
         for p in self.poses.iter().filter(|p| p.fade < 1.) {
-            if let Some(own) = guests.get_mut(&p.home) {
-                own.push(p);
+            if let Some((many, own)) = all.get_mut(&p.home) {
+                let loaded = self.models.find(&self.piece(p).0);
+                let base = loaded.and_then(|m| m.1.base).map_or(0., |b| b.radius);
+                *many += 1;
+                *own = Garrison {
+                    two: *many > 1,
+                    base: base.max(own.base),
+                    gear: own.gear || self.units[p.unit].gear.is_some(),
+                };
             }
         }
-        let garrison = |(tile, own): (u32, Vec<&Pose>)| {
-            let base = |p: &&Pose| {
-                let own = self.models.find(&self.piece(p).0).and_then(|m| m.1.base);
-                own.map_or(0., |b| b.radius)
-            };
-            let mut bases: Vec<f32> = own.iter().map(base).collect();
-            bases.sort_by(|a, b| b.total_cmp(a));
-            let two = own.len() > 1;
-            let gear = own.iter().any(|p| self.units[p.unit].gear.is_some());
-            let most = *bases.first()?;
-            Some((
-                tile,
-                Garrison {
-                    apart: two.then(|| (bases[0] + bases[1]) / 2. + 0.3),
-                    base: most,
-                    gear,
-                },
-            ))
-        };
-        guests.into_iter().filter_map(garrison).collect()
+        all.retain(|_, own| own.0 > 0);
+        all.into_iter().map(|(tile, own)| (tile, own.1)).collect()
     }
 
     /// The ground round each kind of land work, then under each town.
@@ -1258,44 +1252,25 @@ impl Board {
     }
 
     /// Where a piece posed at a place stands. A garrison steps out to the side of its town that faces the viewer, so
-    /// neither hides the other, and walks back as it leaves. A town that goes past its own hex keeps its middle open for one
-    /// instead, or the garrison would stand in the next hex. Two stand beside each other. The page hangs its badge and ring
-    /// there.
+    /// neither hides the other, and walks back as it leaves. Two stand beside each other there. A town that goes past its own hex
+    /// keeps its middle open for them instead, or they would stand in the next hex. The page hangs its badge and ring there.
     pub fn stand(&self, [x, y]: [f32; 2]) -> [f32; 2] {
-        let Some(view) = &self.view else {
-            return [x, y];
-        };
         let width = self.land.width();
-        let (east, north) = view.turn.to_radians().sin_cos();
         let [mut dx, mut dy] = [0.; 2];
-        for c in &self.cities {
+        for c in self.cities.iter().filter(|c| !plan::wide(reach(c))) {
             let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
-            let [from_x, from_y] = [x - a, y - b];
-            // The page puts two no farther than 19 from the middle (`tableStack` in grid.ts).
-            let near = 1. - relief::smooth(19.2, 43., from_x.hypot(from_y));
-            let apart = self.garrisons.get(&c.tile).and_then(|g| g.apart);
-            if near == 0. || plan::wide(reach(c)) && apart.is_none() {
+            let from = [x - a, y - b];
+            let near = 1. - relief::smooth(16., 43., from[0].hypot(from[1]));
+            if near == 0. {
                 continue;
             }
-            // Which of two it is, from -1 on the left to 1 on the right.
-            let side = (from_x / 4.).clamp(-1., 1.);
-            let to = if plan::wide(reach(c)) {
-                [side * apart.unwrap_or(0.), 0.]
-            } else {
-                let mut way = [-east, north];
-                let mut front = self.before(c, way);
-                // The town reaches out differently to either side, so the angle that sets two apart is found in steps.
-                if let Some(apart) = apart {
-                    for _ in 0..6 {
-                        let sin = side * (apart / front).min(1.);
-                        let cos = (1. - sin * sin).sqrt();
-                        way = [north * sin - east * cos, east * sin + north * cos];
-                        front = self.before(c, way);
-                    }
-                }
-                way.map(|v| v * front)
-            };
-            (dx, dy) = (dx + near * (to[0] - from_x), dy + near * (to[1] - from_y));
+            // Moved as far as its nearest place in a garrison is, so whoever walks past another there stays beside him.
+            let side = ((from[0] * PAIR[0] + from[1] * PAIR[1]) / APART / APART).clamp(-1., 1.);
+            let [to_x, to_y] = self.before(c, self.aside(c, side)).0;
+            (dx, dy) = (
+                dx + near * (to_x - side * PAIR[0]),
+                dy + near * (to_y - side * PAIR[1]),
+            );
         }
         // On a wonder there is one place to stand, and a piece walks to it and from it.
         for (tile, Place([e, s], _)) in self.places() {
@@ -1306,14 +1281,55 @@ impl Board {
         [x + dx, y + dy]
     }
 
-    /// How far from the middle of a small town a piece stands before its houses or Walls on one side, on its own hex: its badge
-    /// would name the next hex if it stood there.
-    fn before(&self, c: &City, way: [f32; 2]) -> f32 {
+    /// Where siege gear stands whose place on the page is this: before a small town with its owner, on his right.
+    fn gear(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let width = self.land.width();
+        let small = (self.cities.iter()).filter(|c| !plan::wide(reach(c)));
+        let [mut dx, mut dy] = [0.; 2];
+        for c in small {
+            let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
+            let from = [x - a - GEAR_ALONE[0], y - b - GEAR_ALONE[1]];
+            let way = [0, 1].map(|i| GEAR_PAIRED[i] - GEAR_ALONE[i]);
+            let along = (from[0] * way[0] + from[1] * way[1]) / (way[0] * way[0] + way[1] * way[1]);
+            let side = along.clamp(0., 1.);
+            let off = (from[0] - side * way[0]).hypot(from[1] - side * way[1]);
+            let near = 1. - relief::smooth(0., 43., off);
+            if near == 0. {
+                continue;
+            }
+            let own = self.aside(c, side);
+            let (_, front) = self.before(c, own);
+            let mut turn = own;
+            let mut out = front;
+            for _ in 0..6 {
+                turn = own + 2. * (GEAR_OFF / 2. / front.min(out)).min(1.).asin();
+                out = self.before(c, turn).1;
+            }
+            let [to_x, to_y] = self.before(c, turn).0;
+            (dx, dy) = (dx + near * (a + to_x - x), dy + near * (b + to_y - y));
+        }
+        [x + dx, y + dy]
+    }
+
+    /// How far round a small town from the side that faces the viewer a piece stands: `side` is 1 for the right one of two and -1
+    /// for the left. The town reaches out differently on every side, so the turn that sets two apart is found in steps.
+    fn aside(&self, c: &City, side: f32) -> f32 {
+        (0..6).fold(0., |turn, _| {
+            side * (APART / self.before(c, turn).1).min(1.).asin()
+        })
+    }
+
+    /// Where a piece stands before the houses or Walls of a small town, so far round it from the viewer's side, and how far from
+    /// the middle that is. It is on the town's own hex: its badge would name the next one if it stood there.
+    fn before(&self, c: &City, turn: f32) -> ([f32; 2], f32) {
+        let (sin, cos) = (turn - self.view.map_or(0., |v| v.turn).to_radians()).sin_cos();
+        let way = [sin, cos];
         let walls = self.towns.get(&c.tile).and_then(|t| t.plan.walls.as_ref());
         let far = walls.map_or(0.95 * reach(c), |w| w.reach(way));
         let edge = (0..6).map(|e| (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos());
         let edge = edge.map(|(sin, cos)| cos * way[0] + sin * way[1]);
-        (3. + far).min(geom::HEX_W / 2. / edge.fold(0., f32::max) - 1.)
+        let out = (3. + far).min(geom::HEX_W / 2. / edge.fold(0., f32::max) - 1.);
+        (way.map(|v| v * out), out)
     }
 
     /// Where a piece stands on each wonder, natural or built.
@@ -1969,7 +1985,7 @@ impl Board {
         self.fires.clear();
         self.crowds.iter_mut().for_each(Crowd::clear);
         let pieces: Vec<_> = (self.poses.iter())
-            .map(|p| (self.piece(p), self.stand(p.at)))
+            .map(|p| (self.piece(p), self.stand(p.at), self.gear(p.gear)))
             .collect();
         let places: BTreeMap<u32, Place> = self.places().collect();
         let built: Vec<_> = (self.landmarks.iter())
@@ -2008,7 +2024,7 @@ impl Board {
                 visible
             };
         let mut room = Vec::new();
-        for (p, ((name, piece), [x, y])) in self.poses.iter().zip(pieces) {
+        for (p, ((name, piece), [x, y], gear_at)) in self.poses.iter().zip(pieces) {
             let unit = &self.units[p.unit];
             let Some((pack, loaded)) = models.find(&name) else {
                 continue;
@@ -2120,7 +2136,7 @@ impl Board {
                 let (pack, loaded) = models.find(GEAR)?;
                 Some((pack, loaded.pack.models.get(g.model())?))
             }) {
-                let [x, y] = p.gear;
+                let [x, y] = gear_at;
                 let down = p.sunk(model.high, model.radius);
                 room.push(scatter::Stand {
                     at: [x, y],
@@ -3055,8 +3071,8 @@ mod tests {
         assert_eq!(with(0., 0.).0, all, "the gear has left");
     }
 
-    /// Two in a town stand clear of each other and of its houses from every side, wherever the page puts them. A piece that
-    /// walks in never jumps.
+    /// Two in a town, and their siege gear, stand clear of each other and of its houses from every side. Whoever walks in or out
+    /// never jumps, and is soon past another in his way: as the view turns, the place before a small town crosses every road in.
     #[test]
     fn two_in_a_town_stand_beside_each_other_clear_of_its_houses() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -3066,8 +3082,12 @@ mod tests {
         let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let [x, y] = geom::center(4, 4);
         let far = |[a, b]: [f32; 2], [c, e]: [f32; 2]| (a - c).hypot(b - e);
-        let row = |unit: f32, [a, b]: [f32; 2]| {
-            [unit, 40., x + a, y + b, 0., 0., 0., 0., 0., 0., 0., x, y]
+        let own = geom::HEX_W / 2.;
+        let side = |at: [f32; 2]| {
+            (0..6)
+                .map(|e| (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos())
+                .map(|(sin, cos)| at[0] * cos + at[1] * sin)
+                .fold(0., f32::max)
         };
         for (tier, walls) in (0..4u8).flat_map(|t| [(t, 0u8), (t, 1)]) {
             let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
@@ -3079,53 +3099,56 @@ mod tests {
             (board.update_shores(d, q, size, [0, 0, size[0], size[1]], &dry)).unwrap();
             let cities = serde_json::json!([0, [[40, 1, tier, 2, "Sparta", walls, 0, 0]]]);
             board.update_cities(&cities.to_string()).unwrap();
-            let unit = |id: u8| serde_json::json!({"id": id, "kind": "Spearman", "color": [20, 80, 100, 255]});
-            let units = serde_json::json!([0, [unit(1), unit(2)]]);
-            board.update_units(&units.to_string()).unwrap();
-            let own = towns::pack(towns::look(1, towns::SIZES[usize::from(tier)]));
-            for name in [&own[..], "unit-foot"] {
-                (board.install_pack(d, q, name, &pack::files(name), &|_, _, _| Ok(()))).unwrap();
-            }
-            // Close up, at the usual zoom and as far out as the page goes.
-            for [a, b] in [[4.4, -1.1], [10.4, -2.7], [18.4, -4.8]] {
-                board.pose_units(&[row(0., [a, b]), row(1., [-a, -b])].concat());
-                for turn in 0..24 {
-                    board.set_view([x, y], 1.25, 50., 15. * turn as f32, [1440., 900.]);
-                    board.prepare(d, q);
-                    let two = [[x + a, y + b], [x - a, y - b]].map(|p| board.stand(p));
-                    let named = format!("{tier} {walls} {a} {turn}: {two:?}");
-                    assert!(far(two[0], two[1]) > 21., "{named}");
-                    let walls = board.towns[&40].plan.walls.as_ref();
-                    for [a, b] in two {
-                        let at = [a - x, b - y];
-                        let side = (0..6)
-                            .map(|e| (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos())
-                            .map(|(sin, cos)| at[0] * cos + at[1] * sin);
-                        assert!(side.fold(0., f32::max) < geom::HEX_W / 2., "{named}");
-                        if let Some(walls) = walls {
-                            let out = walls.outside(at);
-                            let own = geom::HEX_W / 2. - 1.;
-                            let kept = out > 0. || at[0].hypot(at[1]) > own - 0.1;
-                            assert!(tier > 1 || kept, "{named} {out}");
-                            assert!(tier < 2 || out < -5., "{named} {out}");
-                        }
+            let own_pack = towns::pack(towns::look(1, towns::SIZES[usize::from(tier)]));
+            (board.install_pack(d, q, &own_pack, &pack::files(&own_pack), &|_, _, _| Ok(())))
+                .unwrap();
+            let wide = tier > 1;
+            for turn in 0..24 {
+                board.set_view([x, y], 1.25, 50., 15. * turn as f32, [1440., 900.]);
+                board.prepare(d, q);
+                let from = |[a, b]: [f32; 2]| [a - x, b - y];
+                let stand = |[a, b]: [f32; 2]| from(board.stand([x + a, y + b]));
+                let gear = |[a, b]: [f32; 2]| from(board.gear([x + a, y + b]));
+                let [one, two] = [PAIR, PAIR.map(|v| -v)].map(stand);
+                let named = format!("{tier} {walls} {turn}: {one:?} {two:?}");
+                // A tank beside a walker.
+                assert!(far(one, two) > 30.8, "{named}");
+                let ring = board.towns[&40].plan.walls.as_ref();
+                for at in [one, two, stand([0.; 2])] {
+                    assert!(side(at) < own, "{named}");
+                    if wide {
+                        assert!(ring.is_none_or(|w| w.outside(at) < -5.), "{named}");
+                    } else {
+                        let kept = ring.is_none_or(|w| w.outside(at) > 0.);
+                        assert!(kept || side(at) > own - 1.1, "{named}");
                     }
                 }
-            }
-            board.set_view([x, y], 1.25, 50., 30., [1440., 900.]);
-            for pair in [false, true] {
-                let rows = [row(0., [0.; 2]), row(1., [18.4, -4.8])];
-                board.pose_units(&rows[..=usize::from(pair)].concat());
-                board.prepare(d, q);
-                for way in 0..12 {
-                    let (sin, cos) = (way as f32 * std::f32::consts::FRAC_PI_6).sin_cos();
-                    let at =
-                        |k: i32| board.stand([x + cos * k as f32 / 4., y + sin * k as f32 / 4.]);
-                    let most = (0..200).map(|k| far(at(k), at(k + 1))).fold(0., f32::max);
-                    assert!(
-                        most < 2.,
-                        "{tier} {walls} {pair} {way}: {most} in a quarter of a unit"
-                    );
+                // A rider's gear is clear of him alone, and of both of two.
+                let [alone, paired] = [gear(GEAR_ALONE), gear(GEAR_PAIRED)];
+                assert!(side(alone).max(side(paired)) < own, "{named}");
+                let clear = [
+                    far(alone, stand([0.; 2])) - 15.6,
+                    far(paired, one) - 15.6,
+                    far(paired, two) - 10.9,
+                ];
+                let least = clear.into_iter().fold(f32::MAX, f32::min);
+                assert!(least > 9.07, "{named} {clear:?} {alone:?} {paired:?}");
+                // In from each side to the middle and on to his place, past the other, who is in his.
+                for (e, mine) in (0..6).flat_map(|e| [(e, 1.), (e, -1.)]) {
+                    let (sin, cos) = (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                    let path = (0..=320).map(|k| match k {
+                        0..=248 => [cos, sin].map(|v| v * (62. - k as f32 / 4.)),
+                        _ => PAIR.map(|v| v * mine * (k - 248) as f32 / 72.),
+                    });
+                    let other = if mine > 0. { two } else { one };
+                    let path: Vec<_> = path.map(|p| (stand(p), gear(p))).collect();
+                    for pair in path.windows(2) {
+                        let steps = [far(pair[0].0, pair[1].0), far(pair[0].1, pair[1].1)];
+                        assert!(steps[0].max(steps[1]) < 2., "{named} {e} {mine} {steps:?}");
+                    }
+                    let met = path.iter().filter(|p| far(p.0, other) < 5.).count() as f32 / 4.;
+                    let most = if wide { 0. } else { 12. };
+                    assert!(met <= most, "{named} {e} {mine}: {met} units through him");
                 }
             }
         }

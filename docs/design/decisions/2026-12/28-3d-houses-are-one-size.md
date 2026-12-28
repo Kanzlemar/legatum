@@ -18,7 +18,7 @@ that they're in". The largest may reach about 40% into the hexes round it, small
 - **The garrison** of a city well past its hex stands in the middle, on an open place among the houses. Two units stand there side
   by side. What needs more than the open place (a rider, a gun, a tank, two units, siege gear) has the houses under it make way
   until it leaves. A smaller town's garrison stands outside, before the houses, as before, also when the corners of its Walls pass
-  the hex; two units stand beside each other there.
+  the hex; two units stand beside each other there, and siege gear on its owner's right.
 - **Caravans** come out at the gate of such a city, not among its houses.
 - **What it costs.** The houses of a town came to 15,926 triangles near and 6677 far at the most, over 60 dry hexes, the 12 looks
   and four sets of roads. That is a sample, not a budget the game enforces; the test fails above 16,500 and 7000.

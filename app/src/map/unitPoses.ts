@@ -3,7 +3,7 @@ import { pixelToHex, tileIndex } from '../hex';
 import type { Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { shownPlane } from './aircraftHud';
 import { deathPos, DEATH_MS, glideEase, lungeAmount, stepPos, world, type CombatPlan, type FxStep, type Pt, type ShotKind } from './combatFx';
-import { HEX_SIZE, tableStack } from './grid';
+import { HEX_SIZE, stackOffset, stackSpacing, townStack } from './grid';
 import type { RenderInput } from './render';
 import { ELEPHANT_ASIDE, elephantWithGear, unitPiece, type UnitPiece } from './unitModel';
 
@@ -59,8 +59,9 @@ const span = (from: Pt, to: Pt) => Math.hypot(to.x - from.x, to.y - from.y);
 /** Where a unit's siege gear stands from the middle of the hex, in world units: beside it, toward the player, and inside the hex. */
 function gearSpot(kind: UnitKind, stacked: boolean, town: boolean): Pt {
   const wide = unitClass(kind) === 'Mounted';
-  if (stacked) return town ? { x: wide ? -3 : 1, y: wide ? 23.5 : 25 } : { x: wide ? 5 : 14, y: wide ? 21 : 17 };
-  return town ? { x: wide ? 22 : 19, y: wide ? 11 : 12 } : { x: wide ? 23 : 20, y: wide ? 6 : 5 };
+  // The board reckons with these two (`GEAR_ALONE` and `GEAR_PAIRED` in crates/render/src/board.rs).
+  if (town) return stacked ? { x: 2, y: 24.5 } : { x: 22.5, y: 12 };
+  return stacked ? { x: wide ? 5 : 14, y: wide ? 21 : 17 } : { x: wide ? 23 : 20, y: wide ? 6 : 5 };
 }
 
 /** The same for a War Elephant alone on open ground: far enough for so long an animal to turn. */
@@ -288,14 +289,14 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
   const hexes = new Set(crowd.flatMap(m => [...groundOf(m, plan)]));
   const there = meetings.length ? everyone.filter(m => [...groundOf(m, plan)].some(key => hexes.has(key))) : [];
   const slots = new Map<number, Map<number, number>>(), ways = new Map<number, Way[]>();
-  let zoom = 0, spacing = (_: number): Pt => ({ x: 0, y: 0 });
+  let zoom = 0, spacing = (_: number, _key: string): Pt => ({ x: 0, y: 0 });
   const slotsNow = (k: number) => { let now = slots.get(k); if (!now) slots.set(k, now = slotsAt(there, plan, k * SAMPLE_MS, allied)); return now; };
   /** Where one stands at every sample of a meeting. A piece slides from one place in its hex to another, as `pose` lets it. */
   const follow = (m: Member, first: number, count: number) => {
     const keep = Math.exp(-SAMPLE_MS / SLIP_MS), out: Pt[] = [];
     let at: Pt | undefined;
     for (let k = Math.max(0, first - 8); k < first + count; k++) {
-      const slot = slotsNow(k).get(m.unit.id), to = slot === undefined ? { x: 0, y: 0 } : spacing(slot);
+      const slot = slotsNow(k).get(m.unit.id), to = slot === undefined ? { x: 0, y: 0 } : spacing(slot, hexKey(whereabouts(m, plan, k * SAMPLE_MS)));
       at = at ? { x: to.x + (at.x - to.x) * keep, y: to.y + (at.y - to.y) * keep } : to;
       if (k >= first) { const on = onRoad(m, plan, k * SAMPLE_MS); out.push({ x: on.x + at.x, y: on.y + at.y }); }
     }
@@ -375,7 +376,6 @@ export function unitPoser() {
     pose(input: RenderInput, now: number): Poses {
       const { view, fx, cam } = input;
       const rows: number[] = [], places: Poses['places'] = new Map();
-      const spacing = (i: number) => tableStack(i, cam.zoom);
       const next = new Map<number, Memory>();
       const dt = Math.max(0, now - last);
       last = now;
@@ -386,6 +386,8 @@ export function unitPoser() {
       }
       const slots = slotsAt(shown.members, fx?.plan, fx?.t ?? 0, allied);
       const towns = new Set(view.cities.map(c => `${c.pos.q},${c.pos.r}`));
+      const hexPx = cam.zoom * HEX_SIZE;
+      const spacing = (i: number, key: string) => { const o = stackOffset(i, hexPx, stackSpacing(hexPx)); return towns.has(key) ? townStack(i) : { x: o.x / cam.zoom, y: o.y / cam.zoom }; };
       giving?.look(cam.zoom, spacing);
       // How far the fight went on since the last frame, on its own clock, which may run faster than the frames.
       const went = fx && played?.plan === fx.plan ? Math.max(0, fx.t - played.t) : 0;
@@ -396,7 +398,6 @@ export function unitPoser() {
         const ghost = death === undefined ? undefined : input.ghosts?.find(g => g.unit.id === u.id);
         if (death !== undefined && !ghost) return;
         const t = fx?.t ?? 0, fallen = death !== undefined && t >= death;
-        const key = `${u.pos.q},${u.pos.r}`;
         const steps = fx?.plan.moves.get(u.id), walk = input.walks?.get(u.id);
         const step = fallen ? undefined : steps?.find(s => t >= s.t0 && t <= (waits?.get(s)?.end ?? s.t1));
         const wait = step && waits?.get(step);
@@ -408,11 +409,11 @@ export function unitPoser() {
         const held = wait && leg && { x: leg.a.x + (leg.b.x - leg.a.x) * leg.share, y: leg.a.y + (leg.b.y - leg.a.y) * leg.share };
         const moved = ghost ?? held ?? input.unitPos.get(u.id);
         const at = moved ? { x: moved.x, y: moved.y } : world(u.pos);
-        const middle = { ...at };
+        const middle = { ...at }, here = hexKey(pixelToHex(at.x, at.y, HEX_SIZE)), town = towns.has(here);
         // One who waits for his step, or has made it, shares a hex like anyone else.
         const slot = !moved || ghost || steps && !step ? slots.get(u.id) : undefined, stacked = slot !== undefined;
         if (stacked) {
-          const o = spacing(slot);
+          const o = spacing(slot, here);
           at.x += o.x;
           at.y += o.y;
         }
@@ -434,7 +435,7 @@ export function unitPoser() {
         const was = memory.get(u.id);
         const m: Memory = was ? { ...was, slip: { ...was.slip } } : { at: still, state: '', slip: { x: 0, y: 0 }, facing: 0, turn: 0, rolled: 0, done: 0 };
         // Between a stack's two places, the open hex and a town gate the painted token jumps a little. A body steps across.
-        const state = `${!!moved}${slot}${towns.has(key)}${elephant}`;
+        const state = `${!!moved}${slot}${stacked && town}${elephant}`;
         if (was && was.state !== state) {
           const gap = { x: was.at.x - still.x, y: was.at.y - still.y };
           m.slip = input.reducedMotion || Math.hypot(gap.x, gap.y) > HEX_SIZE * 0.95 ? { x: 0, y: 0 } : gap;
@@ -444,7 +445,7 @@ export function unitPoser() {
         m.state = state;
         m.at = { x: still.x + m.slip.x, y: still.y + m.slip.y };
         // Its gear keeps its place on the ground through a lunge, and slides across when the unit changes places.
-        const spot = elephant ? ELEPHANT_GEAR : gearSpot(u.kind as UnitKind, stacked, towns.has(key)), rest = { x: middle.x + spot.x - still.x, y: middle.y + spot.y - still.y };
+        const spot = elephant ? ELEPHANT_GEAR : gearSpot(u.kind as UnitKind, stacked, town), rest = { x: middle.x + spot.x - still.x, y: middle.y + spot.y - still.y };
         const lag = !m.gear || input.reducedMotion || Math.hypot(m.gear.x - rest.x, m.gear.y - rest.y) * keep < 0.05 ? 0 : keep;
         m.gear = { x: rest.x + ((m.gear?.x ?? 0) - rest.x) * lag, y: rest.y + ((m.gear?.y ?? 0) - rest.y) * lag };
 
