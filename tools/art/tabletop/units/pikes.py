@@ -676,17 +676,17 @@ def tagmatic_soldier():
         thigh = table([(-0.05, 1.7), (0.15, 2.2), (0.5, 2.1), (0.85, 1.6), (1.1, 1.45)])
         round_leg = lambda t, a: thigh(t)
         for name, rows, paint, gloss, room, vtop in (
-            ("skirt", [(22.4, 3.95, 3.3, 3.1), (20.6, 4.5, 3.85, 3.7), (18.4, 5.1, 4.5, 4.3), (15.8, 5.55, 4.95, 4.75)], lamellar(TONE, 5, 44), 95, 0.75, 22.4),
-            ("tunic", [(17.6, 4.6, 4.0, 3.8), (15.6, 5.1, 4.6, 4.4), (14.2, 5.4, 4.9, 4.7), (12.9, 5.6, 5.1, 4.9)], tunic, 0, 0.35, 17.6)):  # fmt: skip
+            ("skirt", [(22.4, 3.95, 3.3, 3.1), (20.6, 4.5, 3.85, 3.7), (18.4, 5.1, 4.5, 4.3), (15.8, 5.55, 4.95, 4.75)], lamellar(TONE, 5, 44), 95, 0.9, 22.4),
+            ("tunic", [(17.6, 4.6, 4.0, 3.8), (15.6, 5.1, 4.6, 4.4), (14.2, 5.4, 4.9, 4.7), (12.9, 5.6, 5.1, 4.9)], tunic, 0, 0.5, 17.6)):  # fmt: skip
             rows = np.array(rows if level < 2 else [rows[0], rows[3]])
             mid = fig.spine(rows[:, 0])[0]
             fold = 0.0 if name == "skirt" or level else 0.16
             lift = lambda P, mid=mid, room=room: fig.clear(P, mid, [(legs[s], round_leg) for s in "lr"], room)
             wave = lambda P, a, z, mid: P + (fold * np.cos(9 * a)[None] * np.linspace(0, 1, len(P))[:, None])[..., None] * unit((P - mid[:, None]) * [1, 1, 0])
-            fig.shell(name, rows, (30 if name == "tunic" else 24, 15, 9)[level], paint, None, gloss, shape=wave, lift=lift, vs=(vtop - rows[:, 0]) / (vtop - rows[-1, 0]))
+            fig.shell(name, rows, (30 if name == "tunic" else 24, 15, 9)[level], paint, None, gloss, shape=wave, lift=lift, drop=0.6 if name == "skirt" else 1.5, vs=(vtop - rows[:, 0]) / (vtop - rows[-1, 0]))
         for s in "lr":
             leg = legs[s]
-            fig.tube(f"hose_{s}", leg, np.linspace(0.05, 1.1, (7, 5, 3)[level]), round_leg, (11, 8, 5)[level], cloth("7e261c", 115, 4, 0.12))
+            fig.tube(f"hose_{s}", leg, np.linspace(0.05, 1.1, (7, 5, 3)[level]), lambda t, a: round_leg(t, a) * (1 - 0.2 * step(t, 0.9, 0.3)), (11, 8, 5)[level], cloth("7e261c", 115, 4, 0.12))
             boot = table([(0.98, 1.72), (1.02, 1.82), (1.3, 1.7), (1.6, 1.42), (1.9, 1.12), (2.06, 1.1)])
             fig.tube(f"boot_{s}", leg, np.linspace(0.98, 2.06, (9, 6, 4)[level]), lambda t, a: boot(t) * (1 - 0.08 * np.cos(a) * step(t, 1.15, 1.5)), (11, 7, 5)[level], wrapped)
             fig.shoe(s, level, leather("553420", 116), 1.32, (0.7, 0.72), 0.95, 2.8)
@@ -738,6 +738,9 @@ def tagmatic_soldier():
         "to_r": {0: q, 0.45: (-10.0, -1.0, 29), 0.75: (-9.5, -1.0, 28), 1: (-9.5, -1.0, 28)},
         "shield": {0: (0, 0, 0), 0.2: (0.6, -1, 0.8), 1: (0.6, -1, 0.8)}, "shield_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 1: (8, 0, 0)},
         "dropped": {0: left, 0.2: left + [0.6, -1, 0.8], 0.72: (16.5, 3.0, 2.2), 1: (16.5, 3.0, 2.2)}, "dropped_turn": {0: (0, 0, 0), 0.2: (8, 0, 0), 0.72: (84, 0, 10), 1: (84, 0, 10)},
+        # His feet slide out from under him, or his thighs come up through the skirt of his armour.
+        "foot_r": {0: (0, 0, 0), 0.2: (0, 0, 0), 0.72: (-1.2, 10, 0), 1: (-1.2, 10, 0)},
+        "foot_l": {0: (0, 0, 0), 0.2: (0, 0, 0), 0.72: (1.6, 4.5, 0.3), 1: (1.6, 4.5, 0.3)}, "tilt_l": {0: (0, 0, 0), 0.2: (0, 0, 0), 0.72: (36, 0, 0), 1: (36, 0, 0)},
     }  # fmt: skip
     return finish(fig, fig.march(walk), fig.clip(STRIKE, strike, make("strike")), fig.clip(FALL, down, make("fall"), steady=True), [WEAPON, SH], 18.5)
 

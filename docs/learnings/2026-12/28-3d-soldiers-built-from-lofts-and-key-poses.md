@@ -29,3 +29,6 @@ and his strike and fall from key poses. `pikes.py` uses it for four units. Faces
 - **Do the same count for every unit and every clip.** Only the crossbow's strike had been counted. The pikes went through a leg in the walk, the
   fall and on the way down, and the crossbow and shield through his legs in the walk. A shift of one unit cured each walk. A dropped shaft
   has to go out past the leg before the knee comes up. A bow has to be on the ground before a foot slides over it.
+- **Count the legs against the skirt in every unit's fall too.** The Tagmatic Soldier's thighs came up through his lamellar skirt as he sat
+  down, and stayed there. Three things cured it together: his feet slide forwards as he falls, the skirt follows the thighs from higher up
+  (`drop` in `figure.py`'s `shell`), and it stands a little further off them.
