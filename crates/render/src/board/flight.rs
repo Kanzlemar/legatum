@@ -4,7 +4,7 @@
 //!
 //! The packs have two bones, the base and all the rest, and the Bomber's more for what moves on it. When one arrives it gets a
 //! bone for each other drone and each propeller, and a standing clip of its own after its other poses. So the lean meets a
-//! strike or a fall as any [`Idle::Own`] does.
+//! strike or a fall as any [`Idle::Own`] does. The jet bombers bring an `idle` of their own, wings and all, and keep it.
 //!
 //! [`Idle::Own`]: super::idle::Idle
 use super::models::{Clip, Stand};
@@ -130,6 +130,11 @@ fn craft(pack: &str) -> Option<&'static Craft> {
     FLEET.iter().find(|f| f.0 == name).map(|f| &f.1)
 }
 
+/// Whether it waits in the air, by a clip from here or by its own.
+pub fn flies(pack: &str) -> bool {
+    craft(pack).is_some()
+}
+
 /// Blades are thinner than this either side of their hub, and nothing else so near it is.
 const THIN: f32 = 0.14;
 
@@ -215,10 +220,10 @@ pub struct Flight {
     pub clip: Clip,
 }
 
-/// Give an aircraft's pack its bones and its standing clip. `None` for any other. What moves on an aircraft goes round a `watch`
-/// clip meanwhile, if the pack has one, and leans with it.
+/// Give an aircraft's pack its bones and its standing clip. `None` for any other, and for one that has its own `idle`. What moves
+/// on an aircraft goes round a `watch` clip meanwhile, if the pack has one, and leans with it.
 pub fn prepare(name: &str, pack: &mut Pack, clips: &BTreeMap<String, Clip>) -> Option<Flight> {
-    let craft = craft(name)?;
+    let craft = craft(name).filter(|_| !clips.contains_key("idle"))?;
     let bend = pack.bend.as_mut().filter(|b| b.bones >= 2)?;
     let own = bend.bones as usize;
     let blades = bone_of_body(own, craft.bodies.len());
@@ -542,7 +547,7 @@ mod tests {
             }
             assert!((0.7..1.8).contains(&farthest), "{piece}: {farthest}");
         }
-        assert_eq!(found.len(), 8, "{found:?}");
+        assert_eq!(found.len(), 6, "{found:?}");
     }
 
     #[test]
