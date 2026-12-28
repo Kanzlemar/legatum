@@ -221,7 +221,7 @@ const BANK: f32 = 1.6;
 /// How far from the end of its room a town without Walls stops.
 const EDGE: f32 = 1.;
 /// The open square a large town keeps for its garrison, from its middle. A small one's stands outside.
-const PARADE: f32 = 11.5;
+pub const PARADE: f32 = 11.5;
 
 fn turned([x, y]: [f32; 2], turn: f32) -> [f32; 2] {
     let (sin, cos) = turn.sin_cos();
@@ -290,7 +290,7 @@ impl Place {
     }
 
     /// How far a place lies from its walls, 0 inside them.
-    fn distance(&self, [x, y]: [f32; 2]) -> f32 {
+    pub fn distance(&self, [x, y]: [f32; 2]) -> f32 {
         let [a, b] = turned([x - self.at[0], y - self.at[1]], -self.turn);
         let out = [a.abs() - self.half[0], b.abs() - self.half[1]];
         out[0].max(0.).hypot(out[1].max(0.))

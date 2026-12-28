@@ -132,6 +132,8 @@ pub struct Board {
     towns: BTreeMap<u32, Town>,
     /// The towns to put together once the land lies still: laid out anew, or with other ground under their feet.
     unbuilt: BTreeSet<u32>,
+    /// The towns whose garrison has a base too wide for their square, and how wide: the houses in the middle make way.
+    crowded: BTreeMap<u32, f32>,
     /// Whether the ground under a town is worn in other places than what was sent.
     worn_anew: bool,
     bridges: Vec<bridges::Bridge>,
@@ -336,6 +338,7 @@ impl Board {
             lots: BTreeMap::new(),
             towns: BTreeMap::new(),
             unbuilt: BTreeSet::new(),
+            crowded: BTreeMap::new(),
             worn_anew: false,
             bridges: vec![],
             bridges_changed: false,
@@ -716,7 +719,8 @@ impl Board {
         if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
             let (from, roads) = (town(city), self.roads[tile as usize]);
             let lots = &self.lots[&from];
-            let places = own.plan.places.iter();
+            let base = self.crowded.get(&tile).copied().unwrap_or(0.);
+            let places = (own.plan.places.iter()).filter(|p| p.distance([0.; 2]) > base);
             let houses: Vec<_> = places.map(|p| (&lots[p.lot].model[..], *p)).collect();
             let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
             let ring = walls(towns::ring(city.walls, roads).collect());
@@ -740,6 +744,26 @@ impl Board {
             self.models.raze(d, &name);
             self.models.raze(d, &rings);
         }
+    }
+
+    /// The towns whose garrison has a base too wide for their square, from when it enters the hex until it leaves.
+    fn crowds_square(&self) -> BTreeMap<u32, f32> {
+        let w = self.land.width();
+        let mut wide = BTreeMap::new();
+        for p in self.poses.iter().filter(|p| p.fade < 1.) {
+            let town = |c: &&City| c.tile == p.home && plan::wide(reach(c));
+            let [x, y] = geom::center(p.home as i32 % w, p.home as i32 / w);
+            let far = (p.at[0] - x).hypot(p.at[1] - y);
+            if far > geom::HEX_W / 2. || !self.cities.iter().any(|c| town(&c)) {
+                continue;
+            }
+            let own = self.models.find(&self.piece(p).0).and_then(|m| m.1.base);
+            if let Some(base) = own.filter(|b| b.radius > plan::PARADE) {
+                let most = wide.entry(p.home).or_insert(0f32);
+                *most = most.max(base.radius);
+            }
+        }
+        wide
     }
 
     /// The ground round each kind of land work, then under each town.
@@ -1160,6 +1184,10 @@ impl Board {
         for c in self.cities.iter().filter(wide) {
             let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
             let near = 1. - relief::smooth(0., 31., (a - x).hypot(b - y));
+            // A piece too wide for the square needs the middle, where the Walls are farthest.
+            if self.crowded.contains_key(&c.tile) {
+                continue;
+            }
             let [e, s] = plan::square(c.tile as usize);
             (dx, dy) = (dx + e * near, dy + s * near);
         }
@@ -1242,6 +1270,11 @@ impl Board {
             };
             self.unbuilt.extend(self.towns.keys().filter(on));
         }
+        let crowded = self.crowds_square();
+        let either = self.crowded.keys().chain(crowded.keys());
+        let changed = either.filter(|t| self.crowded.get(t) != crowded.get(t));
+        self.unbuilt.extend(changed);
+        self.crowded = crowded;
         // A whole new map takes many steps, and a town needs only the last.
         if self.land.raised() {
             for tile in std::mem::take(&mut self.unbuilt) {
@@ -2657,6 +2690,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The houses under a base too wide for a city's square make way while it stands there, and come back.
+    #[test]
+    fn a_wide_garrison_stands_clear_of_the_houses() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
+        let tiles = vec![("Grassland", true, 0); 81];
+        let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": [9, 9], "tiles": tiles, "wonders": []});
+        board.update(d, &land.to_string()).unwrap();
+        let size = [293u32, 252];
+        let dry = [255, 0, 0, 58].repeat((size[0] * size[1]) as usize);
+        (board.update_shores(d, q, size, [0, 0, size[0], size[1]], &dry)).unwrap();
+        let cities = serde_json::json!([0, [[40, 1, 3, 2, "Sparta", 1, 0, 0]]]);
+        board.update_cities(&cities.to_string()).unwrap();
+        let color = [20, 80, 100, 255];
+        let units = serde_json::json!([0, [{"id": 1, "kind": "Spearman", "color": color}, {"id": 2, "kind": "Tank", "color": color}]]);
+        board.update_units(&units.to_string()).unwrap();
+        for name in [
+            towns::pack(towns::look(1, 13)),
+            "unit-foot".into(),
+            "unit-tank".into(),
+        ] {
+            (board.install_pack(d, q, &name, &pack::files(&name), &|_, _, _| Ok(()))).unwrap();
+        }
+        let [x, y] = geom::center(4, 4);
+        board.set_view([x, y], 1.25, 50., 0., [1440., 900.]);
+        let mut with = |unit: f32, away: f32| {
+            board.pose_units(&[unit, 40., x + away, y, 0., 0., 0., 0., 0., 0., 0., x, y]);
+            board.prepare(d, q);
+            let town = &board.models.find(&built_town(40)).unwrap().1.pack.models["town"];
+            (town.levels[0].indices.len(), board.stand([x, y]))
+        };
+        let square = plan::square(40);
+        let (all, foot) = with(0., 0.);
+        assert_eq!(foot, [x + square[0], y + square[1]]);
+        let (fewer, tank) = with(1., 0.);
+        assert!(fewer < all, "{fewer} {all}");
+        assert_eq!(tank, [x, y]);
+        assert_eq!(with(1., 40.), (all, foot), "it has left");
     }
 
     #[test]
