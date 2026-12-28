@@ -106,15 +106,15 @@ One wind blows over the board, the way the sea's swell runs. Trees, hedges and t
 with them (`wind.rs` says how far, `wind.wgsl` when). A plant asks for 8 Hz while it is in view, in sight and large enough for
 its top to move about half a device pixel. Anything else the wind carries should drift the same way.
 
-Birds (`board/birds.rs`) fly only where what lies behind them is plain: four to six gulls wheel over the water along a coast, or a
-loose wedge of seven to eleven brown birds crosses open grass and fields. There is one flock at a time. The board looks for a place
-once in a round of 60 seconds, at 24 places in the view, and takes the first where the flock can stay its 36 seconds. So where the birds
-are depends on the clock, the view, the seat's sight and the towns and units it sees. The flock is then kept, also while the view is
-elsewhere. Each frame checks the ground under every bird and its shadow again: if the seat no longer sees it, or a town or unit stands
-there, the flock is gone at once, until the next round. When a unit only comes near, the birds climb away over 8 seconds. They are
-larger than life, or no one would see them, and sail slowly enough for 8 Hz, asked for only while a bird or a shadow is in view. They
-fade between zoom 0.95 and 0.65 of the map (`View::zoom`, not how large a far part of a leaning view shows). Below that there are none,
-no search and no frames.
+Birds (`board/birds.rs`) fly only where what lies behind them is plain: four to six gulls wheel over the water along a coast, or five
+to seven dark birds over open grass and fields. There is one flock at a time. The board looks for a place once in a round of 60
+seconds, at 24 places in the view, and takes the first where the flock can stay its 36 seconds. So where the birds are depends on the
+clock, the view, the seat's sight and the towns and units it sees. The flock is then kept, also while the view is elsewhere. Each frame
+checks the ground under every bird and its shadow again: if the seat no longer sees it, or a town or unit stands there, the flock is
+gone at once, until the next round. When a unit only comes near, the birds climb away over 8 seconds. They are larger than life, or
+no one would see them, and sail slowly enough for 8 Hz, asked for only while a bird or a shadow is in view. They fade between zoom
+0.95 and 0.65 of the map (`View::zoom`, not how large a far part of a leaning view shows). Below that there are none, no search and
+no frames.
 
 A Quarry and a Mine have parts that move while they are in sight and not pillaged: a hoist, an ore cart, a winding wheel. The works'
 pack lists their poses over one round of 24 seconds, and a corner names its part. `works::moved` picks the poses for a tile, and asks for

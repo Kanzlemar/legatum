@@ -5,8 +5,12 @@
 - At 5 units wide they still did not work over a wood, and no colour helped: dark birds look like twigs, white ones like scratches
   and soft grey is lost, because the crowns are speckled and sway (art director, 2026-12-27).
 - What works (2026-12-28): fly them where the ground is plain, 10 units from wing tip to wing tip, with a bent wing and a small soft
-  shadow. Off-white gulls show over the water along a coast, and a wedge of brown birds over open grass. In a film of the board alone, without the page's signs, at zoom 1.25 on a
-  plain screen, both are found at a glance. The shadow does much of the work: it says that the marks are in the air.
+  shadow. Off-white gulls show over the water along a coast, and brown birds over open grass. In a film of the board alone, without
+  the page's signs, at zoom 1.25 on a plain screen, both are found at a glance. The shadow does much of the work: it says that the
+  marks are in the air.
+- An empty staged meadow says nothing about how often an ornament finds room. In three real saves a wedge that crosses 250 map units
+  found a free way in none of 11,872 searches. Birds that wheel in one place found one in 7% of searches at turn 20, 42% at turn 117 and
+  50% at turn 203 (1000x600, zoom 1.25, looking at each hex in sight). Run the rule over the saves before filming it.
 - When something small seems not to be drawn, draw it on a bare board where nothing else moves, and check that it lies inside the
   view. There `Board::ambient` says whether the board lists it. On a full board it does not: it is the highest rate anything asks for,
   water and trees too. A count of 0 pixels from a view that misses it proves nothing.
