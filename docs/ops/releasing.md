@@ -12,7 +12,8 @@ touch web-build inputs (`app/**` excluding `*.test.ts(x)` and `app/e2e/tour/**`,
 `rust-toolchain.toml`, `.nvmrc`, `scripts/build-wasm.sh`, `scripts/build-map-web.sh`, `scripts/build-web.sh`,
 `tools/release/**`, `docs/media/legatum-teaser.mp4`, or `.github/workflows/deploy-web.yml`).
 Docs-only, skill, sim/analysis, and non-hosted test pushes to `master` intentionally create no deploy run, so they
-neither rebuild an identical bundle nor cancel an in-flight deploy. When checking deploy health against a newer
+do not rebuild an identical bundle. A running deploy always finishes. A newer push waits for it, and only the newest
+waiting run is kept, so a `cancelled` run usually means a later one carries its commit. When checking deploy health against a newer
 `master` commit that has no run of its own, compare the last green deployed commit against the intervening diff
 (confirming no web-build input changed) or report it unverified rather than assuming a missing run is healthy; use
 `workflow_dispatch` whenever you need an explicit recovery or forced deploy.
