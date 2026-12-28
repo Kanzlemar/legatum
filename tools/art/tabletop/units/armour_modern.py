@@ -14,9 +14,8 @@ holds the published sizes with their sources, and every build is held to them.
 Large flat plates have a picture each (`Vehicle.plate`): `Sheet` lays them out, and paints each from its own place in space, so its
 seams, bolts, dirt, worn edges and soft shadows fit the shape. Small parts share worn pictures by their proportions (`SKINS`).
 
-Bones: stone, hull, turret, gun, one loose part, then the running ones: each kind of wheel in its place, and each shoe of the belt.
-Left and right share them. In one round of the `march` clip a road wheel turns once and each shoe goes on by `ROUND` shoes, to where
-the next one that looks like it lay. Shoes that stay behind the skirts all the way are left out.
+Bones: stone, hull, turret, gun, two loose parts, then the wheels of the left side, those of the right, and the two belts. The game turns
+the wheels and slides the belts' paint by the ground covered (`gait` in the manifest), so no clip does.
 """
 import argparse
 import hashlib
@@ -40,7 +39,7 @@ SIZE = (1024, 1024)
 QUALITY = 88
 UP = np.eye(3)
 TAG = 2000.0  # a corner's place is its picture's number times this, plus the place on that picture in pixels
-STONE_BONE, HULL, TURRET, GUN, LOOSE, RUNNING = range(6)
+STONE_BONE, HULL, TURRET, GUN, LOOSE, OTHER, RUNNING = range(7)
 
 
 def rgb(*c):
@@ -174,24 +173,22 @@ def wheel_picture(look, tyre, holes, bolts, patch=True):
     return how
 
 
-def tread_picture(look, kind, shoes, rubber):
-    """The `shoes` that come round together: from outside with their pads, or their edge. One stretch of them is muddier."""
+def tread_picture(look, kind, rubber):
+    """A strip of belt, every link the same: from outside with its pads, their bevel, or the edge."""
     def how(X, Y, rng, free):
         h, w = X.shape
-        step = w / shoes
-        at = (X % step) / step - 0.5
-        c = np.tile(look["steel"] * (0.62 if kind == "base" else 0.92), (*X.shape, 1))
-        muddy = 0.5 + 0.5 * np.cos(X / w * math.tau)
-        c = mix(c, MUD, np.clip(0.12 + 0.75 * muddy ** 2 * (0.5 + noise(X.shape, 6, rng)), 0, 0.85))
-        c = mix(c, look["pale"], (1 - muddy) ** 4 * 0.12)
-        c = mix(c, SOOT, np.clip((np.abs(at) - 0.36) * 9, 0, 1) * 0.85)
+        X, Y = X[:, :LINK], Y[:, :LINK]
+        at = X / LINK - 0.5
+        c = np.tile(look["steel"] * (0.62 if kind == "bevel" else 0.92), (*X.shape, 1))
+        c = mix(c, MUD, np.clip(0.2 + 0.5 * noise(X.shape, 6, rng), 0, 0.7))
+        c = mix(c, SOOT, np.clip((np.abs(at) - 0.36) * 9, 0, 1) * 0.9)
         if kind == "tread":
-            c = mix(c, look["pale"], line((np.abs(at) - 0.28) * step, 0.5) * 0.4)
+            c = mix(c, look["pale"], line((np.abs(at) - 0.3) * LINK, 0.7) * 0.5)
             if not rubber:
-                c = mix(c, SOOT, np.maximum(line(Y - h / 2, 1.6), line(np.minimum(Y, h - Y) - h * 0.13, 0.8)) * 0.75)
+                c = mix(c, SOOT, np.maximum(line(Y - h / 2, 1.8), line(np.minimum(Y, h - Y) - h * 0.13, 0.9)) * 0.75)
         elif kind == "edge":
-            c = mix(c, look["pale"], line(np.hypot(at * step, Y - h / 2), h * 0.2) * 0.35)
-        return c
+            c = mix(c, look["pale"], line(np.hypot(at * LINK, Y - h / 2) - h * 0.2, 0.7) * 0.4)
+        return np.tile(c, (1, w // LINK, 1))
     return how
 
 
@@ -351,8 +348,8 @@ class Vehicle:
             self.put(two)
 
     # ---- running gear
-    def wheel(self, bone, r, y, z, x, wide, picture):
-        """One wheel on each side, its outer face at `x`."""
+    def wheel(self, bones, r, y, z, x, wide, picture):
+        """One wheel on each side, its outer face at `x`, each on a bone of its own."""
         sides = (9, 14, 20)[self.fine]
         w = self.sheet.size[self.sheet.names[picture]][0]
         k, big = self.k, r * self.k
@@ -365,21 +362,20 @@ class Vehicle:
         else:
             rings = [(1, -wide), (1, 0), (0.78, 0), (0.62, -0.09), (0.27, 0.03), (0, 0.045)]
         s = lathe([(a * big, b * k) for a, b in rings], sides, uv=uv, crease=48, turn=0.2)
-        for flip in (False, True):
+        for flip, bone in zip((False, True), bones):
             one, two = Solid(), Solid()
             one.take(s, OUT, self.map((x, y, z)))
             two.take(one, mirror=flip)
             self.put(two, bone)
 
     def running(self, rounds, x0, x1, belt):
-        """Wheels as (y, z, radius, kind) and the belt drawn tight round them. `belt`: how many shoes, how many of them come round
-        together, how thick the band and the pad are, the pad's share of a shoe, and which places the skirts hide."""
+        """Wheels as (y, z, radius, kind) and the belt drawn tight round them, from `x0` to `x1`."""
+        count = len(rounds)
         with self.on(name="wheels"):
             for n, (y, z, r, kind) in enumerate(rounds):
                 # The belt hides the drive wheel's inner half, so all stand a little inside its edge.
-                self.wheel(RUNNING + n, r, y, z, x1 - 0.04, min(x1 - x0 - 0.06, 0.4), kind)
+                self.wheel((RUNNING + n, RUNNING + count + n), r, y, z, x1 - 0.04, min(x1 - x0 - 0.06, 0.4), kind)
         self.wheels = rounds
-        shoes, together, band, pad, share, covered = (belt[q] for q in ("shoes", "round", "band", "pad", "share", "covered"))
         a = np.linspace(0, math.tau, 2881)[:-1]
         way = np.stack([np.sin(a), -np.cos(a)], -1)
         c, r = np.array([q[:2] for q in rounds], float), np.array([q[2] for q in rounds], float)
@@ -389,71 +385,61 @@ class Vehicle:
         run = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(at, axis=0), axis=1))])
         keep = np.concatenate([[True], np.diff(run) > 1e-9])
         at, run = at[keep], run[keep]
+        shoes = belt["shoes"]
         pitch = run[-1] / shoes
-        self.belt = dict(length=run[-1], pitch=pitch, x=(x0, x1), **belt)
+        self.belt = dict(pitch=pitch, x=(x0, x1), **belt)
 
-        def ends(s):
-            return np.stack([np.interp(np.asarray(s) * pitch, run, at[:, q], period=run[-1]) for q in (0, 1)], -1)
-
-        def frame(s):
-            """A shoe's middle and its way along the belt, `s` shoes from the start."""
-            a, b = ends(s), ends(np.asarray(s) + 1)
-            d = b - a
-            return (a + b) / 2, d / np.linalg.norm(d, axis=-1, keepdims=True)
-        self.frame = frame
-        # In a round, shoe k goes back along the ground run to where shoe k - together lay.
-        self.shoes = [k for k in range(shoes) if not all(covered(*frame(k - q)[0]) for q in np.linspace(0, together, together * 2 + 1))]
-        step = 1 if self.fine else 2
-        done = set()
+        # Where each shoe ends: along the ground to the front, up, and back over the top.
+        ends = np.stack([np.interp(np.arange(shoes) * pitch, run, at[:, q], period=run[-1]) for q in (0, 1)], -1)
+        ahead = np.roll(ends, -1, 0) - ends
+        ahead /= np.linalg.norm(ahead, axis=1, keepdims=True)
+        mean = ahead + np.roll(ahead, 1, 0)
+        out = np.stack([mean[:, 1], -mean[:, 0]], -1) / np.linalg.norm(mean, axis=1, keepdims=True)
+        s, k = Solid(), 0
+        while k < shoes:
+            long = 1 if self.fine else 2
+            while long < STRIP and k + long < shoes and ahead[k:k + long + 1] @ ahead[k] @ np.ones(long + 1) > (long + 1) * 0.99999:
+                long += 1
+            long = min(long, shoes - k)
+            a, b = k, (k + long) % shoes
+            if not (belt["covered"](*ends[a]) and belt["covered"](*ends[b])):
+                self.stretch(s, ends[a], ends[b], out[a], out[b], long, x0, x1, belt["band"], belt["pad"])
+            k += long
         with self.on(name="belt"):
-            for n, k in enumerate(self.shoes):
-                if k in done:
-                    continue
-                far = step if step == 1 or k + 1 in self.shoes else 1
-                done |= set(range(k, k + far))
-                # One that only ever lies on the ground shows its side and nothing else.
-                lies = all(self.frame(q - g)[0][1] < 0.105 and abs(self.frame(q - g)[1][1]) < 0.02 for q in range(k, k + far) for g in range(together + 1))
-                self.shoe(RUNNING + len(rounds) + n, k, far, x0, x1, band, pad, share, together, lies)
+            for flip in (False, True):
+                two = Solid()
+                two.take(s, mirror=flip)
+                self.put(two, RUNNING + 2 * count + flip)
 
-    def shoe(self, bone, k, long, x0, x1, band, pad, share, together, lies):
-        p, q = self.frame(k)[0], self.frame(k + long - 1)[0]
-        d = self.frame(k)[1] + self.frame(k + long - 1)[1]
-        d = d / np.linalg.norm(d)
-        out, mid = np.array([d[1], -d[0]]), (p + q) / 2
-        half = np.linalg.norm(q - p) / 2 + self.belt["pitch"] / 2
-        s = Solid()
+    def stretch(self, s, a, b, u, w, long, x0, x1, band, pad):
+        """So many links of belt between two places, with the way out at each. Their paint begins at the same place of a link, so the
+        joints between stretches don't show, and it has a link to spare after them."""
+        top, bevel = band + pad, 0.022
 
-        def quad(q, uv, n):
-            q = self.map([(x, *(mid + d * a + out * h)) for x, a, h in q])
-            n = np.array([[x, *(d * a + out * h)] for x, a, h in ([n] * 4)])
+        def quad(name, p, n, v):
+            p = self.map(np.array(p, float))
+            n = np.array(n, float)
+            n /= np.linalg.norm(n, axis=1, keepdims=True)
+            wide, high = self.sheet.size[self.sheet.names[name]]
+            assert (0.5 + long + 1) * LINK < wide, "no link to spare for the paint that slides"
+            uv = self.sheet.at(name, (0.5 + np.array([0, 0, long, long])) * LINK, 0.8 + np.array([v[0], v[1], v[1], v[0]]) * (high - 1.6))
             for t in ([0, 1, 2], [0, 2, 3]):
-                if np.cross(q[t[1]] - q[t[0]], q[t[2]] - q[t[0]]) @ n[0] < 0:
+                if np.cross(p[t[1]] - p[t[0]], p[t[2]] - p[t[0]]) @ n[0] < 0:
                     t = t[::-1]
-                s.add([q[t]], [uv[t]], [n[t]], 40)
+                s.add([p[t]], [uv[t]], [n[t]], 40)
 
-        def spot(name, a, v):
-            """Along the picture by the shoe's number, across it by `v`."""
-            w, h = self.sheet.size[self.sheet.names[name]]
-            u = ((k % together) + 0.5 * long + np.asarray(a) * 0.5 * long) * w / together
-            return self.sheet.at(name, u % (w + 1e-9), 0.8 + np.asarray(v) * (h - 1.6))
-        e = half * 1.04
-        thick = band if self.fine else band + pad * 0.8
+        def at(x, h):
+            return [(x, *(a + u * h)), (x, *(b + w * h))]
+        fine, lies = self.fine, max(a[1], b[1]) < 0.105 and max(u[1], w[1]) < -0.99
+        x3 = x1 - bevel if fine else x1
         if not lies:
-            quad([(x0, -e, thick), (x1, -e, thick), (x1, e, thick), (x0, e, thick)], spot("base" if self.fine else "tread", np.array([-1, -1, 1, 1]), np.array([0, 1, 1, 0])), (0, 0, 1))
-        quad([(x1, -e, 0), (x1, -e, thick), (x1, e, thick), (x1, e, 0)], spot("edge", np.array([-1, -1, 1, 1]), np.array([0, 1, 1, 0])), (1, 0, 0))
-        if self.fine:
-            a, top, x2, x3 = half * share, band + pad, x0 + 0.01, x1 - 0.01
-            if not lies:
-                quad([(x2, -a * 0.8, top), (x3, -a * 0.8, top), (x3, a * 0.8, top), (x2, a * 0.8, top)],
-                     spot("tread", np.array([-1, -1, 1, 1]) * share * 0.8, np.array([0.02, 0.98, 0.98, 0.02])), (0, 0, 1))
-            for w in () if lies else (-1, 1):
-                quad([(x2, w * a, band), (x3, w * a, band), (x3, w * a * 0.8, top), (x2, w * a * 0.8, top)],
-                     spot("base", np.array([w, w, w, w]) * share, np.array([0, 1, 1, 0])), (0, w, 0.35))
-            quad([(x3, -a, band), (x3, -a * 0.8, top), (x3, a * 0.8, top), (x3, a, band)], spot("edge", np.array([-1, -1, 1, 1]) * share, np.array([0, 1, 1, 0])), (1, 0, 0.1))
-        for flip in (False, True):
-            two = Solid()
-            two.take(s, mirror=flip)
-            self.put(two, bone)
+            (p, q), (g, h) = at(x0, top), at(x3, top)
+            quad("tread", [p, g, h, q], [(0, *u), (0, *u), (0, *w), (0, *w)], (0, 1))
+        if fine:
+            (p, q), (g, h) = at(x3, top), at(x1, band)
+            quad("bevel", [p, g, h, q], [(1, *u), (1, *u), (1, *w), (1, *w)], (0, 1))
+        (p, q), (g, h) = at(x1, band if fine else top), at(x1, 0)
+        quad("edge", [p, g, h, q], [(1, 0, 0)] * 4, (0, 1))
 
 
 # ---------------------------------------------------------------- what is painted on a plate
@@ -506,8 +492,8 @@ def pictures(sheet):
     belt = BELTS[sheet.unit]
     sheet.add("wheel", 96, 96, wheel_picture(look, 0.8, 0, 10))
     sheet.add("drive", 96, 96, wheel_picture(look, 1.2, belt["teeth"], belt["teeth"], patch=False))
-    for kind, high in (("tread", 40), ("base", 24), ("edge", 10)):
-        sheet.add(kind, belt["round"] * 16, high, tread_picture(look, kind, belt["round"], belt["rubber"]))
+    for kind, high in (("tread", 48), ("bevel", 8), ("edge", 14)):
+        sheet.add(kind, (STRIP + 2) * LINK, high, tread_picture(look, kind, belt["rubber"]))
     sheet.add("gun", 128, 40, tube_picture(look, look["gun"]))
     sheet.add("pipe", 80, 34, tube_picture(look, look["tone"] * 1.05))
     sheet.add("roll", 80, 34, tube_picture(look, look["canvas"]))
@@ -563,7 +549,8 @@ def ringed(m, names, rings, marks, middle):
         for i in range(len(low) - 1):
             a, b, c, d = (np.array(q, float) for q in (low[i], low[i + 1], high[i + 1], high[i]))
             mid = (a + b + c + d) / 4
-            m.plate(f"{names}{row}{i}", [a, b, c, d], [mid[0], mid[1] - middle, 0.2 if row else -0.4], marks.get((row, i), ()), pair=True)
+            with m.on(name="shell"):
+                m.plate(f"{names}{row}{i}", [a, b, c, d], [mid[0], mid[1] - middle, 0.2 if row else -0.4], marks.get((row, i), ()), pair=True)
 
 
 def whip(m, at, high, base=0.035):
@@ -587,12 +574,12 @@ def rail(m, a, b, thick=0.03, skin="dark"):
 
 # The belts: how many shoes, how many come round together while a road wheel turns once, the drive wheel's teeth, the thickness
 # of band and pad and the pad's share of a shoe, and where the skirts hide a shoe (metres ahead of the tail, above the ground).
+# How many shoes a belt has, how thick its band and its pads are, and which places the skirts hide.
 BELTS = {
-    "main-battle-tank": dict(shoes=80, round=10, teeth=11, band=0.055, pad=0.045, share=0.8, rubber=False,
-                             covered=lambda y, z: z > 0.95 and 1.5 < y < 6.75),
-    "autonomous-armour": dict(shoes=77, round=11, teeth=12, band=0.035, pad=0.055, share=0.62, rubber=True,
-                              covered=lambda y, z: z > 0.8 and 0.6 < y < 4.95),
+    "main-battle-tank": dict(shoes=80, teeth=11, band=0.055, pad=0.045, rubber=False, covered=lambda y, z: z > 0.95 and 1.5 < y < 6.75),
+    "autonomous-armour": dict(shoes=77, teeth=12, band=0.035, pad=0.055, rubber=True, covered=lambda y, z: z > 0.8 and 0.6 < y < 4.95),
 }
+STRIP, LINK = 8, 24  # links that one stretch of a belt has at most, and pixels to a link
 
 
 def sides(m, low, mid, high):
@@ -661,6 +648,8 @@ def main_battle_tank(m):
             pane(m, "lamp", (0.28, 0.13), (side * 1.32, 7.305, 1.375), tilt)
             m.box((0.1, 0.24, 0.2), (side * 0.72, 7.55, 0.95), skin="dark")
             if fine:
+                for a, b in (((1.12, 1.3), (1.12, 1.52)), ((1.52, 1.28), (1.52, 1.52)), ((1.12, 1.52), (1.52, 1.52))):
+                    rail(m, (side * a[0], 7.36, a[1]), (side * b[0], 7.36, b[1]), 0.025)
                 m.tube([(0.1, 0), (0.1, 0.045), (0, 0.055)], 8, (side * 1.42, 5.25 if side > 0 else 1.2, 1.46 if side > 0 else hi), UP, "pipe")
     # Seven skirts a side, hung from hinges: the last one cut away round the drive wheel, the first drawn up to the guard.
     cuts = [0.98, 1.72, 2.58, 3.34, 4.1, 4.78, 5.67, 7.42]
@@ -702,13 +691,15 @@ def turret_of_the_tank(m):
         seam((-1.18, 1.95, 2.43), (1.18, 1.95, 2.43), 0.8, 0.5), seam((-1.2, 3.02, 2.43), (1.2, 3.02, 2.43), 0.8, 0.6)])
     m.tube([(1.08, 1.48), (1.08, 1.64)], sides(m, 12, 16, 24), (0, 3.85, 0), UP, "gun")
     # The two lids over the ammunition, which blow off to let a fire out.
-    with m.on(LOOSE, "lids"):
-        for side, name in ((1, "lidleft"), (-1, "lidright")):
-            x0, x1 = side * 0.03, side * 0.88
+    for side, name in ((1, "lidleft"), (-1, "lidright")):
+        x0, x1 = side * 0.03, side * 0.88
+        m.plate("hold", [(x0, 2.0, 2.433), (x1, 2.0, 2.433), (x1, 2.95, 2.433), (x0, 2.95, 2.433)], (0, 0, 1), shade=0.25)
+        with m.on(LOOSE if side > 0 else OTHER, "lids"):
             m.plate(name, [(x0, 2.0, 2.47), (x1, 2.0, 2.47), (x1, 2.95, 2.47), (x0, 2.95, 2.47)], (0, 0, 1), [
                 bolts((side * 0.09, 2.08, 2.47), (side * 0.82, 2.08, 2.47), 5), bolts((side * 0.09, 2.87, 2.47), (side * 0.82, 2.87, 2.47), 5)])
             for a, b in (((x0, 2.0), (x1, 2.0)), ((x1, 2.0), (x1, 2.95)), ((x0, 2.95), (x1, 2.95))):
                 m.plate("lidrim", [(*a, 2.42), (*b, 2.42), (*b, 2.47), (*a, 2.47)], (a[0] + b[0] - side * 0.91, a[1] + b[1] - 4.95, 0), shade=0.8)
+            m.plate("lidfoot", [(x0, 2.0, 2.42), (x1, 2.0, 2.42), (x1, 2.95, 2.42), (x0, 2.95, 2.42)], (0, 0, -1), shade=0.5)
 
     # The gun with its shield: a thick sleeve, the fume chest halfway, the sight collar at the muzzle.
     z = 1.892
@@ -772,6 +763,9 @@ def turret_of_the_tank(m):
         m.box((0.26, 0.6, 0.28), (side * 1.42, 2.0, 2.2), lean @ turned(0, 8), "canvas", (0.75, 0.88))
         for h in (1.98, 2.16, 2.34) if fine else (2.0, 2.3):
             rail(m, (side * 1.68, 4.08, h), (side * 1.6, 1.62, h + 0.08), 0.035 if fine else 0.05)
+        # The tow cable along the foot of the turret.
+        if fine:
+            rail(m, (side * 1.57, 5.0, 1.74), (side * 1.57, 3.0, 1.74), 0.04)
         for y in (4.08, 2.8, 1.62) if fine else (4.08, 1.62):
             rail(m, (side * (1.6 + 0.0325 * (y - 1.62)), y, 1.95 + (4.08 - y) * 0.03), (side * (1.6 + 0.0325 * (y - 1.62)), y, 2.38 + (4.08 - y) * 0.03), 0.035 if fine else 0.05)
     # The basket behind the bustle, full of rolls and packs.
@@ -836,8 +830,9 @@ def autonomous_armour(m):
         m.plate("tailfoot", [(-0.9, 0.05, 0.98), (0.9, 0.05, 0.98), (0.9, 0.55, 0.44), (-0.9, 0.55, 0.44)], (0, -1, -0.5))
         for side in (1, -1):
             # The cooling boxes on both sides of the engine.
-            m.box((0.62, 1.15, 0.17), (side * 0.98, 0.86, top + 0.08), top=(0.9, 0.95))
-            with m.on(name="louvre"):
+            with m.on(HULL if side > 0 else OTHER):
+                m.box((0.62, 1.15, 0.17), (side * 0.98, 0.86, top + 0.08), top=(0.9, 0.95))
+            with m.on(HULL if side > 0 else OTHER, "louvre"):
                 q = [(side * 0.72, 0.4, 1.592), (side * 1.24, 0.4, 1.592), (side * 1.24, 1.32, 1.592), (side * 0.72, 1.32, 1.592)]
                 m.plate(f"louvre{side}", q, (0, 0, 1), [panel([(side * 0.76, 0.46, 1.592), (side * 1.2, 1.26, 1.592)], 11)])
             # The lamp clusters and their little domes, and the rubber guards over the belts.
@@ -871,10 +866,11 @@ def turret_without_a_crew(m):
     waist = [(0.2, 4.2, 1.7), (0.92, 3.98, 1.7), (1.06, 3.75, 1.68), (1.06, 2.1, 1.68), (0.8, 1.72, 1.72), (0, 1.72, 1.72)]
     foot = [foot[0], foot[1], (0.92, 3.6, 1.52), *foot[2:]]
     roof = [(0.2, 3.62, 2.1), (0.74, 3.5, 2.1), (0.84, 3.35, 2.12), (0.84, 2.15, 2.12), (0.66, 1.86, 2.08), (0, 1.86, 2.08)]
+    foot, waist, roof = ([(x * 1.07 if x > 0.3 else x, y, z) for x, y, z in ring] for ring in (foot, waist, roof))
     ringed(m, "turret", [foot, waist, roof], {
         (1, 0): [bolts((0.28, 4.1, 1.78), (0.86, 3.9, 1.78), 4), bolts((0.28, 3.68, 2.04), (0.7, 3.56, 2.04), 3)],
         (1, 1): [seam((1.0, 3.86, 1.7), (0.8, 3.42, 2.1), 0.7, 0.4)],
-        (1, 2): [seam((1.06, 2.95, 1.68), (0.84, 2.95, 2.12)), bolts((1.04, 3.62, 1.74), (1.04, 2.2, 1.74), 7), bolts((0.86, 3.3, 2.07), (0.86, 2.2, 2.07), 6)],
+        (1, 2): [seam((1.134, 2.95, 1.68), (0.9, 2.95, 2.12)), bolts((1.11, 3.62, 1.74), (1.11, 2.2, 1.74), 7), bolts((0.92, 3.3, 2.07), (0.92, 2.2, 2.07), 6)],
         (1, 4): [panel([(0.12, 1.74, 1.98), (0.62, 1.84, 1.8)], 3, 0.4)]}, 3.0)
     whole = roof[1:-1]
     m.plate("roof", [roof[0]] + whole + [(-x, y, z) for x, y, z in reversed(whole)] + [(-0.2, 3.62, 2.1)], (0, 0, 1), [
@@ -905,10 +901,13 @@ def turret_without_a_crew(m):
     # Smoke tubes, four by four, on both cheeks.
     for side in (1, -1):
         turn = turned(2, -side * 34) @ turned(0, 14)
-        at = np.array([side * 1.06, 3.62, 1.92])
-        m.box((0.32, 0.26, 0.3), at, turn, "dark")
+        at = np.array([side * 1.1, 3.62, 1.92])
+        m.box((0.32, 0.12, 0.3), at + turn @ [0, -0.05, 0], turn, "hull")
         for i in range(4):
-            m.disc("bore", 0.062, sides(m, 4, 8, 12), at + turn @ [(i % 2 - 0.5) * 0.15, 0.134, (i // 2 - 0.5) * 0.14], turn @ AHEAD)
+            spot = at + turn @ [(i % 2 - 0.5) * 0.15, 0, (i // 2 - 0.5) * 0.14]
+            if fine:
+                m.tube([(0.066, 0), (0.066, 0.17)], sides(m, 5, 8, 12), spot, turn @ AHEAD, "gun")
+            m.disc("bore", 0.066, sides(m, 4, 8, 12), spot + turn @ [0, 0.17 if fine else 0.012, 0], turn @ AHEAD)
         if fine:
             m.box((0.05, 0.05, 0.06), (side * 0.7, 3.25, 2.14), skin="dark")
             m.box((0.05, 0.05, 0.06), (side * 0.62, 2.0, 2.12), skin="dark")
@@ -947,6 +946,13 @@ def measured(m):
         "height over the sight": box.get("head", box["turret"])[1][2],
         "gun ahead of the hull": box["gun"][1][1] - max(b[1][1] for b in body),
         "gun height": next(np.concatenate(s.p).reshape(-1, 3)[:, 2].mean() / m.k for _, n, s in reversed(m.solids) if n == "gun" and len(s.p) and np.ptp(np.concatenate(s.p).reshape(-1, 3)[:, 1]) < 0.01),
+        "turret front, from the tail": box["shell"][1][1],
+        "turret rear, from the tail": box["shell"][0][1],
+        "turret length": box["shell"][1][1] - box["shell"][0][1],
+        "turret width": box["shell"][1][0] - box["shell"][0][0],
+        "turret and its lockers, width": box["turret"][1][0] - box["turret"][0][0],
+        "turret's middle, from the tail": (box["shell"][1][1] + box["shell"][0][1]) / 2,
+        "barrel": box["gun"][1][1] - box["gun"][0][1],
         "width over the tracks": box["belt"][1][0] - box["belt"][0][0],
         "track width": m.belt["x"][1] - m.belt["x"][0],
         "wheels touching the ground, first to last": road[-1] - road[0],
@@ -962,7 +968,8 @@ def held(name, m):
     listed = json.loads((HERE / "armour_modern-parts.json").read_text())[name]["sizes"]
     has, wrong = measured(m), []
     for part, row in listed.items():
-        off = has[part] / row["real"] - 1
+        # A place is off by its share of the hull's length, a size by its share of itself.
+        off = (has[part] - row["real"]) / (listed["hull length"]["real"] if "from the tail" in part else row["real"])
         print(f"  {part}: {has[part]:.3f}, real {row['real']} ({off:+.1%})")
         if abs(off) > 0.05:
             wrong.append(part)
@@ -971,7 +978,7 @@ def held(name, m):
 
 # ---------------------------------------------------------------- how it moves
 
-STRIKE, FALL = 30, 12  # rows; a round of the march has one for each shoe that comes round together
+STRIKE, FALL, MARCH = 34, 20, 12  # rows
 
 
 def moved(turn=UP, about=(0, 0, 0), by=(0, 0, 0)):
@@ -992,7 +999,7 @@ def smooth(x, a, b):
 
 def poses(name, m):
     """Row zero at rest, the shot, the loss, then a round of the belt. What runs stays on the ground while the hull rocks."""
-    k, belt, tank_ = m.k, m.belt, name == "main-battle-tank"
+    k, tank_ = m.k, name == "main-battle-tank"
     lift = np.array([0, 0, STONE])
 
     def at(p):
@@ -1000,15 +1007,16 @@ def poses(name, m):
     spring = at((0, 3.7 if tank_ else 2.9, 0.75))
     ring = at((0, 3.85 if tank_ else 3.0, 1.55))
     trunnion = at((0, 5.3 if tank_ else 3.7, 1.892 if tank_ else 1.83))
-    loose = at((0, 2.0, 2.44)) if tank_ else at((-0.42, 2.72, 2.2))
-    still = np.tile(np.eye(3, 4), (RUNNING + len(m.wheels) + len(m.shoes), 1, 1))
+    head, hinge = at((-0.42, 2.72, 2.2)), at((-1.29, 0.86, 1.42))
+    still = np.tile(np.eye(3, 4), (RUNNING + 2 * len(m.wheels) + 2, 1, 1))
 
-    def body(hull=UP, by=(0, 0, 0), traverse=0.0, raised=0.0, back=0.0, part=np.eye(3, 4)):
+    def body(hull=UP, by=(0, 0, 0), traverse=0.0, raised=0.0, back=0.0, part=np.eye(3, 4), other=np.eye(3, 4)):
         row = still.copy()
         row[HULL] = moved(hull, spring, by)
         row[TURRET] = after(row[HULL], moved(turned(2, traverse), ring))
         row[GUN] = after(row[TURRET], moved(turned(0, raised), trunnion, turned(0, raised) @ [0, -back, 0]))
         row[LOOSE] = after(row[TURRET], part)
+        row[OTHER] = after(row[TURRET if tank_ else HULL], other)
         return row
     rows = [still]
     # The shot, at 0.35 of a second. First the turret lays the gun: it swings on, a hair too far, and settles while the gun comes up.
@@ -1028,7 +1036,7 @@ def poses(name, m):
         nod *= 1 if nod > 0 else 0.4  # the guards lie close over the belts
         push = -rock * 0.16 * k * smooth(s, 0, 0.05) * (1 - smooth(s, 0.09, 0.5)) * 0.5
         row = body(turned(0, nod), (0, push, 0), lay, up, slide * kick,
-                   np.eye(3, 4) if tank_ else moved(turned(2, 14 * smooth(t, 0, 0.1) * (1 - smooth(t, 0.1, 0.24))), loose))
+                   np.eye(3, 4) if tank_ else moved(turned(2, 14 * smooth(t, 0, 0.1) * (1 - smooth(t, 0.1, 0.24))), head))
         rows.append(row)
     # The loss: it leaps on its springs and comes down on its tail and one side, and the gun drops. The tank's ammunition burns
     # up through the two lids, which fly off; the other's sight is knocked round.
@@ -1038,29 +1046,23 @@ def poses(name, m):
         sink = smooth(t, 0.22, 0.5)
         shake = math.sin(math.tau * 3 * t) * math.exp(-t / 0.16) * 1.6
         hull = turned(1, 2.0 * sink + shake * 0.6) @ turned(0, 2.7 * sink + 1.8 * math.sin(math.pi * min(t / 0.3, 1)))
+        row = body(hull, (0, 0, jolt), 17 * smooth(t, 0.06, 0.6), -8.5 * smooth(t, 0.2, 0.55), 0,
+                   moved(turned(2, -75 * smooth(t, 0.05, 0.5)) @ turned(1, 24 * smooth(t, 0.1, 0.45)), head),
+                   moved(turned(1, 34 * smooth(t, 0, 0.12) - 9 * smooth(t, 0.12, 0.3)), hinge))
         if tank_:
-            # Up, over, and flat on the stone beside the wreck.
+            # Each up and to its own side, once over, and flat on the stone clear of the belt. The left one swings wider: the
+            # turret turns towards it.
             fly = min(t / 0.86, 1)
-            part = None
-            lids = moved(turned(0, 180 * fly) @ turned(2, 35 * fly), loose, np.array([2.75, 0.8, (9.5 * fly - 11.86 * fly * fly) if fly < 1 else -2.36]) * [fly, fly, 1] * k)
-        else:
-            part = moved(turned(2, -75 * smooth(t, 0.05, 0.5)) @ turned(1, 24 * smooth(t, 0.1, 0.45)), loose)
-        rows.append(body(hull, (0, 0, jolt), 17 * smooth(t, 0.06, 0.6), -8.5 * smooth(t, 0.2, 0.55), 0, np.eye(3, 4) if part is None else part))
-        if part is None:
-            rows[-1][LOOSE] = lids
-    # A round of the belt.
-    together = belt["round"]
-    for i in range(together):
-        s = i  # shoes gone by
-        row = still.copy()
-        for n, (y, z, r, kind) in enumerate(m.wheels):
-            full = math.tau * together / belt["teeth"] if kind == "drive" else math.tau
-            row[RUNNING + n] = moved(turned(0, -math.degrees(full * s / together)), at((0, y, z)))
-        for n, q in enumerate(m.shoes):
-            (a, d), (b, e) = m.frame(q), m.frame(q - s)
-            turn = turned(0, math.degrees(math.atan2(e[1], e[0]) - math.atan2(d[1], d[0])))
-            row[RUNNING + len(m.wheels) + n] = moved(turn, at((0, *a)), at((0, *b)) - at((0, *a)))
+            for bone, side in ((LOOSE, 1), (OTHER, -1)):
+                about = np.array([side * 0.455, 2.475, 2.42])
+                by = np.array([side * 2.1 * (1 - (1 - fly) ** (2.8 if side > 0 else 1.7)) + (0.35 * math.sin(math.pi * fly) if side > 0 else 0), 0.1 * fly, 10.0 * fly - 12.41 * fly * fly if fly < 1 else -2.41])
+                row[bone] = moved(turned(2, side * 24 * fly) @ turned(0, -360 * fly), at(about), by * k)
         rows.append(row)
+    # On the road the hull rides a little on its springs, and the gun stays level.
+    for i in range(MARCH):
+        a = math.tau * i / MARCH
+        nod = (0.4 if tank_ else 0.5) * math.sin(a)
+        rows.append(body(turned(0, nod), (0, 0, 0.012 * k * math.sin(2 * a)), raised=-nod))
     return np.array(rows).astype("<f4")
 
 
@@ -1074,7 +1076,7 @@ def make(name, sheet, fine, draft):
     bone = np.concatenate([np.full(len(q[0]), b) for b, q in found])
     p, uv, n, gloss = (np.concatenate(q) for q in zip(*(q for _, q in found)))
     if fine != WHOLE and not draft:
-        keep = tank.seen(p) | (bone >= RUNNING)
+        keep = tank.seen(p) | (bone >= LOOSE)
         p, uv, n, gloss, bone = (q[keep] for q in (p, uv, n, gloss, bone))
     m.faces = p + [0, 0, STONE], uv, n, gloss, bone
     return m
@@ -1129,7 +1131,6 @@ def build(name, draft=False):
     sheet.shared = set(sheet.names)
     near, far, whole = (make(name, sheet, fine, draft) for fine in (NEAR, FAR, WHOLE))
     held(name, near)
-    assert far.shoes == near.shoes
     sheet.lay()
 
     # The gun swings, so it leaves no shadow in the paint of what lies under it.
@@ -1148,13 +1149,18 @@ def build(name, draft=False):
         holds.append(h)
     p = np.concatenate(corners)["p"]
     moves = poses(name, near)
+    assert (moves[:, RUNNING:] == np.eye(3, 4)).all() and (moves[:, 0] == np.eye(3, 4)).all(), "a clip moves what the game turns, or the stone"
     files = {"mesh.i": b"".join(a.tobytes() for a in order), "mesh.v": b"".join(a.tobytes() for a in corners), "paint.webp": paint.getvalue(),
              "poses.f32": moves.tobytes(), "skin.v": b"".join(a.tobytes() for a in holds)}
-    together = near.belt["round"]
+    wheels = [{"bone": RUNNING + n + (len(near.wheels) if x < 0 else 0), "axle": np.round(near.map((x, y, z)) + [0, 0, STONE], 3).tolist(), "radius": round(r * near.k, 3)}
+              for x in np.array([1, -1]) * near.belt["x"][1] for n, (y, z, r, _) in enumerate(near.wheels)]
+    tracks = [{"bone": RUNNING + 2 * len(near.wheels) + n, "x": round(float(x * near.k), 3), "link": round(float(near.belt["pitch"] * near.k), 4), "ahead": [-LINK / SIZE[0], 0]}
+              for n, x in enumerate(np.array([1, -1]) * np.mean(near.belt["x"]))]
     list_ = {
         "format": 1, "base": {"high": 2.772, "radius": 20.0, "rest": -0.8}, "bones": moves.shape[1], "poses": len(moves),
         "clips": {"strike": {"first": 1, "count": STRIKE, "hit": 0.35, "seconds": 1.0}, "fall": {"first": 1 + STRIKE, "count": FALL, "seconds": 0.7},
-                  "march": {"first": 1 + STRIKE + FALL, "count": together, "loop": True, "stride": round(together * near.belt["pitch"] * near.k, 3)}},
+                  "march": {"first": 1 + STRIKE + FALL, "count": MARCH, "loop": True, "stride": 62.354}},
+        "gait": {"cycles": 1, "wheels": wheels, "tracks": tracks},
         "models": {name: {"high": round(float(p[:, 2].max()), 3), "levels": levels, "radius": round(float(np.hypot(p[:, 0], p[:, 1]).max()), 3)}},
         "paint": {"quality": QUALITY, "size": list(SIZE)}, "sha256": {f: hashlib.sha256(b).hexdigest() for f, b in files.items()}}
     files["manifest.json"] = json.dumps(list_, sort_keys=True).encode()
