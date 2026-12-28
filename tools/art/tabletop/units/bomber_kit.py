@@ -182,20 +182,20 @@ class Movement:
 
 # ---- the check against the real aircraft ----
 def check(frame, table):
-    """Every measure in the table, against the parts themselves, as a share of the length."""
-    long = np.subtract(*frame.box("fuselage")[::-1])[1]
+    """Every measure in the table, against the parts themselves, in feet. A size (span, long, high) may be off by a twentieth of
+    itself, a place by a twentieth of its distance or a four-hundredth of the length, whichever is more."""
     worst = 0
     for name, real in table["parts"].items():
         low, high = frame.box(name)
         found = dict(span=high[0] - low[0], long=high[1] - low[1], high=high[2] - low[2], front=table["origin"] - high[1], back=table["origin"] - low[1],
                      middle=(low[0] + high[0]) / 2, foot=low[2], top=high[2])
         for key, want in real.items():
-            off = abs(found[key] / long - want / table["length"])
-            allowed = 0.05 * max(abs(want) / table["length"], 0.05)
+            off = abs(found[key] - want)
+            allowed = 0.05 * max(abs(want), 0 if key in ("span", "long", "high") else 0.05 * table["length"])
             worst = max(worst, off / allowed)
             if off > allowed:
                 raise SystemExit(f"{name}.{key}: {found[key]:.2f} ft, not {want}")
-    print(f"true to its table: the worst part uses {worst:.0%} of its 5%")
+    print(f"true to its table: the worst part uses {worst:.0%} of what it may be off")
 
 
 # ---- the pack ----

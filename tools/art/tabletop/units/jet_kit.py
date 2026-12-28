@@ -201,8 +201,8 @@ def build(name, craft, paint, ground, clips, out):
 
 
 def measured(craft, parts, unit, nose):
-    """Each part's box as shares of the length, against the table of the real aircraft. Within a twentieth, or a two-hundredth of
-    the length for a small distance."""
+    """Each part's box as shares of the length, against the table of the real aircraft. A span may be off by a twentieth of itself,
+    a place by a twentieth of its distance or a two-hundredth of the length, whichever is more."""
     wrong = []
     for name, want in parts["parts"].items():
         p = np.concatenate(craft.named[name])
@@ -211,7 +211,7 @@ def measured(craft, parts, unit, nose):
                "low": low[2] / unit - parts["ground"], "high": high[2] / unit - parts["ground"]}
         for key, w in want.items():
             if key in got:
-                ok = abs(got[key] - w) <= max(0.05 * abs(w), 0.005)
+                ok = abs(got[key] - w) <= max(0.05 * abs(w), 0 if key == "span" else 0.005)
                 print(f"  {name:9}{key:6}{w:7.3f}{got[key]:7.3f}{'' if ok else '  WRONG'}")
                 wrong += [] if ok else [f"{name} {key}"]
     if wrong:
