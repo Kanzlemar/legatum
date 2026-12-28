@@ -459,8 +459,9 @@ class Figure:
         far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
         return self.grid(patch, np.array(rows), hang, paint, size, p[:, None], gloss, vs=far / far[-1] if vs is None else vs)
 
-    def shell(self, patch, rows, many, paint, hang=None, gloss=0, power=2.25, shape=None, vs=None, size=None, half=None, lift=None):
-        """A trunk round the spine from rows of (height, half width, ahead, behind). Column 0 is his back, the middle his front."""
+    def shell(self, patch, rows, many, paint, hang=None, gloss=0, power=2.25, shape=None, vs=None, size=None, half=None, lift=None, drop=4.2):
+        """A trunk round the spine from rows of (height, half width, ahead, behind). Column 0 is his back, the middle his front.
+        It goes wholly with his thighs from `drop` below his hips."""
         rows = np.asarray(rows, float)
         a = round_(many) if half is None else np.linspace(-half, half, many + 1)
         c, s = np.cos(a), np.sin(a)
@@ -476,7 +477,7 @@ class Figure:
             P = shape(P, a, rows[:, 0], mid)
         if lift is not None:
             P = lift(P)
-        shares = self.upright(P) if hang is None else hang
+        shares = self.upright(P, drop=drop) if hang is None else hang
         return self.grid(patch, P, shares, paint, size, mid[:, None], gloss, vs=vs)
 
     def spine(self, z):

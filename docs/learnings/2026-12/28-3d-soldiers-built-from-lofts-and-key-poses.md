@@ -17,6 +17,8 @@ and his strike and fall from key poses. `pikes.py` uses it for four units. Faces
 - **Then measure what the tool passes through.** The first cure put the stock through his chest. Bending over a bow does that: he keeps his
   back straight, squats, and the hook hangs on a strap. Counting where the stock's edges cut the triangles of hood, coat and legs, and
   letting a small random search move the poses, found a clear way in minutes that hours of posing by eye did not.
+  Count the **whole** tool against **everything**, at quarter rows too: with only the stock measured, the bow's limbs still cut his leg and
+  the shield, and the stirrup dipped into the stone. Count the legs against the skirt in the same run, or the cure moves the hole there.
 - **A bolt that waits in a belt case is not held.** In `idle.py` it goes with the parts that follow the body, not with the hand's.
 - **Polished plate needs a painted reflection.** Shaded grey reads as clay under the map's light. A light sky, a dark band at the horizon
   and a glint, chosen by the way the metal faces, make it steel.

@@ -898,13 +898,13 @@ def crossbowman():
         rows = np.array([(23.8, 3.72, 3.12, 2.97), (21.6, 4.05, 3.4, 3.4), (18.8, 4.5, 3.75, 3.75), (15.6, 4.85, 4.05, 4.0)])
         rows = rows if level < 2 else rows[[0, 3]]
         mid = fig.spine(rows[:, 0])[0]
-        lift = lambda P: fig.clear(P, mid, [(legs[s], round_leg) for s in "lr"], 0.35)
+        lift = lambda P: fig.clear(P, mid, [(legs[s], round_leg) for s in "lr"], 0.5)
 
         def flare(u, v):
             out = quilted(LINEN, 26, 0, 152)(u, v)
             out = mix(out, lit(rgb("5d4a30"), 0.7), line(u, 0.5, 0.004, 0.006) * step(v, 0.32, 0.4))
             return mix(out, lit(rgb(LINEN), 0.75), line(v, 0.965, 0.012, 0.012))
-        fig.shell("skirt", rows, many, flare, None, lift=lift, vs=(23.8 - rows[:, 0]) / 8.2)
+        fig.shell("skirt", rows, many, flare, None, lift=lift, drop=2.8, vs=(23.8 - rows[:, 0]) / 8.2)
         belt = [(24.3, 3.78, 3.2, 3.05), (24.2, 4.0, 3.42, 3.27), (23.3, 4.05, 3.47, 3.32), (23.2, 3.85, 3.27, 3.12)]
         fig.shell("belt", belt[1:3] if level else belt, (18, 12, 8)[level], leather("6a4226", 7, True, 0.42), None, 30)
         if level == 0:  # The claw that spans the bow.
@@ -993,7 +993,7 @@ def crossbowman():
         return fig.pose(k, hands, things, f"strike {t:.2f}")
 
     floor = STONE + 0.03 + 19.95
-    planted = catch * [1, 0, 0] + [-0.44, -2.32, STONE + 0.5]  # The stirrup's end. The tiller leans away from his chest.
+    planted = catch * [1, 0, 0] + [-1.10, -2.38, STONE + 0.5]  # The stirrup's end. The tiller leans away from his chest.
     along_nut, over = (nut - q) @ f, (nut - q) @ top
     longest = 19.8 - along_nut
     knee_r, knee_l, back_l = (-7, 1.8, 0), (5, 1.4, 0), (1.35, -1.75, 0)  # His knees go out past the bow.
@@ -1007,15 +1007,15 @@ def crossbowman():
     in_stirrup = (planted[0] + 5.85, planted[1] - 0.5, 0.65)
     low, high = squat(*LOW, longest - SLACK), squat(*HIGH, longest)
     # Up to his shoulder, and down in front of him: the ways the stock goes clear of his hood.
-    raised, lifted, laying = np.array([(-7.7, 6.6, 25.5), (-9.0, 4.5, 30.1), (-6.7, 0.2, 34.4)])
-    aim, down_, out = np.array([(-6.9, 1.8, 34.2), (-7.6, 3.0, 33.9), (-5.7, 9.2, 23.2)])
-    points = [(-0.18, 0.77, -0.67), (0.04, 1.12, -0.3)]
-    swing = {0.11: raised, 0.155: lifted, 0.20: laying, 0.27: aim, 0.35: aim, 0.37: aim + [-0.1, -0.8, 0.4], 0.42: down_, 0.48: out}
-    leave = (-7.9, 5.8, 5.0)
+    raised, lifted, laying = np.array([(-6.6, 5.3, 26.5), (-8.4, 3.5, 31), (-9, -2.8, 35.87)])
+    aim, down_, out = np.array([(-6.9, 1.8, 34.2), (-7.6, 3.0, 33.9), (-6, 10, 27.2)])
+    points = [(-0.35, 0.92, -0.53), (-0.18, 1.85, -0.06)]
+    swing = {0.11: raised, 0.155: lifted, 0.20: laying, 0.27: aim, 0.35: aim, 0.37: aim + [-0.1, -0.8, 0.4], 0.42: down_, 0.48: out, 0.52: (-3.9, 12.1, 18.4)}
+    leave = (-5.8, 3.6, 1.9)
     strike = {
-        "at": {0: q, **swing, 0.91: (-8.0, 3.2, floor + 0.9), 1: q},
-        "muzzle": {0: f, 0.11: points[0], 0.155: points[1], 0.20: (0.02, 1, -0.10), 0.28: (0, 1, 0), 0.35: (0, 1, 0), 0.37: (0, 1, 0.05), 0.42: (0, 1, -0.05), 0.90: (0.05, 0.1, -1), 1: f},
-        "groove": {0: top, 0.11: (0, 0.7, 0.7), 0.22: (0, 0, 1), 0.42: (0, 0, 1), 0.48: (-0.8, -0.1, 0.5), 0.88: (-1, -0.2, 0), 0.93: (-0.7, 0.8, 0), 1: top},
+        "at": {0: q, **swing, 0.88: (-10.9, 3.9, 23.9), 0.93: (-9.8, 4.6, floor + 1.2), 1: q},
+        "muzzle": {0: f, 0.11: points[0], 0.155: points[1], 0.20: (0.02, 1, -0.10), 0.28: (0, 1, 0), 0.35: (0, 1, 0), 0.37: (0, 1, 0.05), 0.42: (0, 1, -0.05), 0.48: (-0.29, 0.14, -0.46), 0.52: (-0.23, -0.26, -0.38), 0.88: (0.01, 0.26, -0.74), 1: f},
+        "groove": {0: top, 0.11: (0, 0.7, 0.7), 0.22: (0, 0, 1), 0.42: (0, 0, 1), 0.48: (-1.33, -0.62, -0.41), 0.88: (-1.73, 0.02, 0.1), 0.93: (-0.7, 0.8, 0), 1: top},
         "shift": {0: (0, 0, 0), 0.25: (0.2, -0.6, -0.4), 0.35: (0.2, -0.5, -0.4), 0.38: (0.1, -1.0, -0.5), 0.54: np.add(low, (0, 0, 0.5)), 0.585: low, 0.60: low, NOCKED: high, 0.79: np.subtract(high, (0, 1.6, 0.5)), 0.88: (0, -0.3, -0.4), 1: (0, 0, 0)},
         "hips": {0: (0, 0, 0), 0.25: (0, 0, 14), 0.38: (2, 0, 15), 0.55: (LOW[0], 0, 0), 0.60: (LOW[0], 0, 0), NOCKED: (HIGH[0], 0, 0), 0.79: (HIGH[0], 0, 0), 0.89: (0, 0, 0), 1: (0, 0, 0)},
         "waist": {0: (0, 0, 0), 0.25: (-3, 0, 12), 0.35: (-3, 0, 12), 0.38: (2, 0, 12), 0.55: (LOW[1], 0, 0), 0.60: (LOW[1], 0, 0), NOCKED: (HIGH[1], 0, 0), 0.79: (HIGH[1], 0, 0), 0.89: (-3, 0, 0), 1: (0, 0, 0)},
@@ -1037,12 +1037,12 @@ def crossbowman():
     for i, t in enumerate(times):
         v = at(fig.trunk({n: x[i] for n, x in tracks.items()}, fig.K)["pelvis"], catch) - planted
         reach = np.sqrt(v @ v - over**2)
-        up = (reach * v + over * np.linalg.norm(v) * perp(Y, unit(v))) / (v @ v)  # From the stirrup to the butt.
+        up = (reach * v + over * np.linalg.norm(v) * perp(Y + X * 0.07, unit(v))) / (v @ v)  # From the stirrup to the butt.
         strike["at"][t], strike["muzzle"][t], strike["groove"][t] = planted + up * 19.8, -up, v - reach * up
         pulled.append((reach - longest) / SLACK + 1)
     drawn = times, np.clip(pulled, 0, 1)
     strike["at"][0.83] = strike["at"][times[-1]] + leave  # Off the hook, and clear of his legs.
-    strike["muzzle"][0.83], strike["groove"][0.83] = strike["muzzle"][times[-1]], strike["groove"][times[-1]]
+    strike["muzzle"][0.83], strike["groove"][0.83] = (0.08, 0.02, -1.01), (-0.43, 1.04, -0.27)
     lost = max(abs(p - draw(t)) * SLACK for t, p in zip(times, pulled) if HOOKED - 0.02 < t <= NOCKED)  # From the row before he pulls.
     if lost > 0.1:
         raise SystemExit(f"the string leaves the claw by {lost:.2f}: " + " ".join(f"{p:.2f}" for p in pulled))
