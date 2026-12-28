@@ -511,7 +511,7 @@ def steer(k, much, lift, shift):
         row[14] = about(onto(goal - was, to - now) @ old[14][:, :3], elbow, now)
 
 
-def loose(k, bone, middle, way, go, speed, back):
+def loose(k, bone, middle, way, go, speed, back, reach=0):
     """A thing leaves the hand after row `go` along `way`, is out of sight, and grows in the hand again from row `back`."""
     rows = k.rows('strike')
     if not np.allclose(rows[:go + 1, bone], rows[:go + 1, WEAPON]):
@@ -520,8 +520,8 @@ def loose(k, bone, middle, way, go, speed, back):
     for i in range(go + 1, back + 4):
         if i <= go + 6:
             rows[i, bone] = np.c_[start[:, :3], start[:, 3] + unit(way) * speed * (i - go)]
-        elif i == go + 7:  # It vanishes where it is. Rows blend, so it must not come back to the hand in sight.
-            rows[i, bone] = np.c_[np.zeros((3, 3)), at(rows[i - 1, bone], middle)]
+        elif i == go + 7:  # It vanishes ahead of its tip, `reach` past `middle`. Rows blend, so no part may turn back in sight.
+            rows[i, bone] = np.c_[np.zeros((3, 3)), at(rows[i - 1, bone], middle) + unit(way) * max(speed, reach)]
         else:
             size = np.clip((i - back) / 4, 0, 1)
             m = rows[i, WEAPON].copy() if bone != WEAPON else k.kept[i]
@@ -690,7 +690,7 @@ def peltast():
     steer(k, lambda i: swell(i, 14, 21, 24, 34), 19, (.4, .8, 1.2))
     k.kept = k.rows('strike')[:, WEAPON].copy()
     go = 23
-    loose(k, WEAPON, k.J['hand_r'] + [0, 0, 1.4], k.kept[go][:, :3] @ way, go, 13, 50)
+    loose(k, WEAPON, k.J['hand_r'] + [0, 0, 1.4], k.kept[go][:, :3] @ way, go, 13, 50, 26)
     k.write()
 
 
