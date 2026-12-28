@@ -99,9 +99,13 @@ def is_valid_cache_entry(entry_dir):
     if not pkg_dir.is_dir() or not manifest_file.is_file():
         return False
     try:
-        expected = parse_manifest_map(manifest_file.read_text("utf-8"))
-    except OSError:
+        raw_text = manifest_file.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
         return False
+    # Align with shell `cmp` against `sha256sum`/`shasum -a 256`, which always terminates with `\n`.
+    if not raw_text or not raw_text.endswith("\n"):
+        return False
+    expected = parse_manifest_map(raw_text)
     if not expected:
         return False
     actual = hash_manifest_map(pkg_dir)
@@ -135,9 +139,9 @@ def validate_publish_paths(stage, dest):
 def publish_entry(stage_dir, dest_dir, *, pre_rename_hook=None, post_invalid_hook=None):
     """Atomically publish `stage_dir` to exact destination `dest_dir`.
 
-    Serializes validation and replacement per key with `fcntl.flock` on `<dest>.lock` (works
-    on both Linux and macOS), uses `os.rename(stage, dest)` so a concurrent publisher can
-    never nest `stage_dir` inside `dest_dir`, quarantines and replaces incomplete/corrupt
+    Serializes validation and replacement per key with `fcntl.flock` on `.publish-<dest>.lock`
+    (works on both Linux and macOS), uses `os.rename(stage, dest)` so a concurrent publisher
+    can never nest `stage_dir` inside `dest_dir`, quarantines and replaces incomplete/corrupt
     existing entries safely under the lock, and never deletes unrecognized `stage_dir` paths.
     """
     stage = pathlib.Path(stage_dir)

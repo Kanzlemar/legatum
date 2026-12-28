@@ -385,7 +385,13 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
     def test_publish_recovers_from_incomplete_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache_dir = pathlib.Path(tmp)
-            for case in ("empty_dir", "missing_manifest", "corrupt_manifest"):
+            for case in (
+                "empty_dir",
+                "missing_manifest",
+                "corrupt_manifest",
+                "non_utf8_manifest",
+                "missing_trailing_newline",
+            ):
                 dest = cache_dir / f"engine-{case}"
                 dest.mkdir()
                 if case == "missing_manifest":
@@ -395,7 +401,17 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
                     (dest / "pkg").mkdir()
                     (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"actual")
                     (dest / "manifest").write_text("0" * 64 + "  ./legatum_bg.wasm\n", encoding="utf-8")
+                elif case == "non_utf8_manifest":
+                    (dest / "pkg").mkdir()
+                    (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"actual")
+                    (dest / "manifest").write_bytes(bytes([255]))
+                elif case == "missing_trailing_newline":
+                    (dest / "pkg").mkdir()
+                    (dest / "pkg" / "legatum_bg.wasm").write_bytes(b"actual")
+                    d = wasm_cache_key.hashlib.sha256(b"actual").hexdigest()
+                    (dest / "manifest").write_text(f"{d}  ./legatum_bg.wasm", encoding="utf-8")
 
+                self.assertFalse(wasm_cache_key.is_valid_cache_entry(dest))
                 stage = self._make_valid_stage(cache_dir, f".tmp-engine-{case}.xyz", b"good-payload")
                 res = wasm_cache_key.publish_entry(stage, dest)
                 self.assertEqual(res, "published")
