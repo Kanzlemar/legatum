@@ -621,16 +621,21 @@ def corinthian(level, sheet):
 
 
 def aspis_paint(u, v):
-    """Bone white in a bronze rim, with a turning wheel of red blades round a bronze boss: ornament, no city's sign."""
+    """Worn cream with a large red lambda, in a bronze rim, as in the game's own painting of him."""
     x, y = (u - .5) * 2, (.5 - v) * 2
     r, n = np.hypot(x, y), noise(33, u.shape, (12, 12)) * .6 + noise(34, u.shape, (40, 40)) * .4 - .5
-    out = tone((228, 212, 178), 1.0 + .2 * n + .08 * bump(np.hypot(x + .25, y - .3), 0, .4) - .18 * smooth(r, .5, .85))
-    turn = (np.arctan2(y, x) / (2 * np.pi) * 12 + 1.9 * r) % 1
-    blade = smooth(np.abs(turn - .5), .27, .24) * smooth(r, .17, .19) * smooth(r, .70, .68)
-    ring_ = smooth(np.abs(r - .765), .028, .018)
-    out = mix(out, tone(RED, .92 + .35 * n), np.maximum(blade, ring_) * (.93 + .5 * n))
-    out = mix(out, tone(BRONZE, 1.15 + .3 * n - 1.6 * r), smooth(r, .165, .15))
-    out = mix(out, tone(BRONZE, .45), .8 * bump(r, .165, .012))
+    out = tone((222, 206, 172), .98 + .26 * n + .08 * bump(np.hypot(x + .25, y - .3), 0, .4) - .2 * smooth(r, .5, .85))
+    size = 4 * u.shape[1]
+    im = Image.new('L', (size, size), 0)
+    d = ImageDraw.Draw(im)
+    lean = facing(0, 0, -7)[:2, :2]  # The shield hangs a little aslant on his arm, and the letter stands upright.
+    at = lambda q: tuple((lean @ q * [1, -1] * .5 + .5) * size)  # noqa: E731
+    for s, w in ((-1, .27), (1, .20)):  # A thin leg and a thick one, each on its foot.
+        d.polygon([at(q) for q in ((-.06 * s, .64), (.07 * s, .64), (.52 * s, -.46), ((.52 - w) * s, -.46))], fill=255)
+        d.polygon([at(q) for q in (((.44 - w) * s, -.45), (.60 * s, -.45), (.60 * s, -.54), ((.44 - w) * s, -.54))], fill=255)
+    m = np.asarray(im.resize(u.shape[::-1], Image.LANCZOS)) / 255.
+    worn = 1 - .45 * smooth(noise(35, u.shape, (56, 56)) * .6 + noise(36, u.shape, (14, 14)) * .4, .66, .8)
+    out = mix(out, tone(RED, .9 + .35 * n), m * worn)
     out = mix(out, tone(BRONZE, 1.1 + .3 * n + .3 * bump(r, .93, .03)), smooth(r, .855, .87))
     out = mix(out, tone(BRONZE, .45), .8 * bump(r, .86, .012))
     dots = np.hypot((np.arctan2(y, x) / (2 * np.pi) * 44) % 1 - .5, (r - .935) * 11)

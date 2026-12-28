@@ -22,3 +22,6 @@
   going through a thigh, the stone or a head in all five falls.
 - **Look at a cloak from behind, while he moves.** Its swing had the wrong sign and it hung through the skirt in most of the march. The builder now
   holds it off his back and legs row by row (`held_off`), and off the stone when he falls.
+- **The Hoplite's shield keeps its red lambda.** A review had it replaced, reading "Sparta wears a helmet, not the lambda" (`legatum-art`,
+  rulings of November) as a rule for the figure. That line is about faction crests. A 3D unit shows what its own 2D painting shows, and
+  `docs/design/art-review-2026-11-16.md` calls that lambda intentional. Look at the painting before changing an emblem.
