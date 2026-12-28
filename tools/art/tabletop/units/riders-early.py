@@ -797,7 +797,7 @@ def cut(m, gone):
 
 def joints(right, left):
     return {'r.upper': right.shoulder, 'r.fore': right.elbow, 'r.hand': right.wrist, 'grip': right.grip, 'axis': right.axis,
-            'l.upper': left.shoulder, 'l.fore': left.elbow, 'l.grip': left.grip, 'l.axis': left.axis}
+            'l.upper': left.shoulder, 'l.fore': left.elbow, 'l.grip': left.grip, 'l.axis': left.axis} | ({'faces': left.faces} if hasattr(left, 'faces') else {})
 
 
 SKIN = (204, 146, 106)
@@ -813,12 +813,67 @@ def belting(u, v):
 HORSE = set(range(1, 18))
 
 
+def ray(m, start, way):
+    """How far along `way` the part is from `start`: the nearest crossing, or infinity."""
+    t = m.v['p'][m.f].astype(float)
+    a, u, v = t[:, 0], t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    h = np.cross(way, v)
+    det = (u * h).sum(1)
+    det[np.abs(det) < 1e-9] = 1e9
+    s = start - a
+    q = np.cross(s, u)
+    i, j, far = (s * h).sum(1) / det, q @ way / det, (v * q).sum(1) / det
+    hit = (i >= 0) & (j >= 0) & (i + j <= 1) & (far > 0)
+    return far[hit].min() if hit.any() else np.inf
+
+
+def leather(u, v):
+    return np.array([104, 66, 42.]) * (.9 + .2 * grain(np.stack([u * 9, v * 40, 0 * u], -1), 1))[..., None]
+
+
+def carry(parts, arm, level, bone, box, way, middle, band, thick, low=0., bar=None, flat=1., room=-.06):
+    """Lay the shield against the forearm and fasten it: `way` is about where it faces, `middle` and `band` where along the arm its
+    middle and its strap are, `thick` the arm there, `low` how far it hangs. `bar` is the reach of a grip through the fist, if it has
+    one. `flat` takes depth out of a dished shield, whose rim would cut into the arm, and `room` stands it off. Shield, forearm and strap share one bone, so what touches here touches in every pose."""
+    m = next(m for m in parts if bones(m) == {bone} and size(m)[2] > 8)
+    at_, out, _ = disc(m)
+    fore = norm(arm.wrist - arm.elbow)
+    new = norm(np.asarray(way, float) - fore * (fore @ np.asarray(way, float)))
+
+    def frame(o):
+        up = norm(UP - o * (o @ UP))
+        return np.stack([o, np.cross(up, o), up], 1)
+    r = frame(new) @ frame(out).T
+    seat = arm.line([band])[0]
+    p = m.v['p'].astype(float) - at_
+    p = (p - (1 - flat) * (p @ out)[:, None] * out) @ r.T + arm.line([middle])[0] - low * UP + 20 * new
+    m.v['p'] = p
+    p += (thick + room - ray(m, seat, new)) * new
+    m.v['p'] = p
+    n = m.v['n'][:, :3].astype(float)
+    n = (n + (1 / flat - 1) * (n @ out)[:, None] * out) @ r.T
+    m.v['n'][:, :3] = np.rint(n / np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None] * 127)
+    side = norm(np.cross(fore, new))
+
+    def strap(points, wide, flat):
+        """A strap whose two ends go into the back of the shield."""
+        ends = [q + new * (ray(m, q, new) + .05) for q in (points[0], points[-1])]
+        line = [ends[0], *points, ends[1]]
+        assert all(np.isfinite(e).all() for e in ends), 'a strap misses the shield'
+        parts.append(tube(line, np.tile([wide, flat], (len(line), 1)), (6, 4, 3)[level], box, [[(bone, 1)]] * len(line), fore))
+    turns = np.radians(np.linspace(-90, 90, (7, 5, 3)[level]))
+    strap([seat + (thick + .1) * (np.sin(a) * side - np.cos(a) * new) for a in turns], .5, .13)
+    arm.faces = new
+    if bar:
+        strap([arm.grip + arm.axis * k for k in (-bar, -.8 * bar, .8 * bar, bar)], .24, .2)
+
+
 def dress_horseman(sheet, levels, line):
     """A sleeveless tunic with a belt and baldric, bare arms with bracers, and hands that close on spear and reins."""
     right = Arm(False, (-3.75, -1.85, 35.65), held_at(line, 36.6), line[1], (-.5, -.5, -1), 5.3, 4.9, .42)
     left = Arm(True, (3.4, -2.1, 35.65), (1.25, 5.1, 31.3), (-.2, .5, .85), (.55, -.5, -1), 5.3, 4.9, .2)
     room = Room((280, 1104, 720, 296), (1420, 776, 364, 624))
-    box = {'trunk': room(344, 200), 'belt': room(264, 40), 'arm': room(136, 200), 'fist': room(136, 136), 'thumb': room(72, 72), 'bracer': room(136, 64)}
+    box = {'trunk': room(344, 200), 'belt': room(264, 40), 'arm': room(136, 200), 'fist': room(136, 136), 'thumb': room(72, 72), 'bracer': room(136, 64), 'strap': room(40, 40)}
     rows = [(29.8, -.2, -1.6, 3.35, 2.45), (30.8, -.2, -1.65, 3.1, 2.25), (32.4, -.2, -1.7, 3.55, 2.45), (34.2, -.2, -1.7, 4.0, 2.6), (35.6, -.2, -1.75, 4.05, 2.4),
             (36.6, -.2, -1.85, 3.65, 1.95), (37.2, -.2, -1.95, 2.7, 1.65), (37.7, -.22, -1.95, 1.75, 1.45), (38.4, -.25, -1.85, 1.38, 1.35), (39.9, -.3, -1.6, 1.25, 1.3)]
 
@@ -844,6 +899,7 @@ def dress_horseman(sheet, levels, line):
     sheet.on(lambda m: {1, 2, 3} <= bones(m) <= HORSE, horse_face(sheet, np.array([1.36, 17.85, 30.45]), 10, 1.75, (112, 64, 38), (74, 50, 42), (.72, 3.45, -5.0)))
     padded(sheet, box['trunk'], spread(box['trunk'], tunic))
     padded(sheet, box['belt'], spread(box['belt'], belting))
+    padded(sheet, box['strap'], spread(box['strap'], leather))
     padded(sheet, box['arm'], spread(box['arm'], flesh(SKIN)))
     padded(sheet, box['fist'], spread(box['fist'], fingers(SKIN)))
     padded(sheet, box['thumb'], spread(box['thumb'], flesh(np.multiply(SKIN, .97))))
@@ -856,6 +912,7 @@ def dress_horseman(sheet, levels, line):
         parts += [trunk(level, [rows[i] for i in n], box['trunk'], 30.2, 32.6, (18, 19, 20), (18, 12, 8))]
         ring = [(-.2 + 3.5 * np.sin(a), -1.65 + 2.62 * np.cos(a)) for a in np.linspace(-np.pi, np.pi, (15, 11, 8)[level])]
         parts += [shape([[(x, y, z) for x, y in ring] for z in (30.35, 31.15)], box['belt'], 18, (-.2, -1.65, 30.7))]
+        carry(parts, left, level, 22, box['strap'], (.93, -.3, -.15), 1.12, 1.3, 1.12, flat=.5, room=.55)
         for arm, held in ((right, (19, 25, 26, 27)), (left, (19, 21, 22, 22))):
             marks, radii = ringed(BARE, level)
             sides = (9, 7, 5)[level]
@@ -1005,11 +1062,11 @@ def dress_knight(sheet, levels, line):
     shield = next(m for m in parts if bones(m) == {21} and size(m)[2] > 8)
     middle, out, _ = disc(shield)
     right = Arm(False, (-3.75, .1, 35.75), held_at(line, 34.6), line[1], (-.7, -.8, -1), 5.4, 5.1, .46)
-    left = Arm(True, (3.75, -1.0, 35.75), middle - out * 1.05 + (0, .9, .4), (0, -.1, 1), (.5, -.9, -.8), 5.4, 5.1, .22)
+    left = Arm(True, (3.75, -1.0, 35.75), (4.1, 4.6, 31.6), (.1, -.1, 1), (.75, -.8, -.9), 5.4, 5.1, .22)
     room = Room((404, 1040, 604, 360), (1420, 776, 364, 624))
     box = {'trunk': room(344, 248), 'sleeve': room(168, 232), 'fist': room(136, 136), 'thumb': room(72, 72), 'collar': room(200, 72), 'cloak': room(264, 232), 'belt': room(264, 40), 'rein': room(40, 40)}
     rows = [(28.9, 0, -.2, 3.15, 2.35), (30.1, 0, -.2, 2.95, 2.2), (31.8, 0, -.2, 3.35, 2.4), (33.6, 0, -.2, 3.8, 2.55), (35.2, 0, -.25, 3.95, 2.4),
-            (36.3, 0, -.35, 3.6, 2.0), (37.0, 0, -.4, 2.6, 1.7), (37.5, 0, -.35, 1.75, 1.5), (38.4, 0, -.2, 1.45, 1.4)]
+            (36.2, 0, -.35, 3.4, 1.85), (36.9, 0, -.4, 2.35, 1.6), (37.5, 0, -.35, 1.75, 1.5), (38.4, 0, -.2, 1.45, 1.4)]
     # The lion is the one on his shield: find it there by place.
     number = next(i for i, (l, m) in enumerate(sheet.names) if l == 0 and bones(m) == {21} and size(m)[2] > 8)
     here = (sheet.part == number) & ((sheet.n @ out) > .3)
@@ -1057,13 +1114,13 @@ def dress_knight(sheet, levels, line):
     padded(sheet, box['cloak'], spread(box['cloak'], lambda u, v: np.array([40, 57, 90.]) * (.86 + .26 * ease(v, .1, .5) * np.cos((u * 2 - 1) * 1.35 * 9.5 + .5 - 1.57)
            + .08 * grain(np.stack([u * 30, v * 5, 0 * u], -1), 1))[..., None]))
     padded(sheet, box['belt'], spread(box['belt'], belting))
-    padded(sheet, box['rein'], spread(box['rein'], lambda u, v: np.array([104, 66, 42.]) * (.9 + .2 * grain(np.stack([u * 9, v * 40, 0 * u], -1), 1))[..., None]))
+    padded(sheet, box['rein'], spread(box['rein'], leather))
     for level, parts in enumerate(levels):
         belts = lambda m: bones(m) == {17} and m.v['p'][:, 2].min() > 25 and size(m)[2] < 4  # noqa: E731
         drop(parts, lambda m: bones(m) & {20, 31} and 17 not in bones(m) and not (bones(m) == {31} and size(m)[2] < 2) or bones(m) <= {18, 19, 23} and not (bones(m) == {19} and size(m)[2] > 5) or belts(m))
         drop(parts, lambda m: len(m.f) < 4 and 0 not in bones(m))
         i = next(i for i, m in enumerate(parts) if 17 in bones(m) and bones(m) & {22, 25} and len(m.f) > 60)
-        parts[i] = cut(parts[i], lambda p, b: np.isin(b, [18, 19, 20, 23, 24]).any(1) | (p[..., 2].max(1) > 30.3))
+        parts[i] = cut(parts[i], lambda p, b: np.isin(b, [18, 19, 20, 21, 23, 24]).any(1) | (p[..., 2].max(1) > 30.3))
         n = range(9) if level < 2 else (0, 1, 3, 4, 5, 6, 8)
         parts += [trunk(level, [rows[k] for k in n], box['trunk'], 29.6, 32, (17, 18, 19), (18, 12, 8))]
         parts += [shape([[(3.12 * np.sin(a), -.2 + 2.42 * np.cos(a) + .15, z) for a in np.linspace(-np.pi, np.pi, (15, 11, 8)[level])] for z in (29.75, 30.6)], box['belt'], 17, (0, -.2, 30.2))]
@@ -1071,9 +1128,10 @@ def dress_knight(sheet, levels, line):
         parts.append(knotted(parts, level, box['rein']))
         ring = lambda z, r: [(.04 + r * np.sin(a), -.25 + 1.08 * r * np.cos(a), z) for a in np.linspace(-np.pi, np.pi, (13, 9, 6)[level])]  # noqa: E731
         parts += [shape([ring(38.6, 1.5), ring(37.6, 1.85), ring(36.7, 2.75)], box['collar'], 18, (0, -.2, 37), gloss=50)]
+        carry(parts, left, level, 21, box['rein'], (.93, .35, .05), 1.6, 1.3, 1.24, 1.2, 1.5)
         for arm, held in ((right, (18, 23, 24, 26)), (left, (18, 20, 21, 21))):
             marks, radii = ringed(MAIL, level)
-            radii = [min(r, 1.36 + .16 * m) if m < .5 else r for m, r in zip(marks, radii)]
+            radii = [min(r, 1.1 + .9 * m) if m < .5 else r for m, r in zip(marks, radii)]
             parts.append(arm.sleeve(marks, radii, (10, 7, 5)[level], box['sleeve'], held, [arm.shoulder + (1.0 * (-1 if arm.left else 1), 0, -.55)], 60, True))
             parts += arm.fist(level, held[2:], box['fist'], box['thumb'], 1.12)
     return joints(right, left)
@@ -1130,7 +1188,7 @@ def march(rig, t):
     return row.m
 
 
-POLES = {'horseman': ((-.5, -.5, -1), (.55, -.5, -1)), 'cataphract': ((-.6, -.7, -1), (.8, -.5, -1)), 'rider': ((-.7, -.8, -1), (.5, -.9, -.8))}
+POLES = {'horseman': ((-.5, -.5, -1), (.55, -.5, -1)), 'cataphract': ((-.6, -.7, -1), (.8, -.5, -1)), 'rider': ((-.7, -.8, -1), (.75, -.8, -.9))}
 
 
 def charge(row, t, depth=3.2):
@@ -1226,6 +1284,9 @@ def thrown(row, t, on):
     row.hang('r.calf', c([(0, (0, 0, 0)), (.4, (-12, 0, 0)), (.68, (12, 0, 0)), (1, (8, 0, 0))], t))
 
 
+SHIELD = {'horseman': (-3.5, -1.5, 5.5), 'rider': (-5.5, -8.5, 9.5)}  # Where the shield hand ends up from its standing place, by the chest.
+
+
 def fall(rig, t):
     c = R.curve
     row, _ = topple(rig, t)
@@ -1249,7 +1310,15 @@ def fall(rig, t):
         gone, row['weapon'] = row['weapon'].copy(), R.about(chest[:, :3], g, hand)
         row.right(chest[:, :3] @ np.array(POLES[rig.kind][0]))
         row['weapon'] = gone
+    if 'faces' in rig.J:  # The shield arm goes up past his head, clear of the horse, and the shield comes down flat over it.
+        reach_l = c([(0, (0, 0, 0)), (.12, (0, .5, 1)), (.36, (.6, .5, 4)), (.62, SHIELD[rig.kind]), (1, SHIELD[rig.kind])], t)
     row.left(R.at(chest, rig.J['l.grip'] + reach_l), chest[:, :3] @ np.array(POLES[rig.kind][1]))
+    if 'faces' in rig.J:
+        m, end = row['l.fore'], rig.J['l.fore']
+        way = norm(m[:, :3] @ (rig.J['l.grip'] - end))
+        now, up = (norm(v - way * (way @ v)) for v in (m[:, :3] @ rig.J['faces'], UP))
+        angle = np.arctan2(way @ np.cross(now, up), now @ up)
+        row['l.fore'] = R.about(R.turned(way * angle * R.smooth(t, .3, .62)) @ m[:, :3], end, R.at(m, end))
     row.reins(R.smooth(t, .1, .3))
     return row.m
 
@@ -1300,7 +1369,7 @@ def couch(rig, t):
     row.weapon(move + .9 * (R.at(row['chest'], rig.J['r.upper']) - rig.J['r.upper']), way)
     row.right(c([(0, (-.7, -.8, -1)), (.2, (-1, -.9, -.5)), (.45, (-1, -.9, -.5)), (.62, (-1, -.9, -.6)), (.9, (-.7, -.8, -1)), (1, (-.7, -.8, -1))], t))
     body = R.at(row['chest'], rig.J['l.grip']) - rig.J['l.grip']
-    row.left(rig.J['l.grip'] + .85 * body + c([(0, (0, 0, 0)), (.18, (-.8, .4, 1.4)), (.34, (-1.8, .5, 2.4)), (.43, (-1.4, -.8, 2.0)), (.7, (-.4, 0, .4)), (.9, (0, 0, 0)), (1, (0, 0, 0))], t), POLES['rider'][1])
+    row.left(rig.J['l.grip'] + .85 * body + c([(0, (0, 0, 0)), (.18, (-.2, .5, 1.2)), (.34, (-.6, .7, 2.1)), (.43, (-.5, -.5, 1.7)), (.7, (-.1, 0, .4)), (.9, (0, 0, 0)), (1, (0, 0, 0))], t), POLES['rider'][1])
     row.hang('cloak', (c([(0, 0), (.17, 3), (.35, -26), (.45, -14), (.55, -20), (.75, -3), (1, 0)], t), 0, 0))
     return row.m
 
