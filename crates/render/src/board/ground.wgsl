@@ -418,7 +418,8 @@ fn worn(ground: vec3f, p: vec2f, at: vec2f, ways: u32, scale: f32) -> vec3f {
     return mix(ground,pow(earth,vec3(2.2)),.86*max(trodden,.8*lane))*(1.-.24*ruts);
 }
 // The ground of a pillaged land work, burnt round what stood there and through its pen. The land shows through the char. Flames ran
-// out from it before the wind in tongues, and past them the grass is only singed.
+// out from it before the wind in tongues, and past them the grass is only singed. The char is nearly grey: a country's red or yellow
+// over a brown one makes it mud.
 fn burnt(ground: vec3f, p: vec2f, at: vec2f, ways: u32, scale: f32) -> vec3f {
     let yard = ways>>8u;
     if yard == 0u { return ground; }
@@ -435,15 +436,16 @@ fn burnt(ground: vec3f, p: vec2f, at: vec2f, ways: u32, scale: f32) -> vec3f {
     let tongues = grain(vec2(.94*p.x-.34*p.y,.3*(.34*p.x+.94*p.y)),.27,scale);
     let edge = far+7.*tongues+4.*grain(p,.12,scale)+2.*grain(p,.5,scale)+1.2*blades;
     let within = smoothstep(0.,1.5,inside);
-    let singed = (1.-smoothstep(5.,11.,edge))*within;
-    let black = (1.-smoothstep(3.,6.5,edge))*within;
+    let singed = (1.-smoothstep(6.5,12.5,edge))*within;
+    let black = (1.-smoothstep(4.5,8.,edge))*within;
     var c = sqrt(ground);
-    c = mix(c,c*vec3(.80,.72,.57),.8*singed);
-    let char_ = mix(c*vec3(.44,.42,.42),vec3(68.,59.,51.)/255.,.55)*(1.+.3*grain(p,.4,scale)+.25*grain(p,1.4,scale)+.16*blades);
+    let soot = .4*mix(vec3(dot(c,vec3(.3,.6,.1))),c,.3);
+    c = mix(c,c*vec3(.78,.72,.62),.8*singed);
+    let char_ = mix(soot,vec3(48.,44.,42.)/255.,.5)*(1.+.3*grain(p,.4,scale)+.25*grain(p,1.4,scale)+.16*blades);
     c = mix(c,char_,(.88+.5*min(grain(p.yx,.16,scale),.1))*black);
     // Pale ash has settled here and there.
     let ash = smoothstep(.12,.3,grain(p,.21,scale)+.35*grain(p,.8,scale))*black;
-    c = mix(c,vec3(142.,132.,120.)/255.,.3*ash);
+    c = mix(c,vec3(138.,132.,125.)/255.,.25*ash);
     return c*c;
 }
 // The ground of a town: beaten earth round the houses and along the lanes between them, or paving in later ages. It has no
