@@ -38,8 +38,8 @@ on:
 permissions:
   contents: read
 
-# A deploy takes 14 to 18 minutes and master can move every 10, so a newer push never cancels the running one:
-# it waits its turn, and GitHub keeps only the newest waiting run.
+# Merges can come faster than a deploy takes (typically 14 to 18 minutes), so a newer push never cancels the running
+# one. It waits, and GitHub keeps only the last run to start waiting.
 concurrency:
   group: deploy-web
   cancel-in-progress: false
