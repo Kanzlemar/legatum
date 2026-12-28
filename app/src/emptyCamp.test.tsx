@@ -26,7 +26,7 @@ function game({ guard = false, from, faction, kind, rite = false }: { guard?: bo
   if (faction) { fx.fixture.setup.players[0].faction = faction; fx.fixture.players[0].faction = faction; }
   if (kind) fx.fixture.units.find((u) => u.id === fx.campArcher)!.kind = kind;
   if (from) fx.fixture.units.find((u) => u.id === fx.campArcher)!.pos = from;
-  if (!rite) delete fx.fixture.barbarians!.camps[0].rite; // a wild camp: one your own team raised pays nothing
+  if (rite) fx.fixture.barbarians!.camps[0].rite = 0; // raised by your own team, so it pays nothing
   if (guard) fx.fixture.barbarians!.camps[0].guard = spawnUnit(fx.fixture, BARBARIAN, 'Spearman', fx.campAt, false).id;
   refreshVision(fx.fixture);
   const client = new FixtureClient();
@@ -117,4 +117,7 @@ it('the touch preview names the camp and says what clearing it gives, above Conf
 it('the hover line says nobody guards it, with the same reward', () => {
   const g = game();
   expect(emptyCampLine(g.view, g.campAt)).toBe('Nobody guards it. Move a military unit in for 50 Gold.');
+  // A Scout founds no city, so Rome's line leaves it out whichever unit is selected.
+  const rome = game({ faction: 'Rome', kind: 'Scout' });
+  expect(emptyCampLine(rome.view, rome.campAt)).toBe('Nobody guards it. Move in any military unit except a Scout to found a city there.');
 });

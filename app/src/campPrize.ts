@@ -30,5 +30,6 @@ export function campClearLine(view: PlayerView, camp: Hex, kind: UnitKind): stri
 /** The hover card's line for a camp in sight with nobody on it: "Nobody guards it. Move a military unit in for 50 Gold." */
 export function emptyCampLine(view: PlayerView, camp: Hex): string {
   const prize = campPrize(view, camp);
-  return `Nobody guards it. Move a military unit in ${prize === 'city' ? 'to found a city there' : prize ? `for ${prize}` : 'to clear it'}.`;
+  if (prize === 'city') return 'Nobody guards it. Move in any military unit except a Scout to found a city there.';
+  return `Nobody guards it. Move a military unit in ${prize ? `for ${prize}` : 'to clear it'}.`;
 }

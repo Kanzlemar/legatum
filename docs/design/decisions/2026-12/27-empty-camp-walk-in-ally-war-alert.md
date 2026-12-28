@@ -2,7 +2,7 @@
 
 Issue #3581, from a maintainer playtest as Germany. The maintainer approved both changes.
 
-**Empty camps.** Sending a ranged unit to an empty Barbarian camp moves it there, on every map and on touch. Arriving clears the camp and earns the Gold. Only the Ranged Attack order shoots an empty camp. On the iPhone app's native screens the orb aims only at units and cities (#3585). A camp with a defender is still shot at.
+**Empty camps.** Sending a ranged unit to an empty Barbarian camp moves it there, on every map and on touch. Arriving clears the camp and earns the Gold. Only the Ranged Attack order shoots an empty camp. On the iPhone app's native screens the orb never picks a camp as its first target (#3585). A camp with a defender is still shot at.
 
 **Why.** The shot destroyed the camp for no Gold, so the usual click gave the worse result. The maintainer said it "feels like an error". This narrows the 12 December rule that a tap with a ranged unit shoots whatever it can hit.
 
