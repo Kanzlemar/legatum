@@ -1,7 +1,7 @@
 """Rebuild the siege gear pack. Run from the repository root with Python, NumPy and Pillow.
 
-The first builder of this pack is not in the repository. The Bombard keeps its first shape, so the pack is read from a
-pinned commit and a second run changes nothing. The other four models and all the paint are made here.
+The first builder of this pack is not in the repository. All five models and the paint are made here. The first pack is
+read from a pinned commit for its outlines, which no model may outgrow, and for the rest of its manifest.
 parts.json beside this file holds the measured brief and the limits this script checks.
 """
 
@@ -19,7 +19,7 @@ PACK = Path("assets/tabletop/siege-gear")
 LIMITS = json.loads(Path(__file__).with_name("parts.json").read_text())["limits"]
 CORNER = np.dtype([("p", "<f4", 3), ("n", "i1", 4), ("uv", "<u2", 2), ("extra", "u1", 4)])
 SHEET = 512
-# Swatches in the corner of the sheet that the Siege Tower's old panels leave free: left, top, width, height.
+# Swatches on the sheet: left, top, width, height.
 SWATCH = {
     "oak": (2, 330, 26, 84),
     "pale": (32, 330, 26, 84),
@@ -31,6 +31,10 @@ SWATCH = {
     "ochre": (44, 420, 38, 88),
     "wheel": (86, 420, 36, 36),
     "wicker": (86, 460, 36, 48),
+    "bronze": (132, 330, 38, 84),
+    "gilt": (176, 330, 38, 40),
+    "bore": (176, 376, 38, 38),
+    "stone": (132, 420, 38, 38),
 }
 
 
@@ -41,24 +45,9 @@ def source(name):
 # ---- paint ----
 
 
-def paint(barrel):
-    """The old sheet with the Bombard's own texels recoloured, and new swatches. `barrel` marks the Bombard's texels."""
-    old = np.asarray(Image.open(io.BytesIO(source("paint.webp"))).convert("RGB")).astype(float)
-    # Everything no model uses any more is one plain brown, which also packs small.
-    sheet = np.full_like(old, (96, 68, 44))
-    sheet[barrel] = old[barrel]
-    r, g, b = sheet.transpose(2, 0, 1)
-    light = sheet.mean(2)
-    # The first paint is khaki with yellow bands. Bronze has nearly as much green as red. Gilt has far less blue.
-    metal = barrel & (g > 0.8 * r) & (r > 1.2 * b) & (light > 45)
-    gilt = metal & (r > 1.95 * b)
-    bronze = metal & ~gilt
-    tone = np.clip((light - 60) / 90, 0, 1)[..., None]
-    sheet[bronze] = ((1 - tone) * (34, 34, 25) + tone * (138, 130, 90))[bronze]
-    sheet[gilt] = ((1 - tone) * (140, 102, 48) + tone * (222, 182, 106))[gilt]
-    wood = barrel & ~metal & (r > 1.25 * b)
-    sheet[wood] = np.clip((sheet[wood] - 88) * 1.35 + (80, 75, 72), 12, 235)
-
+def paint():
+    """One plain brown sheet with the swatches on it."""
+    sheet = np.full((SHEET, SHEET, 3), (96, 68, 44), float)
     dice = np.random.Generator(np.random.PCG64(3519))
 
     def grain(name, colour, rough, lines):
@@ -75,6 +64,10 @@ def paint(barrel):
     grain("cord", (190, 174, 142), 0.03, 0.02)
     grain("rust", (110, 58, 42), 0.05, 0.05)
     grain("ochre", (146, 108, 66), 0.05, 0.05)
+    grain("bronze", (98, 96, 66), 0.05, 0.03)
+    grain("gilt", (232, 188, 104), 0.03, 0.03)
+    grain("bore", (14, 13, 12), 0.05, 0.0)
+    grain("stone", (196, 190, 176), 0.05, 0.0)
     grain("wicker", (112, 82, 50), 0.05, 0.0)
 
     def part(name):
@@ -191,154 +184,148 @@ class Model:
 
 def ladders(near):
     m = Model(24)
-    # Two ladders lean back on their props. The left one stands higher.
-    for x0, x1, foot, high, rungs in ((-4.5, -0.7, 2.6, 17.6, 6), (0.7, 4.0, 2.6, 15.2, 5)):
-        top = -3.9 if x0 < 0 else -2.6
-        at = lambda x, t: np.array((x, foot + t * (top - foot), 0.2 + t * (high - 0.2)))
-        for x in (x0, x1):
-            m.beam(at(x, 0), at(x, 1), 0.85, 0.85, "oak", side=(1, 0, 0))
+    thick = 0.7 if near else 0.95
+
+    def ladder(foot, head, across, wide, rungs):
+        """Two rails from `foot` to `head`, `wide` apart along `across`, and rungs with open ground between."""
+        foot, head, half = np.array(foot, float), np.array(head, float), np.array(across, float) * wide / 2
+        for s in (-1, 1):
+            m.beam(foot + s * half, head + s * half, thick, thick, "pale", side=across)
         for k in range(rungs):
-            t = (k + 1.0) / (rungs + 0.25)
-            m.beam(at(x0, t), at(x1, t), 0.8 if not near else 0.62, 0.8 if not near else 0.62, "pale", skip=("foot", "head"))
-        x = (x0 + x1) / 2 + (0.6 if x0 < 0 else 0)
-        m.beam(at(x, 5 / 6.25 if x0 < 0 else 4 / 5.25), (x, -4.0, 0.2), 0.85, 0.85, "dark", side=(1, 0, 0))
-        if near:
-            for x in (x0, x1):
-                for t in (0.3, 0.72, 0.95):
-                    m.beam(at(x, t - 0.02), at(x, t + 0.02), 1.15, 1.15, "cord", side=(1, 0, 0))
-    # A bar ties the two, and carries the wicker screen.
-    m.beam((-4.9, 0.8, 5.2), (4.5, 0.8, 5.2), 0.8, 0.8, "oak")
-    m.beam((-1.75, 3.3, 0.1), (-1.75, 2.7, 6.8), 4.6, 0.7, "wicker", side=(1, 0, 0))
-    if near:
-        for x in (-3.65, -1.75, 0.15):
-            m.beam((x, 3.3, 0.05), (x, 2.7, 7.3), 0.5, 0.9, "oak", side=(1, 0, 0))
+            at = foot + (k + 0.8) / (rungs + 0.1) * (head - foot)
+            m.beam(at - half, at + half, thick * 0.9, thick * 0.9, "pale", side=(0, 0, 1), skip=("foot", "head"))
+
+    # Two ladders lashed at right angles, so that one shows its face from any side.
+    ladder((-1.6, 3.05, 0.5), (-1.6, -3.3, 17.4), (1, 0, 0), 4.6, 5)
+    ladder((3.85, -1.4, 0.5), (0.2, -1.4, 13.6), (0, 1, 0), 4.2, 4)
+    # The low wicker screen.
+    m.beam((-1.6, 3.15, 0.1), (-1.6, 2.65, 3.4), 5.3, 0.8, "wicker", side=(1, 0, 0))
     return m.level()
-
-
-# Which hides are ochre: the course, the side and its half. The rest are rust.
-OCHRE = {(0, 0, 1), (0, 2, 0), (0, 3, 1), (1, 1, 0), (1, 2, 1), (1, 0, 0), (2, 3, 0), (2, 2, 0)}
 
 
 def siege_tower(near):
     m = Model(20)
-    foot, head, low, high = (-5.2, 4.2, 3.9), (-4.2, 3.0, 3.1), 2.2, 19.2
-    ring = lambda t: [
-        (a + t * (b - a), s * (foot[2] + t * (head[2] - foot[2])), low + t * (high - low))
-        for a, b, s in ((foot[0], head[0], -1), (foot[1], head[1], -1), (foot[1], head[1], 1), (foot[0], head[0], 1))
-    ]
-    # Three courses of hides that change colour round every corner and up every side.
-    steps = (0, 0.4, 0.7, 1)
-    for k in range(3):
-        a, b = np.array(ring(steps[k])), np.array(ring(steps[k + 1]))
-        middle = np.concatenate([a, b]).mean(0)
-        m.solids.append(np.concatenate([a, b]))
-        for e in range(4):
-            j, dark = (e + 1) % 4, e == 1 and k == 2
-            cut = (0.36, 0.62, 0.45)[(k + e) % 3]
-            ends = [[p[e], p[e] + cut * (p[j] - p[e]), p[j]] for p in (a, b)]
-            for half in range(2):
-                (p, q), (r, s) = ends[0][half : half + 2], ends[1][half : half + 2]
-                skin = "dark" if dark else "ochre" if (k, e, half) in OCHRE else "rust"
-                m.polygon([p, q, s, r], skin, middle, 0.55 if dark else 1)
-    # The fighting deck and its breastwork.
-    top = ring(1)
-    m.polygon(top, "oak", np.array((0, 0, 0)))
+    box = lambda x0, x1, y, z: [(x0, -y, z), (x1, -y, z), (x1, y, z), (x0, y, z)]
+    # A slender body of rust hides, with one broad ochre course.
+    m.solid([box(-4.25, 3.25, 3.25, 3.9), box(-3.9, 2.9, 2.9, 8.6)], "rust", skip=("head",))
+    m.solid([box(-3.9, 2.9, 2.9, 8.6), box(-3.6, 2.6, 2.6, 13.4)], "ochre", skip=("foot", "head"))
+    m.solid([box(-3.6, 2.6, 2.6, 13.4), box(-3.4, 2.4, 2.4, 18.4)], "rust", skip=("foot", "head"))
+    # A pale fighting deck, wider than the body, with a merlon on every corner and dark between.
+    m.solid([box(-4.5, 3.5, 3.6, 18.2), box(-4.6, 3.6, 3.7, 20.2)], "pale", "dark")
+    for x in (-3.75, 2.75):
+        for y in (-2.85, 2.85):
+            m.solid([[(x + i * 0.85, y + j * 0.85, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for z in (20.0, 23.0)], "pale")
+    # Dark arrow slits on the long sides and the door over the bridge.
     for s in (-1, 1):
-        for x in ((-3.6, -0.6, 2.4) if near else (-3.4, 2.2)):
-            m.beam((x, s * 2.9, 18.6), (x, s * 2.9, 22.4), 1.6 if near else 2.2, 0.7, "pale", side=(1, 0, 0))
-        m.beam((-4.4, s * 3.0, 19.4), (3.3, s * 3.0, 19.4), 0.9, 1.1, "oak")
-    m.beam((-4.0, -3.2, 20.2), (-4.0, 3.2, 20.2), 0.8, 2.6, "pale", side=(1, 0, 0))
-    # The bridge, half raised, hinged under the dark door.
-    m.beam((2.9, 0, 14.6), (7.2, 0, 20.6), 4.2, 0.8, "pale")
-    m.beam((3.0, 0, 14.4), (4.0, 0, 14.4), 5.2, 1.0, "dark")
-    for s in (-1, 1):
-        m.beam((2.6, s * 2.4, 22.6), (7.0, s * 1.7, 20.5), 0.5, 0.5, "dark")
-        m.beam((2.6, s * 2.6, 18.8), (2.6, s * 2.6, 23.86), 0.9, 0.9, "oak", side=(1, 0, 0))
-    # The bed and its wheels.
-    m.beam((-6.0, 0, 2.4), (5.2, 0, 2.4), 7.0, 1.2, "oak")
-    m.wheels((-4.3, 3.5), 4.3, 2.1, near)
+        m.solid([[(x, s * y, z) for x, y in ((-1.2, 2.2), (0.2, 2.2), (0.2, 2.95), (-1.2, 2.95))] for z in (13.8, 17.2)], "dark")
+    m.solid([box(2.0, 2.85, 1.6, 13.4), box(2.0, 2.75, 1.6, 17.9)], "dark")
+    # The bridge, half raised.
+    m.beam((2.7, 0, 12.6), (7.15, 0, 17.6), 4.0, 0.9, "pale")
+    # A dark bed on the wheels, high enough for the foot of a town's Walls to pass below it.
+    m.beam((-5.4, 0, 3.9), (4.6, 0, 3.9), 6.4, 0.9, "dark")
+    m.wheels((-3.9, 3.0), 4.1, 2.0, near)
     if near:
-        for x0, x1 in ((foot[0], head[0]), (foot[1], head[1])):
-            for s in (-1, 1):
-                m.beam((x0, s * foot[2], low), (x1, s * head[2], high + 0.4), 0.55, 0.55, "oak", side=(1, 0, 0))
+        for s in (-1, 1):
+            m.beam((2.3, s * 2.3, 20.4), (6.9, s * 1.6, 17.5), 0.45, 0.45, "cord")
+            for x0, x1 in ((-4.2, -3.4), (3.2, 2.4)):
+                m.beam((x0, s * 3.2, 4.0), (x1, s * 2.4, 18.4), 0.5, 0.5, "oak", side=(1, 0, 0))
         for k in range(3):
-            p = np.array((3.6 + 1.2 * k, 0, 15.1 + 1.68 * k))
-            m.beam(p - (0, 2.0, 0), p + (0, 2.0, 0), 0.5, 0.5, "dark", side=(1, 0, 0))
+            p = np.array((3.6 + 1.2 * k, 0, 13.2 + 1.33 * k))
+            m.beam(p - (0, 1.9, 0), p + (0, 1.9, 0), 0.5, 0.5, "dark", side=(1, 0, 0))
     return m.level()
 
 
 def catapult(near):
     m = Model(16)
-    # A low bed on broad wheels.
+    # A low dark bed, open in the middle.
     for s in (-1, 1):
-        m.beam((-6.4, s * 2.6, 2.9), (6.0, s * 2.6, 2.9), 1.3, 1.5, "oak")
-        for x in (-1.9, 4.4):
-            m.beam((x, s * 2.6, 3.3), (x, s * 2.6, 9.2), 1.2, 1.3, "oak", skip=("foot",))
-        m.beam((-2.7, s * 2.6, 9.4), (5.2, s * 2.6, 9.4), 1.1, 1.2, "oak")
-        m.beam((-5.8, s * 2.6, 3.2), (-2.0, s * 2.6, 8.2), 0.9, 0.9, "oak", skip=("foot", "head"))
-    for x in (-5.6, 5.0):
-        m.beam((x, -3.0, 2.9), (x, 3.0, 2.9), 1.2, 1.2, "oak", side=(1, 0, 0), skip=("foot", "head"))
-    for x in (-1.9, 4.4):
-        m.beam((x, -2.6, 9.4), (x, 2.6, 9.4), 1.1, 1.2, "oak", side=(1, 0, 0), skip=("foot", "head"))
-    # Two springs of twisted rope, clear of each other from the side and from the end.
-    for x, y in ((-0.1, 1.35), (2.7, -1.35)):
-        m.rod((x, y, 3.6), (x, y, 10.6), 1.05, 8 if near else 5, "rope", "dark", skip=("foot",))
-    m.beam((1.35, -3.0, 3.6), (1.35, 3.0, 3.6), 4.2, 0.9, "dark", side=(1, 0, 0), skip=("foot", "head"))
-    # The arm, thrown up, and the pouch on its two cords.
-    tip = np.array((-7.3, 0, 17.3))
-    m.beam((1.9, 0, 6.4), tip, (1.7, 1.15), (1.7, 1.15), "pale")
+        m.beam((-5.6, s * 2.7, 3.7), (5.8, s * 2.7, 3.7), 1.2, 1.1, "dark")
+        m.beam((2.6, s * 2.7, 3.7), (2.6, s * 2.7, 9.4), 1.3, 1.5, "oak", skip=("foot",))
+        m.beam((5.4, s * 2.7, 3.8), (3.0, s * 2.7, 8.0), 1.0, 1.0, "oak", skip=("foot", "head"))
+        # A fat spring of pale rope on each side of the arm.
+        m.rod((1.7, s * 1.45, 3.7), (1.7, s * 1.45, 8.8), 0.95, 8 if near else 6, "rope", "dark", skip=("foot",))
+    for x in (-5.0, 5.2):
+        m.beam((x, -2.8, 3.7), (x, 2.8, 3.7), 1.2, 1.1, "dark", side=(1, 0, 0), skip=("foot", "head"))
+    m.beam((2.0, -2.8, 3.8), (2.0, 2.8, 3.8), 2.6, 1.0, "dark", side=(1, 0, 0), skip=("foot", "head"))
+    # The padded bar that stops the arm.
+    m.beam((2.6, -3.4, 9.6), (2.6, 3.4, 9.6), 1.7, 1.7, "pale", side=(1, 0, 0))
+    # A short thick arm and, hanging from it, a pouch that holds a pale round stone.
+    tip = np.array((-6.6, 0, 16.4))
+    m.beam((2.0, 0, 5.2), tip, (1.9, 1.5), (1.9, 1.5), "pale")
     for s in (-1, 1):
-        m.beam(tip, (-7.3 + 0.95 * s, 0, 11.9), 0.55 if near else 0.82, 0.45 if near else 0.82, "cord", skip=("foot", "head"))
-    pouch = lambda r, d, z: [(-7.3 + i * r, j * d, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-    m.solid([pouch(0.65, 0.5, 10.1), pouch(1.3, 0.62, 12.1)], "dark")
-    m.wheels((-4.7, 3.9), 3.85, 2.2, near, 0.1)
+        m.beam(tip, (-6.75 + 1.15 * s, 0, 12.2), 0.6 if near else 0.82, 0.6 if near else 0.82, "cord", skip=("foot", "head"))
+    cup = lambda r, d, z: [(-6.75 + i * r, j * d, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    m.solid([cup(0.8, 0.5, 9.8), cup(1.55, 0.8, 12.0)], "dark")
+    m.rod((-6.75, 0, 11.4), (-6.75, 0, 13.2), (1.15, 0.7), 6, "stone")
+    m.wheels((-4.3, 4.3), 3.9, 1.9, near, 0.1)
     if near:
-        # Iron at the joints, a windlass behind and its spokes.
-        for x in (-1.9, 4.4):
-            for s in (-1, 1):
-                m.beam((x - 0.8, s * 2.6, 9.4), (x + 0.8, s * 2.6, 9.4), 1.6, 1.7, "iron")
-        m.rod((5.7, -2.6, 4.6), (5.7, 2.6, 4.6), 0.55, 6, "dark")
         for s in (-1, 1):
-            m.beam((5.6, s * 2.7, 3.2), (5.6, s * 2.7, 5.2), 0.8, 0.5, "oak", side=(1, 0, 0))
-        way = (tip - (1.9, 0, 6.4)) / np.linalg.norm(tip - (1.9, 0, 6.4))
-        for t in (4.4, 9.6):
-            p = np.array((1.9, 0, 6.4)) + way * t
-            m.beam(p - way * 0.35, p + way * 0.35, 1.75, 1.75, "iron")
+            m.beam((2.6, s * 2.7, 8.2), (2.6, s * 2.7, 8.9), 1.6, 1.8, "iron", side=(1, 0, 0))
+        way = (tip - (2.0, 0, 5.2)) / np.linalg.norm(tip - (2.0, 0, 5.2))
+        for t in (6.6, 12.0):
+            p = np.array((2.0, 0, 5.2)) + way * t
+            m.beam(p - way * 0.35, p + way * 0.35, 2.0, 2.0, "iron")
     return m.level()
 
 
 def trebuchet(near):
     m = Model(16)
-    axle = 13.6
+    axle = 14.6
+    # Two dark trestles, wide open below.
     for s in (-1, 1):
-        m.beam((-5.3, s * 2.9, 1.7), (6.6, s * 2.9, 1.7), 1.0, 1.1, "oak")
-        for x in (-4.2, 3.0):
-            m.beam((x, s * 2.9, 1.9), (-0.5 + 0.06 * x, s * 1.6, axle + 0.7), 1.0, 1.05, "oak", skip=("foot",))
-        m.beam((-2.7, s * 2.5, 6.0), (1.6, s * 2.5, 6.0), 0.8, 0.8, "oak", skip=("foot", "head"))
-    for x in (-4.6, 5.9):
-        m.beam((x, -3.0, 1.7), (x, 3.0, 1.7), 1.0, 1.0, "oak", side=(1, 0, 0), skip=("foot", "head"))
-    m.beam((-0.5, -2.4, axle), (-0.5, 2.4, axle), 1.1, 1.1, "iron", side=(1, 0, 0))
-    # One long thin arm. The dark weight hangs from its short end, beyond the frame.
-    tip, butt = np.array((-7.3, 0, 23.5)), np.array((5.6, 0, 8.4))
-    m.beam(butt, (-0.5, 0, axle), 1.4, (1.5, 1.35), "pale", skip=("head",))
-    m.beam((-0.5, 0, axle), tip, (1.35, 0.95), (1.35, 0.95), "pale", skip=("foot",))
-    box = lambda x, y, z: [(5.6 + i * x, j * y, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-    m.solid([box(1.45, 1.7, 4.2), box(1.65, 1.9, 8.6)], "dark")
-    # The sling hangs long and narrow, and ends in its own small pouch.
+        m.beam((-5.2, s * 2.8, 1.5), (5.6, s * 2.8, 1.5), 1.0, 1.1, "dark")
+        for x in (-4.4, 3.2):
+            m.beam((x, s * 2.8, 1.7), (-0.6 + 0.08 * x, s * 1.5, axle + 0.6), 1.05, 1.1, "oak", skip=("foot",))
+    for x in (-4.7, 5.0):
+        m.beam((x, -2.9, 1.5), (x, 2.9, 1.5), 1.0, 1.0, "dark", side=(1, 0, 0), skip=("foot", "head"))
+    m.beam((-0.6, -2.3, axle), (-0.6, 2.3, axle), 1.2, 1.2, "iron", side=(1, 0, 0))
+    # One long pale arm and the great dark box on its short end.
+    tip, butt = np.array((-7.4, 0, 23.3)), np.array((4.9, 0, 8.6))
+    m.beam(butt, (-0.6, 0, axle), 1.7, 1.7, "pale", skip=("head",))
+    m.beam((-0.6, 0, axle), tip, (1.7, 1.15), (1.7, 1.15), "pale", skip=("foot",))
+    box = lambda x, y, z: [(5.3 + i * x, j * y, z) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    m.solid([box(1.7, 2.1, 4.0), box(1.9, 2.3, 9.0)], "iron")
+    # The long sling, with its own stone.
     for s in (-1, 1):
-        m.beam(tip, (-7.45 + 0.72 * s, 0, 11.2), 0.5 if near else 0.82, 0.4 if near else 0.82, "cord", skip=("foot", "head"))
-    m.beam((-8.35, 0, 10.6), (-6.55, 0, 10.6), 0.8, 1.4, "dark")
-    m.wheels((-4.0, 5.3), 3.8, 1.55, near, -0.1)
+        m.beam(tip, (-7.4 + 0.65 * s, 0, 10.6), 0.5 if near else 0.82, 0.5 if near else 0.82, "cord", skip=("foot", "head"))
+    m.rod((-7.4, 0, 9.2), (-7.4, 0, 11.2), (0.9, 1.15), 6, "stone")
+    m.wheels((-3.9, 4.4), 3.7, 1.3, near, -0.1)
     if near:
-        for z in (5.4, 7.4):
-            m.solid([box(1.68, 1.95, z), box(1.72, 1.98, z + 0.5)], "iron")
-        way = (tip - (-0.5, 0, axle)) / np.linalg.norm(tip - (-0.5, 0, axle))
-        for t in (2.2, 5.0, 7.8):
-            p = np.array((-0.5, 0, axle)) + way * t
-            m.beam(p - way * 0.3, p + way * 0.3, 1.45, 1.45, "iron")
         for s in (-1, 1):
-            m.beam((-4.0, s * 2.9, 2.1), (1.0, s * 2.3, 7.6), 0.5, 0.5, "oak", skip=("foot", "head"))
-        m.rod((-3.6, -2.7, 3.0), (-3.6, 2.7, 3.0), 0.6, 6, "dark")
+            m.beam((-2.9, s * 2.45, 6.0), (1.9, s * 2.45, 6.0), 0.6, 0.6, "oak", skip=("foot", "head"))
+        for z in (5.2, 7.4):
+            m.solid([box(1.86, 2.26, z), box(1.94, 2.32, z + 0.5)], "dark")
+        way = (tip - (-0.6, 0, axle)) / np.linalg.norm(tip - (-0.6, 0, axle))
+        for t in (2.4, 5.4, 8.4):
+            p = np.array((-0.6, 0, axle)) + way * t
+            m.beam(p - way * 0.3, p + way * 0.3, 1.7, 1.7, "iron")
+    return m.level()
+
+
+def bombard(near):
+    # Turned further than the first one, so that the mouth shows from the player's side.
+    m = Model(28)
+    sides = 12 if near else 8
+    way = np.array((13.0, 0, 3.2)) / np.linalg.norm((13.0, 0, 3.2))
+    along = lambda t: np.array((-6.2, 0, 5.4)) + way * t
+    # A narrow chamber, a wide barrel and a flared mouth, all bronze, with gilt at each step.
+    m.rod(along(-1.0), along(0.4), 0.9, 6, "gilt")
+    m.rod(along(0), along(5.0), 2.2, sides, "bronze")
+    m.rod(along(4.4), along(12.4), (2.9, 2.7), sides, "bronze")
+    m.rod(along(4.4), along(5.4), 3.15, sides, "gilt")
+    m.rod(along(11.6), along(13.1), (2.85, 3.3), sides, "gilt")
+    m.rod(along(12.7), along(13.2), 2.35, sides, "bore", skip=("foot",))
+    # A low dark bed that leaves the barrel clear.
+    for s in (-1, 1):
+        m.beam((-5.6, s * 1.9, 2.4), (3.4, s * 1.9, 2.9), 1.3, 2.0, "dark")
+    m.beam((-4.4, 0, 3.0), (-2.8, 0, 3.0), 4.6, 2.4, "dark")
+    m.beam((1.0, 0, 3.3), (2.8, 0, 3.3), 4.6, 3.2, "dark")
+    m.wheels((-4.0, 2.2), 3.3, 1.6, near)
+    if near:
+        m.rod(along(8.0), along(8.6), 2.8, sides, "gilt")
+        for s in (-1, 1):
+            m.rod(along(6.6), along(6.6) + (0, s * 3.4, 0), 0.6, 6, "bronze", skip=("foot",))
+            m.beam((-1.2, s * 1.9, 2.7), (-0.6, s * 1.9, 2.7), 1.5, 2.2, "iron")
     return m.level()
 
 
@@ -393,19 +380,9 @@ def main():
         b, m = level["indices"]
         return corners[a : a + n], indices[b : b + m].reshape(-1, 3)
 
-    # The Bombard's own texels, with a texel round them.
-    barrel = np.zeros((SHEET, SHEET), bool)
-    for v, f in (old("bombard", 0), old("bombard", 1)):
-        uv = v["uv"][f] / 65535 * SHEET
-        low, high = np.floor(uv.min(1) - 1).astype(int), np.ceil(uv.max(1) + 1).astype(int)
-        for (x, y), (z, w) in zip(low.clip(0), high):
-            barrel[y:w, x:z] = True
-    sheet = paint(barrel)
-    for x, y, w, h in SWATCH.values():
-        assert not barrel[y - 2 : y + h + 2, x - 2 : x + w + 2].any(), "a swatch lies on the Bombard's paint"
-
+    sheet = paint()
     out = {"mesh.v": bytearray(), "mesh.i": bytearray()}
-    build = {"ladders": ladders, "siege-tower": siege_tower, "catapult": catapult, "trebuchet": trebuchet}
+    build = {"ladders": ladders, "siege-tower": siege_tower, "catapult": catapult, "trebuchet": trebuchet, "bombard": bombard}
     for name, model in models.items():
         kept = [old(name, k)[0]["p"].copy() for k in (0, 1)]
         reach = np.min([outline(p) for p in kept], 0)

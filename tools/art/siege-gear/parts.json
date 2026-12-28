@@ -58,11 +58,11 @@
   "size_exception": "The models miss the usual 10% of the painting's size. A hex has no room for more beside its unit, so scale stays 1 and no model grows in plan by more than the build check's 0.01 units. Only the Ladders and the Catapult grow in height.",
   "smallest_telling_part_in_far_copy": 0.8,
   "parts": {
-    "ladders": "Two leaning ladders of unequal height, six and five pale rungs with clear gaps, two dark props, a wicker screen at the foot of the taller one.",
-    "siege-tower": "A tapering body of rust and ochre hides with no frame over them in the far copy, a breastwork of planks, a dark door with a half-raised bridge below it, four wheels.",
-    "catapult": "A low four-post frame on four broad wheels, two pale rope springs, a pale arm thrown up to the left, a dark pouch hanging on two cords.",
-    "trebuchet": "A tall frame of two A shapes, one long thin arm, a long narrow sling, a dark counterweight clear of the frame, four small wheels.",
-    "bombard": "The first shape. Green-brown bronze barrel, clearly lighter gilt bands, a dark bore, an oak bed on four wheels."
+    "ladders": "Two pale ladders of unequal height, lashed at right angles so that one shows its rungs from most sides, five and four rungs with open ground between, a low wicker screen.",
+    "siege-tower": "A slender body of rust hides with one ochre course, a wider pale deck with a merlon on each corner and dark between, dark slits, a half-raised pale bridge, a dark bed high enough for the foot of a town's Walls to pass below.",
+    "catapult": "A low dark open bed on four wheels, two posts at one end with a thick pale bar across them, two pale rope springs, a short thick pale arm, a dark pouch with a pale stone.",
+    "trebuchet": "A tall frame of two open A shapes, one long thin pale arm, a long narrow sling with a stone, a great dark iron box on the short end, four small wheels.",
+    "bombard": "A narrow chamber, a wide green-brown bronze barrel and a flared mouth with a black bore, bright gilt at each step, over a low dark bed that leaves the barrel clear."
   },
   "contrast": "At least 0.8 of the painting's spread of brightness inside the outline.",
   "limits": {
@@ -75,7 +75,8 @@
       "ladders": 18,
       "siege-tower": 23.87,
       "catapult": 18,
-      "trebuchet": 23.84
+      "trebuchet": 23.84,
+      "bombard": 12.64
     }
   }
 }
