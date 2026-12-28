@@ -2631,10 +2631,15 @@ mod tests {
             board
         };
         let pack = towns::pack(towns::look(1, 13));
-        let [late, early] = [["wonders", &pack], [&pack, "wonders"]].map(|p| open(&p, 3, 1));
-        let [late, early] = [&late, &early].map(|b| &b.towns[&40]);
+        let orders: [&[&str]; 3] = [&["wonders", &pack], &[&pack, "wonders"], &[&pack]];
+        let [late, early, alone] = orders.map(|p| open(p, 3, 1));
+        let [late, early, alone] = [&late, &early, &alone].map(|b| &b.towns[&40]);
         assert_eq!((&late.of, &late.plan), (&early.of, &early.plan));
-        assert_eq!(late.of.5, 1);
+        assert_eq!(
+            (late.of.5, alone.of.5),
+            (1, 1),
+            "also before the wonder is here"
+        );
         for (tier, walls) in (0..4).flat_map(|t| [(t, 0), (t, 1)]) {
             let own = towns::pack(towns::look(1, [1, 4, 8, 13][usize::from(tier)]));
             for packs in [&[][..], &[&own[..]]] {

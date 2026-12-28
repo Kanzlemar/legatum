@@ -58,9 +58,9 @@ fn size(population: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// How far a city goes from the middle of its hex: the smallest stays well inside, the largest is about one and a half hexes
-/// wide. Walls go round the houses, so they take a little more. Past [`MOST`] a city would meet the roads and the pieces of
-/// the hexes round it.
+/// The furthest a city goes from the middle of its hex: the smallest stays well inside, the largest goes past every side. Walls
+/// go round the houses, so they take a little more. Past [`MOST`] a city would meet the roads and the pieces of the hexes round
+/// it.
 pub fn reach(population: u32, walled: bool) -> f32 {
     let own = [[22., 29.], [28., 35.], [38., 44.], [47., MOST]];
     own[size(population)][usize::from(walled)]

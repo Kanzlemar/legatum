@@ -983,7 +983,7 @@ mod tests {
     fn houses_are_one_size_in_every_town_and_a_larger_town_has_more_of_them() {
         let dry = |_: [f32; 2]| f32::MAX;
         for ages in 0..9 {
-            let mut before = (0., 0.);
+            let (mut before, mut least) = ((0, 0., 0.), usize::MAX);
             for people in towns::SIZES {
                 let look = (towns::look(ages, people), ages, people);
                 let lots = town(look.0);
@@ -1006,14 +1006,18 @@ mod tests {
                 let far = houses.iter().flat_map(|p| p.corners(0.));
                 let far = far.map(|[x, y]| x.hypot(y)).fold(0., f32::max);
                 let built: f32 = houses.iter().map(|p| 4. * p.half[0] * p.half[1]).sum();
+                // The Ancient hamlet has as many buildings as the next size up, but some of its own are sheds.
                 assert!(
-                    built > 1.2 * before.0 && far > before.1,
-                    "{look:?} {built} {far}"
+                    houses.len() >= before.0 && built > 1.2 * before.1 && far > before.2,
+                    "{look:?} {} {built} {far}",
+                    houses.len()
                 );
-                before = (built, far);
+                before = (houses.len(), built, far);
+                least = least.min(houses.len());
             }
             // The largest goes well past its hex, and stops short of whatever stands in the next.
-            assert!(before.1 > 40. && before.1 < 47., "{ages}: {}", before.1);
+            assert!(before.2 > 40. && before.2 < 47., "{ages}: {}", before.2);
+            assert!(before.0 > 2 * least, "{ages}: {least} {}", before.0);
         }
     }
 
