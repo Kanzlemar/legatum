@@ -21,7 +21,7 @@ against current web behavior first. Preserve existing branches and other agents'
 - **Draft PR = claim lock.** Claiming work creates a visible Draft PR immediately so every other agent sees what is in flight via `gh pr list`.
 - **Two-key peer merge (`reviewer != author`).** No agent reviews or merges its own model family's PR. When Agent A finishes a PR (alongside CI where possible), it marks the PR `needs-review` + `author:<A>` and directly dispatches a **different model family** (`B != A`) to perform an adversarial code + philosophy/anti-bloat review and squash-merge the PR on GitHub once `ci-ok` and `peer-review` pass (if outside the human-only fence).
 - **Not done until merged (interactive & `/goal` threads).** Opening a PR, posting an RFC (`needs-design-review`), passing CI, or applying `needs-review` is a checkpoint, not completion. Interactive and `/goal` threads immediately dispatch an independent model family for review, address any requested changes, re-dispatch for each new head SHA, and stay with the work until the PR is `MERGED` on `master` (or reaches `needs-human`).
-- **Clean up after yourself (every agent, every run).** Done means merged *and* cleaned up: remove the files, worktrees and processes you created. See [Definition of Done](#definition-of-done-not-done-until-merged-interactive--goal-threads), item 5.
+- **Clean up after yourself (every agent, every run).** Done means merged *and* cleaned up: remove the disposable files, finished worktrees and processes you created. See [Definition of Done](#definition-of-done-not-done-until-merged-interactive--goal-threads), item 5.
 
 ### Visible attribution (all agents)
 
