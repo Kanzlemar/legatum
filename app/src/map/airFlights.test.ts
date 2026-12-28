@@ -7,7 +7,8 @@ import { aircraftPassProgress } from './combatFxDraw';
 import { HEX_SIZE } from './grid';
 import type { RenderInput } from './render';
 import type { Camera } from './view';
-import { POSE_WIDTH, unitPoser } from './unitPoses';
+import { POSE_WIDTH } from './poseWidth';
+import { unitPoser } from './unitPoses';
 
 // Seat 0's Jet Bomber (40) and Fighter (41) are based at (3,3), seat 2's Fighter (77) at (9,3).
 const W = 40, H = 30, AIR = 0x80000000;
