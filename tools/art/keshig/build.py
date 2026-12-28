@@ -232,19 +232,20 @@ SIDE = np.cross(ALONG, (0, 0, 1))
 SLACK = 6.3  # from full draw to where the string stands straight
 
 
-def rider(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, hand=None, look=0, arrow=1.0, hold=1.0):
+def rider(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, hand=None, look=0, arrow=1.0, hold=1.0, let=0.0):
     """The rider's bones against how he rests, at full draw.
 
     yaw turns chest and bow further left; lean tips him along the aim; lift raises the bow arm and
     spread swings it out from the chest; cant tips the bow's top to his right. `hand` is where the
-    right hand is when it has left the string by a share 1-hold, seen from the chest.
+    right hand is when it has left the string by a share 1-hold, seen from the chest. `let` is how
+    far the string ran forward without the hand.
     """
     chest = about((0, 0, 1), -yaw, SEAT) @ about(SIDE, -lean, SEAT)
     arm = about((0, 0, 1), -spread, S_L) @ about(SIDE, lift, S_L)
     # The forearm and bow tilt about the arrow, so the string keeps clear of the chest.
     bow = chest @ arm @ about(ALONG, -cant, G)
     nock = bow @ shift(slack * ALONG)
-    target = at(nock, N)
+    target = at(nock, N - let * ALONG)
     if hand is not None:
         target = hold * target + (1 - hold) * at(chest, hand)
     s = at(chest, S_R)
@@ -274,7 +275,7 @@ def rider(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, hand=None, look=0,
     return out
 
 
-REST = dict(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, look=0, arrow=1.0, hold=1.0)
+REST = dict(yaw=0, lean=0, lift=0, spread=0, cant=0, slack=0.0, look=0, arrow=1.0, hold=1.0, let=0.0)
 QUIVER_HAND = at(SEATED, np.array([-4.6, -3.6, 19.5]))
 FULL = dict(REST, yaw=-24, lean=3, cant=26, lift=3)
 KEYS = {
@@ -282,8 +283,8 @@ KEYS = {
     0.0: REST,
     0.13: FULL,
     0.345: dict(FULL, lean=4),
-    0.36: dict(FULL, lean=2, slack=SLACK, hold=0.75, arrow=0.0),
-    0.42: dict(FULL, lean=-1, slack=SLACK, hold=0.0, arrow=0.0, lift=1),
+    0.36: dict(FULL, lean=2, slack=SLACK, let=SLACK, hold=0.75, arrow=0.0),
+    0.42: dict(FULL, lean=-1, slack=SLACK, let=SLACK, hold=0.0, arrow=0.0, lift=1),
     0.56: dict(FULL, lean=2, slack=SLACK, hold=0.0, arrow=0.0, yaw=-14, lift=-12, cant=20),
     0.60: dict(FULL, lean=2, slack=SLACK, hold=0.0, arrow=0.15, yaw=-12, lift=-13, cant=18),
     0.76: dict(FULL, lean=1, slack=SLACK, hold=1.0, arrow=1.0, yaw=-8, lift=-12, cant=14),
@@ -291,7 +292,8 @@ KEYS = {
     0.97: REST,
     1.0: REST,
 }
-BACK_HAND = at(SEATED, np.array([-2.4, -7.5, 24.6]))
+# Beside his face, well out from the shoulder: nearer to it the arm folds shut and the elbow flips over.
+BACK_HAND = at(SEATED, np.array([-3.5, -2.0, 25.6]))
 
 
 def strike(share):
