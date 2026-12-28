@@ -16,3 +16,9 @@
   floors that climb more brought it to 24%. Lower passes still would hide 18%, but the range then falls apart into cones.
   So the ground now shows a line it hides (`hidden_line` in `ground.wgsl`), by following the line of sight on behind it. That has
   to look where the sight comes out of the ground as well as where it goes in again, or the far face of a crest leaves gaps.
+- **A search along the line of sight should cover only the stretch that can hold an answer.** `hidden_line` first asked the
+  small texture whether any border lay along the way, then walked all of it. The same reads also say where: from the first block
+  with a line to the last. On a board of ranges with a border every other hex, at five views, that left the picture as it was
+  (no pixel more than 3 of 255 apart).
+- **Time on a graphics chip that nobody else is using.** Starts of one program differed by up to 3 ms on a Mac that also drew
+  for other sessions, and by about 0.1 ms on a rented T4. The first cannot settle a limit of 1 ms, however many runs it takes.
