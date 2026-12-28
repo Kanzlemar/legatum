@@ -143,7 +143,11 @@ fn worked(v: vec4f, c: Corner, s: Stand) -> vec3f {
     return v;
 }
 // A place or a direction, counted from its foot, as the swell tips it. So small a turn needs no sines.
-fn tipped(p: vec3f, tip: vec2f) -> vec3f { return vec3(p.xy-tip*p.z,p.z+dot(tip,p.xy)); }
+// A true turn, but for its size: that grows evenly, by the length of (tip, 1).
+fn tipped(p: vec3f, tip: vec2f) -> vec3f {
+    let along = vec2(-tip.y,tip.x);
+    return vec3(p.xy-tip*p.z+along*dot(along,p.xy)/(1.+sqrt(1.+dot(tip,tip))),p.z+dot(tip,p.xy));
+}
 fn rides(p: vec3f, s: Stand) -> vec3f { return s.at.xyz+tipped(turned(p*s.at.w,s.turn),s.tip); }
 @vertex fn bending(c: Corner, h: Hold, s: Stand) -> Solid {
     let m = bent(h,s);

@@ -469,9 +469,12 @@ impl Flight {
     /// The discs of a piece that stands so. As much of each shows as is missing of its blades.
     pub fn discs(&self, id: u32, s: &Stand, seconds: f32) -> impl Iterator<Item = Disc> {
         let [east, south] = s.tip.map(|t| f32::from(t) / f32::from(i16::MAX));
+        // `tipped` in models.wgsl.
+        let grown = (1. + east * east + south * south).sqrt();
+        let [a, b, both] = [south * south, east * east, -east * south].map(|v| v / (1. + grown));
         let tipped = Mat4::from_cols(
-            vec3(1., 0., east).extend(0.),
-            vec3(0., 1., south).extend(0.),
+            vec3(1. + a, both, east).extend(0.),
+            vec3(both, 1. + b, south).extend(0.),
             vec3(-east, -south, 1.).extend(0.),
             glam::Vec4::W,
         );
@@ -867,7 +870,13 @@ mod tests {
                 let put = |p: Vec3| {
                     let p = Mat4::from_rotation_z(stand.turn).transform_vector3(p * stand.scale);
                     let up = p.z + tip[0] * p.x + tip[1] * p.y;
-                    vec3(p.x - tip[0] * p.z, p.y - tip[1] * p.z, up) + Vec3::from(stand.at)
+                    let grown = (1. + tip[0] * tip[0] + tip[1] * tip[1]).sqrt();
+                    let k = (tip[0] * p.y - tip[1] * p.x) / (1. + grown);
+                    let [x, y] = [
+                        p.x - tip[0] * p.z - tip[1] * k,
+                        p.y - tip[1] * p.z + tip[0] * k,
+                    ];
+                    vec3(x, y, up) + Vec3::from(stand.at)
                 };
                 let middle = put(vec3(0., 0., HELD));
                 assert!(middle.distance(vec3(100., 40., 62. + HELD)) < 0.02);
