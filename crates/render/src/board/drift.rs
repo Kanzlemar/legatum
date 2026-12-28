@@ -294,7 +294,7 @@ mod tests {
             assert_eq!([far, aside], [(vec![], 0), (vec![], 0)]);
         }
         // In a desert only the very highest carry any.
-        let threads = |land| blown(land, 1200).iter().map(|f| f.0.len()).sum::<usize>();
+        let threads = |land: &Land| blown(land, 1200).iter().map(|f| f.0.len()).sum::<usize>();
         let desert = threads(&peaks(Terrain::Desert, |_| true));
         assert!(desert * 5 < threads(&land), "{desert}");
     }
