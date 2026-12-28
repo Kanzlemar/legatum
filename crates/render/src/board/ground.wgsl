@@ -359,12 +359,11 @@ fn course(at: vec2f, hex: vec4u, wonder: u32, rough: f32, pixel: f32) -> Course 
 // The road over the ground: a pale bed of packed earth between dark banks, so that it can be told from grass, dry
 // ground and snow alike. Neither is ever too narrow to see. Near by, wheels have worn two tracks in it with a little
 // grass between them, and its banks are ragged. Where ways meet they widen into one trodden place. It draws in to fit
-// the gate of a walled town, and where it leads no further the grass takes it back.
-// `bed` is how much of the ground is road, `all_` the same with its banks.
-struct Road { color: vec3f, bed: f32, all_: f32 }
-fn roaded(ground: vec3f, p: vec2f, at: vec2f, hex: vec4u, wonder: u32, scale: f32) -> Road {
+// the gate of a walled town, and where it leads no further the grass takes it back. The last value is how much of the
+// ground is road.
+fn roaded(ground: vec3f, p: vec2f, at: vec2f, hex: vec4u, wonder: u32, scale: f32) -> vec4f {
     let bits = hex.w;
-    if (bits&63u) == 0u { return Road(ground,0.,0.); }
+    if (bits&63u) == 0u { return vec4(ground,0.); }
     let pixel = 1./scale;
     let open = (bits&TOWN) == 0u && wonder == 0u;
     let own = course(at,hex,wonder,4.*grain(p,.35,scale),pixel);
@@ -392,7 +391,7 @@ fn roaded(ground: vec3f, p: vec2f, at: vec2f, hex: vec4u, wonder: u32, scale: f3
     c = mix(c,mix(vec3(140.,135.,124.),vec3(196.,190.,176.),stone.z)/255.*(1.+.22*stone.y),.7*stone.x*(1.-rut));
     var beside = mix(ground,ground*vec3(.85,.72,.52),.7*dusty);
     beside = mix(beside,pow(vec3(92.,72.,46.)/255.*(1.+.3*grain(p,1.1,scale)),vec3(2.2)),.8*edge);
-    return Road(mix(beside,mix(pow(c,vec3(2.2)),ground,.4*crown),road),road,max(road,edge));
+    return vec4(mix(beside,mix(pow(c,vec3(2.2)),ground,.4*crown),road),road);
 }
 // Trodden earth under and round a land work, and a cart track from it to the road in the middle of the hex. Where no road
 // waits there, the track is lost in the grass.
@@ -846,17 +845,17 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
     // Burnt soil hides what was trodden.
     if (n.hex.x&BURNT) == 0u { base = worn(base,p,p-middle(hex),n.hex.w,scale); }
     let road = roaded(base,p,p-middle(hex),n.hex,wonder,scale);
-    base = road.color;
+    base = road.rgb;
     var river = River(base,vec3(0.),1e3,0.);
     if here.half_width > 0. {
         // It ends where it meets the sea.
-        river = rivered(base,p,here,road.bed,1.-smoothstep(.5,.9,wet),scale);
+        river = rivered(base,p,here,road.a,1.-smoothstep(.5,.9,wet),scale);
         base = river.color;
     }
     let sea = smoothstep(.62,.9,wet)*(1.-bare);
     var water = sea;
-    // A wonder's own ground is no beach, and a road along the shore lies on the sand.
-    if sea < 1. { base = beached(base,p,here,(1.-river.wet)*(1.-bare)*(1.-held)*(1.-road.all_),scale); }
+    // A wonder's own ground is no beach.
+    if sea < 1. { base = beached(base,p,here,(1.-river.wet)*(1.-bare)*(1.-held),scale); }
     if sea > 0. {
         // A river runs on past the shore and spreads out thin.
         let out = max(-here.inland,0.);
