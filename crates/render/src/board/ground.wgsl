@@ -46,6 +46,8 @@ const BUILT = 15u;
 const ULURU = 1u;
 const CANYON = 2u;
 const FUJI = 4u;
+const CAUSEWAY = 5u;
+const BAY = 7u;
 const REEF = 8u;
 
 // ---- where things are
@@ -755,13 +757,17 @@ fn land(p: vec2f, hex: vec2i, info: vec4u, lie: vec4f, scale: f32) -> vec3f {
 
 // The ground of a natural wonder has a paint of its own. It gives way to the land round it on a ragged line, before its
 // heights do at the hex's edge (`share` in wonders.rs).
-// A reef's covers the sea by its own share, wherever there is sea.
-fn wondered(ground: vec3f, at: vec2f, wonder: u32, scale: f32) -> vec3f {
+// A reef's and a bay's cover the sea by their own share, wherever there is sea.
+fn wonder_paint(at: vec2f, wonder: u32, scale: f32) -> vec4f {
     let level = max(log2(512./(72.*scale)),0.);
     let own = textureSampleLevel(wonders,clamped,at/72.+.5,wonder-1u,level);
     let out = max(abs(at.x),.5*abs(at.x)+.8660254*abs(at.y))/31.176915;
     let ragged = .16*max(grain(at,.1,scale),0.);
-    return mix(ground,own.rgb,own.a*(1.-smoothstep(.8,.99,out+ragged)));
+    return vec4(own.rgb,own.a*(1.-smoothstep(.8,.99,out+ragged)));
+}
+fn wondered(ground: vec3f, at: vec2f, wonder: u32, scale: f32) -> vec3f {
+    let own = wonder_paint(at,wonder,scale);
+    return mix(ground,own.rgb,own.a);
 }
 
 // The board's paint at one place, as the square root of its colour, then how much of it is water.
@@ -771,11 +777,19 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
     let hex = max(n.at,vec2(0));
     let here = shore_at(p);
     let wet = clamp(.7-here.inland/4.2,0.,1.);
-    let lie = lay_at(p,scale);
+    let wonder = n.hex.z>>4u;
+    var lie = lay_at(p,scale);
+    // The board counts a natural wonder as bare rock, for the borders (`natural` in land.rs). Where its paint thins out there is
+    // open ground under it.
+    if wonder != 0u { lie.w = 0.; }
     let bare = smoothstep(.06,.2,lie.w);
     var base = pow(land(p,hex,n.hex,lie,scale),vec3(2.2));
-    let wonder = n.hex.z>>4u;
-    if wonder != 0u && wonder != REEF && wonder != BUILT { base = wondered(base,p-middle(hex),wonder,scale); }
+    var held = 0.;
+    if wonder != 0u && wonder != BAY && wonder != REEF && wonder != BUILT {
+        let own = wonder_paint(p-middle(hex),wonder,scale);
+        base = mix(base,own.rgb,own.a);
+        held = own.a;
+    }
     // Burnt soil hides what was trodden.
     if (n.hex.x&BURNT) == 0u { base = worn(base,p,p-middle(hex),n.hex.w,scale); }
     let road = roaded(base,p,p-middle(hex),n.hex,wonder,scale);
@@ -787,13 +801,19 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
         base = river.color;
     }
     let sea = smoothstep(.62,.9,wet)*(1.-bare);
-    if sea < 1. { base = beached(base,p,here,(1.-river.wet)*(1.-bare),scale); }
+    var water = sea;
+    // A wonder's own ground is no beach.
+    if sea < 1. { base = beached(base,p,here,(1.-river.wet)*(1.-bare)*(1.-held),scale); }
     if sea > 0. {
         // A river runs on past the shore and spreads out thin.
         let out = max(-here.inland,0.);
         let mouth = (1.-smoothstep(-.3-1.6*out,.3+.4*out,river.far))*(1.-smoothstep(.5,8.,out));
         base = mix(base,mix(sea_at(p,here,scale),pow(river.water,vec3(2.2)),mouth),sea);
-        if wonder == REEF { base = mix(base,wondered(base,p-middle(hex),wonder,scale),sea); }
+        if wonder == REEF || wonder == BAY || wonder == CAUSEWAY {
+            base = mix(base,wondered(base,p-middle(hex),wonder,scale),sea);
+            // An isle or a headland in it is no water.
+            water *= 1.-smoothstep(.85,1.,textureSampleLevel(wonders,clamped,(p-middle(hex))/72.+.5,wonder-1u,0.).a);
+        }
     }
     // The line round each hex. Plain water shows it more than land does, so it is fainter there.
     base *= 1.-mix(.21,.10,sea)*(1.-river.wet)*(1.-smoothstep(.16,.42+.5*pixel,n.apart))*min(1.,.5*scale);
@@ -802,8 +822,9 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
     let past = washed(known)*(1.-.24*hatched(p,scale));
     let side = clamp(.5+n.apart*scale,0.,1.);
     let live = mix(f32((n.second.x&3u) == 2u),f32((n.hex.x&3u) == 2u),side);
-    // The sand the waves reach is marked as barely wet, so that a frame knows to look for them there.
-    return vec4(sqrt(mix(past,known,live)),max(max(sea,river.wet),.02*step(here.inland,3.6)));
+    // The sand the waves reach is marked as barely wet, so that a frame knows to look for them there. None reach a wonder's
+    // own ground.
+    return vec4(sqrt(mix(past,known,live)),max(max(water,river.wet),.02*step(here.inland,3.6)*step(held,.5)));
 }
 
 // ---- painted once: a page, its place on the sheet, its left and top on the map, its width there, its texels to a unit
@@ -981,7 +1002,9 @@ fn stored(p: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
         // No surf where a river runs out.
         let open = select(1.,smoothstep(1.,5.,from_river(here,half_river(here))),here.half_width > 0.);
         if here.inland < 3.6 && here.inland > -15.9 && open > 0. {
-            let surf = surf_at(p,here,live,zoom);
+            var surf = surf_at(p,here,live,zoom);
+            // It goes round a wonder's isles.
+            if (own.hex.z>>4u) != 0u { surf.x *= 1.-(1.-c.a)*smoothstep(.8,1.6,-here.inland); }
             let film = surf.y*(1.-c.a)*open;
             base = mix(base,base*.8+vec3(.10,.16,.15),.6*film);
             base *= 1.+.045*surf.z*open;
