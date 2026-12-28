@@ -49,6 +49,7 @@ const from = (reach: number, side: number, high: number, tail = false): ShotStar
 const SHOT_START: Partial<Record<UnitKind, ShotStart>> = {
   Crossbowman: from(24, 5, 32.5), Arquebusier: from(32, 1, 32), FieldCannon: from(24, 0, 14.5), Howitzer: from(27, 0, 25.5), Artillery: from(25, 0, 23),
   MainBattleTank: from(26, 0, 11.5), AutonomousArmour: from(20, 0, 13),
+  HunterKiller: from(11, 0, 21.3),
 };
 /** The point of the arrow on the Chariot: its archer stands behind the horses, on the right. */
 const CHARIOT_SHOT = from(-3, 4, 25);

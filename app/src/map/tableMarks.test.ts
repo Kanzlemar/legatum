@@ -102,8 +102,8 @@ describe('a unit\'s badge', () => {
 
   it.each([
     ['crossbowman', 'Crossbowman', 'Rome', true], ['arquebusier', 'Arquebusier', 'Rome', true], ['gun', 'FieldCannon', 'Rome', true], ['howitzer', 'Howitzer', 'Rome', true], ['artillery', 'Artillery', 'Rome', true],
-    ['main-battle-tank', 'MainBattleTank', 'Rome', true], ['autonomous-armour', 'AutonomousArmour', 'Rome', true],
-    ['chariot', 'Archer', 'Egypt', false], ['keshig', 'Cataphract', 'Mongols', false],
+    ['main-battle-tank', 'MainBattleTank', 'Rome', 3], ['autonomous-armour', 'AutonomousArmour', 'Rome', 3],
+    ['chariot', 'Archer', 'Egypt', false], ['keshig', 'Cataphract', 'Mongols', false], ['walker', 'HunterKiller', 'Rome', 3],
   ] as const)('lets a shot go from where the weapon is on the model: %s', (pack, kind, faction, barrel) => {
     const at = `../assets/tabletop/unit-${pack}/`, { bones, clips: { strike }, models } = JSON.parse(readFileSync(`${at}manifest.json`, 'utf8'));
     const mesh = readFileSync(`${at}mesh.v`), skin = readFileSync(`${at}skin.v`), poses = readFileSync(`${at}poses.f32`);
@@ -116,13 +116,17 @@ describe('a unit\'s badge', () => {
         const m = ((frame * bones + skin[k * 8 + j]!) * 12 + axis * 4) * 4, by = skin[k * 8 + 4 + j]! / 255 * share;
         if (by) to[axis]! += by * (from[0]! * poses.readFloatLE(m) + from[1]! * poses.readFloatLE(m + 4) + from[2]! * poses.readFloatLE(m + 8) + poses.readFloatLE(m + 12));
       }
-      return { ahead: to[1]!, right: -to[0]!, up: to[2]! };
+      return { ahead: to[1]!, right: -to[0]!, up: to[2]!, bone: skin[k * 8]! };
     });
     const v = view([{ pos: { q: 1, r: 1 }, kind }]), { reach, side, high } = shotStart(v, v.units[0], faction);
-    const off = (c: typeof corners[number]) => Math.hypot(c.ahead - reach, c.right - side, c.up - high);
-    const tip = barrel ? corners.filter((c) => c.up > 3).reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');
-    // The stone lies below 3, and a short barrel reaches no further than its rim. The two bows have no such end: there something of the model must be where the arrow starts.
-    expect(off(tip), `unit-${pack} has changed: ${barrel ? 'its weapon ends' : 'the nearest part of it is'} at from(${now}), and its row in tableMarks.ts says ${reach}, ${side}, ${high}`).toBeLessThan(barrel ? 3 : 2.5);
+    const off = (c: Omit<typeof corners[number], 'bone'>) => Math.hypot(c.ahead - reach, c.right - side, c.up - high);
+    // A number is the gun's bone, where the stone or the Hunter-Killer's feet reach as far as the gun: the middle of the muzzle's rim, where that bone ends.
+    const gun = corners.filter((c) => c.bone === barrel), end = Math.max(...gun.map((c) => c.ahead)), rim = gun.filter((c) => c.ahead > end - 0.2);
+    const middle = (of: (c: typeof corners[number]) => number) => (Math.max(...rim.map(of)) + Math.min(...rim.map(of))) / 2;
+    const tip = typeof barrel === 'number' ? { ahead: end, right: middle((c) => c.right), up: middle((c) => c.up) }
+      : barrel ? corners.reduce((a, b) => b.ahead > a.ahead ? b : a) : corners.reduce((a, b) => off(b) < off(a) ? b : a), now = [tip.ahead, tip.right, tip.up].map((n) => n.toFixed(1)).join(', ');
+    // The two bows have no such end: there something of the model must be where the arrow starts.
+    expect(off(tip), `unit-${pack} has changed: ${barrel ? 'its weapon ends' : 'the nearest part of it is'} at from(${now}), and its row in tableMarks.ts says ${reach}, ${side}, ${high}`).toBeLessThan(typeof barrel === 'number' ? 0.5 : barrel ? 3 : 2.5);
   });
 
   it('turns a weapon the way its piece faces, also where the piece stands beside the middle of its hex', () => {
