@@ -749,6 +749,10 @@ def tumbled(waist, stirrup, horse, t, land):
     return body, feet
 
 
+# His empty right hand, on the body: up and out of the way of what it held, then out for the ground above his head as he lies.
+FLUNG = [(0, (-6.5, 7, 40)), (.15, (-10.5, -3, 44)), (.42, (-9.5, 4, 42.5)), (.7, (-6.5, 4.5, 43)), (1, (-6.8, 3.6, 41.5))]
+
+
 def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-12., 21., .7), (-.75, .66, .02)), gone=.26):
     """A row of the rider's fall. He is thrown forward over the horse's left shoulder, lands on his left side and rolls half onto his face.
     What he held flies on and comes to lie beyond him."""
@@ -765,7 +769,7 @@ def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-12., 21., .7), 
     body, feet = tumbled(rider.waist, rider.feet, horse, t, land)
     chest = kit.spline([(0, (-26, 8, 0)), (.4, (-8, 0, 0)), (.64, (14, 0, 0)), (.8, (-4, 0, 0)), (1, (2, 0, 0))], t)
     # The arms reach out for the ground, above his head as he lies.
-    right = kit.spline([(0, (-6.5, 7, 40)), (.35, (-8.5, 4.5, 41)), (.7, (-6.5, 4.5, 43)), (1, (-6.8, 3.6, 41.5))], t)
+    right = kit.spline(FLUNG, t)
     left = kit.spline([(0, tuple(rider.rein)), (.25, (4, 6, 37)), (.6, (4, 5, 43)), (1, (2.5, 5, 42.5))], t)
     near = float(kit.step(0, .3, t))  # His hands leave the places over the horse where they were.
     hand = at(body, right) * near + at(horse, rider.hold.grip + [.5, 5.5, 1.5]) * (1 - near)
