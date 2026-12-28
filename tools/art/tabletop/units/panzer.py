@@ -7,7 +7,8 @@
 
 Needs NumPy and Pillow only. The shapes, tracks, light and packing come from the Tank's script (`../tank/build.py`); this file
 has the Panzer's own parts, in numbers fitted by eye to its painting, and its paint. No picture is read but the stone's.
-The poses, clips and stone are those of the first pack, read from Git at a fixed commit.
+The stone's mesh and picture are the Tank's (`../tank/kept/`). The poses, clips and base settings are those of the first Panzer,
+read from Git at a fixed commit.
 
 Map units: x to the vehicle's left, y ahead, z up from the top of the stone. The big plates lie on `CHARTS`, flat pictures
 seen along an axis. Each pixel there knows its place on the vehicle, so the camouflage runs on from plate to plate, edges wear
@@ -36,8 +37,9 @@ NAME = "assets/tabletop/unit-panzer"
 FAR, NEAR = T.FAR, T.NEAR
 
 # The running gear, as the Tank's `track` reads it.
-WHEEL_R = 1.6
-WHEELS = tuple(-11.0 + 3.42 * k - 0.12 * (k % 2) for k in range(8))
+WHEEL_R = 1.46
+# In pairs, and clear of the idler and of the drive wheel's teeth.
+WHEELS = tuple(-11.65 + 3.15 * k - 0.1 * (k % 2) for k in range(8))
 T.WHEELS, T.WHEEL_R, T.WHEEL_Z = WHEELS, WHEEL_R, WHEEL_R + 0.75
 T.IDLER_AT, T.IDLER_R, T.SPROCKET_AT, T.SPROCKET_R = (-14.6, 5.1), 2.45, (14.2, 5.0), 2.75
 T.TRACK_X = (5.3, 8.7)
