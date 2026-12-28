@@ -14,6 +14,8 @@ that they're in". The largest may reach about 40% into the hexes round it, small
   other cities. On such a side it stops at its own hex. Roads and units in the next hexes keep their places.
 - **Next door.** Trees, fields and works in the neighbouring hexes make room. A mine or a camp turns to its far side.
 - **The garrison** of a city wider than its hex stands on an open square inside it. A smaller town's stands outside, as before.
+- **What it costs.** The houses of a town came to 15,926 triangles near and 6677 far at the most, over 60 dry hexes, the 12 looks
+  and four sets of roads. That is a sample, not a budget the game enforces; the test fails above 16,500 and 7000.
 - **Only the picture.** A city is still one hex for every rule and every click. The 2D map does not change.
 
 **Replaces in part** `27-3d-towns-stand-in-the-land.md` (a town keeps to its hex) and `27-3d-walls-follow-the-town.md` (the Walls

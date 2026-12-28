@@ -851,7 +851,7 @@ fn painted(p: vec2f, scale: f32) -> vec4f {
         let beside = vec2(i32(floor(p.x/ACROSS-.5*f32(r&1)))+(k&1),r);
         let town = hex_at(beside);
         let yard = town.w>>8u;
-        if (town.w&TOWN) == 0u || yard == 0u || all(beside == n.at) { continue; }
+        if (town.w&TOWN) == 0u || yard == 0u || all(beside == n.at) || any(abs(p-middle(beside)) > vec2(.5*ROUND)) { continue; }
         base = settled(base,p,p-middle(beside),yard,scale);
         gates = min(gates,from_walls(p-middle(beside),town));
     }

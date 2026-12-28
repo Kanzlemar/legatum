@@ -676,7 +676,7 @@ impl Board {
                 terrain,
                 Terrain::Ocean | Terrain::Coast | Terrain::Mountains
             ) || self.land.mountainous(next)
-                || self.land.wonder(next).is_some()
+                || (self.land.sight.iter()).any(|s| s.wonders.iter().any(|w| w.0 == next))
                 || self.landmarks.iter().any(|l| l.0 == next)
                 || self.sites.iter().any(|s| s.tile == next)
                 || self.cities.iter().any(|c| c.tile == next)
@@ -1063,7 +1063,7 @@ impl Board {
                     .change(seen_from(land::around(tile, self.size()[0], 44.)));
                 self.replant(tile, 1);
             }
-            self.hexes_changed = true;
+            (self.hexes_changed, self.unsettled) = (true, true);
         }
         // Read before the models go in: a pack without its place is no pack, and stays wanted.
         let place = if name.starts_with("landmark-") {
@@ -1147,9 +1147,13 @@ impl Board {
             let [a, b] = geom::center(c.tile as i32 % width, c.tile as i32 / width);
             let walls = self.towns.get(&c.tile).and_then(|t| t.plan.walls.as_ref());
             let far = walls.map_or(0.95 * reach(c), |w| w.reach([-east, north]));
-            (3. + far) * (1. - relief::smooth(0., 31., (a - x).hypot(b - y)))
+            // Its badge would name the next hex if it stood there.
+            let edge = (0..6).map(|e| (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos());
+            let edge = edge.map(|(sin, cos)| cos * -east + sin * north);
+            let edge = geom::HEX_W / 2. / edge.fold(0., f32::max);
+            (3. + far).min(edge - 1.) * (1. - relief::smooth(0., 31., (a - x).hypot(b - y)))
         };
-        let wide = |c: &&City| reach(c) > geom::HEX_SIZE;
+        let wide = |c: &&City| plan::wide(reach(c));
         let out = (self.cities.iter().filter(|c| !wide(c))).map(out);
         let out = out.fold(0., f32::max);
         let [mut dx, mut dy] = [-east * out, north * out];
@@ -2596,6 +2600,58 @@ mod tests {
         tiles[FISH as usize] = Some(("Coast", true, 0));
         see(&mut board, &tiles);
         assert!(looks(&mut board), "in sight again");
+    }
+
+    /// A wonder keeps its hex to itself, whether its pack or the town's comes first. A garrison stands on its own hex from
+    /// every side, also before its town's pack is here.
+    #[test]
+    fn a_town_keeps_off_a_wonder_and_its_garrison_on_its_hex() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let tiles = vec![("Grassland", true, 0); 81];
+        let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": [9, 9], "tiles": tiles, "wonders": [[41, "Uluru"]]});
+        let [x, y] = geom::center(4, 4);
+        let open = |packs: &[&str], tier: u8, walls: u8| {
+            let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
+            board.update(d, &land.to_string()).unwrap();
+            let size = [293u32, 252];
+            let dry = [255, 0, 0, 58].repeat((size[0] * size[1]) as usize);
+            (board.update_shores(d, q, size, [0, 0, size[0], size[1]], &dry)).unwrap();
+            let cities = serde_json::json!([0, [[40, 1, tier, 2, "Sparta", walls, 0, 0]]]);
+            board.update_cities(&cities.to_string()).unwrap();
+            board.set_view([x, y], 1.25, 50., 0., [1440., 900.]);
+            board.prepare(d, q);
+            for name in packs {
+                (board.install_pack(d, q, name, &pack::files(name), &|_, _, _| Ok(()))).unwrap();
+                board.prepare(d, q);
+            }
+            board
+        };
+        let pack = towns::pack(towns::look(1, 13));
+        let [late, early] = [["wonders", &pack], [&pack, "wonders"]].map(|p| open(&p, 3, 1));
+        let [late, early] = [&late, &early].map(|b| &b.towns[&40]);
+        assert_eq!((&late.of, &late.plan), (&early.of, &early.plan));
+        assert_eq!(late.of.5, 1);
+        for (tier, walls) in (0..4).flat_map(|t| [(t, 0), (t, 1)]) {
+            let own = towns::pack(towns::look(1, [1, 4, 8, 13][usize::from(tier)]));
+            for packs in [&[][..], &[&own[..]]] {
+                let mut board = open(packs, tier, walls);
+                for turn in 0..24 {
+                    board.set_view([x, y], 1.25, 50., 15. * turn as f32, [1440., 900.]);
+                    let [a, b] = board.stand([x, y]);
+                    let away = (0..6).map(|e| (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos());
+                    let away = away.map(|(sin, cos)| (a - x) * cos + (b - y) * sin);
+                    let away = away.fold(0., f32::max);
+                    assert!(
+                        away < geom::HEX_W / 2.,
+                        "{tier} {walls} {packs:?} {turn}: {away}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

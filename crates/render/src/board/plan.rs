@@ -10,7 +10,7 @@
 use super::pack::{Corner, Pack};
 use super::towns;
 use super::walls::Walls;
-use crate::geom::{HEX_SIZE, HEX_W};
+use crate::geom::HEX_W;
 use crate::noise::rnd;
 use serde::Deserialize;
 use std::cell::{Cell, OnceCell};
@@ -201,10 +201,14 @@ impl Room<'_> {
             .fold(self.reach - less, f32::min)
     }
 
-    /// Whether it goes past the corners of its hex.
-    pub fn wide(&self) -> bool {
-        self.reach > HEX_SIZE
+    fn wide(&self) -> bool {
+        wide(self.reach)
     }
+}
+
+/// Whether a town of this reach goes past the sides of its hex.
+pub fn wide(reach: f32) -> bool {
+    reach > HEX_W / 2.
 }
 
 /// Half as wide as a road and its verge.
@@ -762,23 +766,18 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
 impl Plan {
     /// How far a place, counted from the hex's middle, lies from the town's trodden ground, 0 or less on it.
     pub fn distance(&self, at: [f32; 2]) -> f32 {
-        let houses = self.places.iter().map(|p| p.distance(at) - 1.2);
-        let lanes = self.lanes.iter().map(|way| {
-            // A lane is lost in the grass a little past the last house.
-            let on = self.places.iter().any(|p| p.distance(at) < 5.);
-            if on {
-                from_way(at, way) - LANE
-            } else {
-                f32::MAX
-            }
-        });
+        let house = self.places.iter().map(|p| p.distance(at));
+        let house = house.fold(f32::MAX, f32::min);
+        // A lane is lost in the grass a little past the last house.
+        let lanes = self.lanes.iter().filter(|_| house < 5.);
+        let lanes = lanes.map(|way| from_way(at, way) - LANE);
         // Nothing grows close under the wall.
         let foot = (self.walls.iter()).map(|w| w.outside(at).abs() - 1.4);
         let square = self
             .parade
             .map(|[x, y]| (at[0] - x).hypot(at[1] - y) - PARADE);
-        let all = houses.chain(lanes).chain(foot).chain(square);
-        all.fold(f32::MAX, f32::min)
+        let all = lanes.chain(foot).chain(square);
+        all.fold(house - 1.2, f32::min)
     }
 }
 
@@ -1015,6 +1014,30 @@ mod tests {
             }
             // The largest goes well past its hex, and stops short of whatever stands in the next.
             assert!(before.1 > 40. && before.1 < 47., "{ages}: {}", before.1);
+        }
+    }
+
+    /// The Walls of the largest cities stand in the next hexes, and those of each size hold more ground than the last.
+    #[test]
+    fn walls_grow_with_their_town_and_go_past_its_hex() {
+        let dry = |_: [f32; 2]| f32::MAX;
+        for ages in 0..9 {
+            let mut before = 0.;
+            for people in towns::SIZES {
+                let look = (towns::look(ages, people), ages, people);
+                let lots = town(look.0);
+                let own = walled(people, site(&lots, 6, people, 0, &dry));
+                let room = Room {
+                    shut: 0,
+                    ..own.room
+                };
+                let walls = of(&lots, look, &Site { room, ..own }).walls.unwrap();
+                let reach = (0..48).map(|k| walls.reach(turned([1., 0.], k as f32 * TAU / 48.)));
+                let far = reach.sum::<f32>() / 48.;
+                assert!(far > before + 2., "{look:?}: {far} after {before}");
+                before = far;
+            }
+            assert!(before > 1.2 * HEX_W / 2., "{ages}: {before}");
         }
     }
 

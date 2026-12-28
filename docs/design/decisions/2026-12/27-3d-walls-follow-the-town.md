@@ -25,4 +25,5 @@ reason as the disc under it: "this is not what cities or towns look like".
 
 **Replaces in part** `27-3d-towns-stand-in-the-land.md`: its price for full walled cities, and its ring.
 
-**Changed in part** by `28-3d-houses-are-one-size.md`: Walls of large cities now stand in the next hexes, and the counts of houses changed.
+**Changed in part** by `28-3d-houses-are-one-size.md`: Walls of large cities now stand in the next hexes. The counts of houses, the triangles
+and the test's limits above are those of 27 December; that decision has the new ones.
