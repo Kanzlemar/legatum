@@ -546,9 +546,12 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       if (craft && pose && !own?.solid) drawPlane(ctx, craft, own ? { ...pose, alpha: pose.alpha * own.share } : pose, v, airShade);
     }
     for (const [k, im] of interceptImpacts(x).entries()) {
+      // Who comes down out of this seat's sight burns there unseen too.
+      const seen = v.plane?.(x, im.which, im.t - 1).share ?? 1;
+      if (seen <= 0) continue;
       const g = v.toScreen(im.at);
-      burst(x.seed + k, im.t, v.ground(im.at), g.x, g.y, 1, true, 1, STILL);
-      air('soot', x.seed + 70 + k, im.t, 1800, g.x, g.y - hp * 0.05, 7, 0.08, 0.3, 0.12, 1.5, 0.85, { x: 0.2, y: 0 });
+      burst(x.seed + k, im.t, v.ground(im.at), g.x, g.y, 1, true, seen, STILL);
+      air('soot', x.seed + 70 + k, im.t, 1800, g.x, g.y - hp * 0.05, 7, 0.08, 0.3, 0.12, 1.5, 0.85 * seen, { x: 0.2, y: 0 });
     }
     drawInterceptLabel(ctx, x, t, v);
   }

@@ -131,9 +131,8 @@ export function sighted(view: PlayerView, f: Flyer, spot: AirSpot): { home: numb
 export interface AirLook { solid: boolean; share: number }
 /** What this seat sees at `t` of the aircraft in one encounter, solid or a sprite: what it left behind counts by where it was then. */
 export function seenIn(plan: CombatPlan, view: PlayerView, looks: ReadonlyMap<number, AirLook> | undefined, of: FxShot | FxIntercept, role: AirRole, t: number): AirLook & { spot: AirSpot | null } {
-  if (!looks || plan.seat !== view.me || plan.turn !== view.turn) return { solid: false, share: 1, spot: null };
   const f = flyerOf(plan, of, role), spot = f ? f.at(t) : null;
-  return { solid: !!f && !!looks.get(f.id)?.solid, share: f && spot ? sighted(view, f, spot).share : 0, spot };
+  return { solid: !!f && !!looks?.get(f.id)?.solid, share: f && spot ? sighted(view, f, spot).share : 0, spot };
 }
 /** Where the middle of an aircraft is on the screen. Its height is over the sea, whatever land it crosses. */
 export const middleOf = (cam: Camera, w: number, h: number, spot: AirSpot): Pt => cam.table!.board.at(cam, w, h, spot.x, spot.y, spot.height + HELD);

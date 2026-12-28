@@ -1588,7 +1588,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const spots = spreadCues(figures, cueSize, bannerCovers);
 
   // Combat playback: missiles, clashes, losses and captures over the units and banners, under the damage cues.
-  if (inp.fx) {
+  // The 3D map shows none of a fight of another seat or turn: its board casts nobody for it, and its marks could tell what this seat may not see.
+  if (inp.fx && (!table || inp.fx.plan.seat === view.me && inp.fx.plan.turn === view.turn)) {
     const f0 = performance.now();
     const fxView: FxView = { toScreen: (p) => worldToScreen(cam, w, h, p.x, p.y), hexPx, far, w, h, colorOf: mapPlayerColor, plates: bannerCovers, figures: figures.map((f, i) => cueBox(f.text, cueSize, spots[i])),
       cityGround: (id) => {

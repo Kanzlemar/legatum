@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { CombatPlan, FxIntercept, FxShot, Pt, ShotKind } from './combatFx';
-import type { Ground } from './combatFxTable';
+import type { Ground, TableView } from './combatFxTable';
 import type { UnitView } from '../types';
 
 const brush = new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true });
@@ -14,7 +14,7 @@ vi.mock('./combatFxDraw', async (real) => {
 vi.stubGlobal('Path2D', class { moveTo() {} lineTo() {} closePath() {} });
 vi.mock('../unitArt', async (real) => ({ ...await real<object>(), airPlanImage: () => ({ naturalWidth: 100, naturalHeight: 60 }) }));
 const { drawTableFx } = await import('./combatFxTable');
-const { rnd } = await import('./combatFx');
+const { rnd, INTERCEPT_FALL_MS } = await import('./combatFx');
 
 const KINDS: ShotKind[] = ['arrows', 'bolts', 'shot', 'stone', 'ball', 'shell', 'rocket', 'drone', 'bombs'];
 const shot = (kind: ShotKind, at: Partial<FxShot> = {}): FxShot => ({ kind, from: { x: 100, y: 200 }, to: { x: 260, y: 200 }, launch: 1000, flight: 700, hit: true, city: false, atCity: false, target: 2, shooter: 1, seed: 7, ...at });
@@ -28,8 +28,9 @@ const everything = () => plan({
   breaches: [{ city: 5, at: { x: 260, y: 200 }, t: 1800 }],
 });
 
+type Plane = { solid: boolean; share: number; at: Pt | null };
 /** Every call that `drawTableFx` makes at `t`, with the opacity and the line colour it is made with. */
-function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number; w: number; h: number }[]; far?: boolean; wet?: boolean; hexPx?: number; ground?: (p: Pt) => Ground; muzzle?: Pt & { tail?: boolean }; plane?: { solid: boolean; share: number; at: Pt | null } } = {}) {
+function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number; w: number; h: number }[]; far?: boolean; wet?: boolean; hexPx?: number; ground?: (p: Pt) => Ground; muzzle?: Pt & { tail?: boolean }; plane?: Plane | TableView['plane'] } = {}) {
   const state: Record<string, unknown> = { globalAlpha: 1 }, out: { name: string; args: number[]; alpha: number; stroke: unknown }[] = [];
   const ctx = new Proxy({}, {
     get: (_, name: string) => (...args: number[]) => { out.push({ name, args, alpha: state.globalAlpha as number, stroke: state.strokeStyle }); return { width: 10 }; },
@@ -38,7 +39,7 @@ function calls(p: CombatPlan, t: number, over: { plates?: { x: number; y: number
   const flat = (q: Pt) => ({ x: q.x, y: q.y * 0.77 });
   drawTableFx(ctx as unknown as CanvasRenderingContext2D, p, t, {
     toScreen: flat, up: (q, rise) => ({ x: q.x, y: q.y * 0.77 - rise * 0.64 }), ground: over.ground ?? (() => over.wet ? 'water' : 'earth'), plates: over.plates ?? [],
-    hexPx: over.hexPx ?? (over.far ? 12 : 45), far: over.far ?? false, w: 1440, h: 900, colorOf: () => '#123456', cityGround: () => ({ x: 260, y: 170 }), muzzle: () => over.muzzle ?? null, ...(over.plane && { plane: () => over.plane! }),
+    hexPx: over.hexPx ?? (over.far ? 12 : 45), far: over.far ?? false, w: 1440, h: 900, colorOf: () => '#123456', cityGround: () => ({ x: 260, y: 170 }), muzzle: () => over.muzzle ?? null, ...(over.plane && { plane: typeof over.plane === 'function' ? over.plane : () => over.plane as Plane }),
   }, () => ({ x: 260, y: 200 }));
   return out;
 }
@@ -262,6 +263,18 @@ it('follows the solid aircraft of an interception with its smoke and fire, and p
   const at = { x: -4000, y: -4000 }, streaks = draw(1560, { solid: true, share: 1, at }).filter((c) => c.name === 'lineTo');
   expect(streaks.length).toBeGreaterThan(0);
   for (const s of streaks) expect(Math.hypot(s.args[0] - at.x, s.args[1] - at.y)).toBeLessThan(60);
+  // An aircraft that comes down in sight burns there, and one that comes down out of sight does not, whoever else goes down.
+  const crash = (over: Partial<FxIntercept>, hidden: ('striker' | 'fighter')[]) => calls(plan({ intercepts: [{ ...x, ...over }] }), x.tOut + INTERCEPT_FALL_MS + 120, {
+    plane: (_, which) => ({ solid: true, share: hidden.includes(which) ? 0 : 1, at }) }).filter((c) => c.name === 'drawImage').length;
+  const both = { fighterDown: true }, one = crash({}, []);
+  expect(one).toBeGreaterThan(5);
+  expect(crash({}, ['striker'])).toBe(0);
+  expect(crash({}, ['fighter'])).toBe(one);
+  expect(crash(both, ['striker', 'fighter'])).toBe(0);
+  for (const hidden of ['striker', 'fighter'] as const) {
+    expect(crash(both, [hidden])).toBeGreaterThan(5);
+    expect(crash(both, [hidden])).toBeLessThan(crash(both, []));
+  }
   // What this seat may not see leaves no trace.
   expect(draw(1560, { solid: true, share: 0, at }).filter((c) => c.name === 'lineTo')).toEqual([]);
 });

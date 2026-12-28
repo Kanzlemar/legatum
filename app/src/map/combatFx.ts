@@ -1063,12 +1063,12 @@ export const FIGHTER_CLIMB_MS = 1100;
 
 /** The bursts of the exchange (ms from the meeting): the Fighter's guns, or the Air Defence's, three times over. */
 export const INTERCEPT_BURSTS = [0, 340, 680];
-/** Where a shot-down aircraft hits the ground, and when; null when neither is shot down there. */
-export function interceptImpacts(x: FxIntercept): { at: Pt; t: number }[] {
-  const out: { at: Pt; t: number }[] = [];
+/** Where a shot-down aircraft hits the ground, when, and which of the two it is; none when neither is shot down there. */
+export function interceptImpacts(x: FxIntercept): { which: 'striker' | 'fighter'; at: Pt; t: number }[] {
+  const out: ReturnType<typeof interceptImpacts> = [];
   const end = x.tOut + INTERCEPT_FALL_MS - 1;
   const p = interceptPoses(x, end);
-  if (x.strikerDown && p.striker) out.push({ at: { x: p.striker.x, y: p.striker.y }, t: x.tOut + INTERCEPT_FALL_MS });
-  if (x.fighterDown && p.fighter) out.push({ at: { x: p.fighter.x, y: p.fighter.y }, t: x.tOut + INTERCEPT_FALL_MS });
+  if (x.strikerDown && p.striker) out.push({ which: 'striker', at: { x: p.striker.x, y: p.striker.y }, t: x.tOut + INTERCEPT_FALL_MS });
+  if (x.fighterDown && p.fighter) out.push({ which: 'fighter', at: { x: p.fighter.x, y: p.fighter.y }, t: x.tOut + INTERCEPT_FALL_MS });
   return out;
 }
