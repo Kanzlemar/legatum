@@ -514,10 +514,14 @@ def steer(k, much, lift, shift):
 def loose(k, bone, middle, way, go, speed, back):
     """A thing leaves the hand after row `go` along `way`, is out of sight, and grows in the hand again from row `back`."""
     rows = k.rows('strike')
+    if not np.allclose(rows[:go + 1, bone], rows[:go + 1, WEAPON]):
+        raise ValueError(f'{k.name}: it leaves before it is let go')
     start = rows[go, bone].copy()
     for i in range(go + 1, back + 4):
         if i <= go + 6:
             rows[i, bone] = np.c_[start[:, :3], start[:, 3] + unit(way) * speed * (i - go)]
+        elif i == go + 7:  # It vanishes where it is. Rows blend, so it must not come back to the hand in sight.
+            rows[i, bone] = np.c_[np.zeros((3, 3)), at(rows[i - 1, bone], middle)]
         else:
             size = np.clip((i - back) / 4, 0, 1)
             m = rows[i, WEAPON].copy() if bone != WEAPON else k.kept[i]
@@ -706,14 +710,15 @@ def warakaq():
     for n in range(3):
         k.drop(n, k.near(n, WEAPON, (-21.8, -1.05, 40), (-15.8, .5, 35.8), (-15, -.5, 36.8), far=.9))
         for s in (-1, 1):
-            line = [hand + across * s * .15, hand + way * 5 + across * s * .95, hand + way * 11 + across * s * 1.35, far + across * s * 1.35 + way * .1]
-            k.levels[n].append(rod(line[::1 if n < 2 else 3], .34, (5, 4, 3)[n], cord, WEAPON))
+            line = [hand + across * s * .15, hand + way * 5 + across * s * .95, hand + way * 11 + across * s * 1.5, far + across * s * 1.55 + way * .1]
+            k.levels[n].append(rod(line[::1 if n < 2 else 3], .4, (5, 4, 3)[n], cord, WEAPON))
         bend = np.radians(np.linspace(-100, 100, (9, 7, 5)[n]))
-        strap = far + 1.62 * (np.cos(bend)[:, None] * way + np.sin(bend)[:, None] * across)
+        strap = far + 1.86 * (np.cos(bend)[:, None] * way + np.sin(bend)[:, None] * across)
         k.levels[n].append(rod(strap, .72, 4, hide, WEAPON, 0, np.cross(way, across), .3))
-        k.levels[n].append(lathe(far, way, [(-1.5, .02), (-1.1, 1), (-.1, 1.5), (.8, 1.2), (1.3, .02)], (8, 6, 5)[n], rock, stone_bone, 40))
+        k.levels[n].append(lathe(far, way, [(-1.75, .02), (-1.3, 1.15), (-.1, 1.75), (.95, 1.4), (1.5, .02)], (8, 6, 5)[n], rock, stone_bone, 40))
         k.paint(k.near(n, HEAD, (.8, .25, 35.3), far=.6), lambda p, _, c: np.clip(c * 1.3 + 6, 0, 244))
     steer(k, lambda i: swell(i, 19, 25, 30, 44), 24, (-.6, 1.5, 5.2))
+    k.rows('strike')[:, stone_bone] = k.rows('strike')[:, WEAPON]
     go = 23
     loose(k, stone_bone, far, (0, 1, .1), go, 14, 50)
     k.write()
