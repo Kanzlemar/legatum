@@ -67,7 +67,7 @@ import {
 } from './remote';
 import { StagingClient, canTakeSeat, type StagingState } from './staging';
 import { rememberPlayerName, savedPlayerName, online, type OnlineInfo } from './platform/online';
-import { hostedGameSave, hostingRecord, startHosting, stopHosting } from './net/hosting';
+import { hostedFeedback, hostedGameSave, hostingRecord, keepHostedFeedback, startHosting, stopHosting } from './net/hosting';
 import { RelayRefusal } from './net/browserHost';
 import { HOST_AWAY, HOST_OFFLINE, connectionFirst, roomBase } from './platform/relayLobby';
 import { checkSaveText } from './platform/saveLimits';
@@ -730,7 +730,7 @@ export function resetSessionUi(): Partial<State> {
     eliminationRanks: {},
     introSeats: [],
     training: null,
-    // Live game feedback belongs to one game: startGame and local autosave resume/rewind restore it after this.
+    // Live game feedback belongs to one game: startGame, local autosave resume/rewind and an online host's join restore it after this.
     liveFeedbackEnabled: false,
     liveFeedbackConsented: false,
     liveFeedback: [],
@@ -1577,15 +1577,14 @@ export const useGame = create<State>((set, get) => {
     }
   };
 
-  /** Build a single turn's report for an Observer perspective without falling back to omniscient events. */
-  const buildObserverReport = (
+  /** Rebuild a report from already filtered events without replaying a turn or changing orders. */
+  const snapshotReport = (
     result: TurnResult,
-    perspective: ObserverPerspective,
-    prev: PlayerView | null,
+    events: TurnResult['events'],
     next: PlayerView,
+    watching: boolean,
   ): TurnReport => {
-    const events = observerEventsFor(result, perspective);
-    const lines = turnLines(events, prev, next, true);
+    const lines = turnLines(events, null, next, watching);
     return {
       turn: result.turn,
       lines: [lines],
@@ -1593,8 +1592,8 @@ export const useGame = create<State>((set, get) => {
       hash: result.hash,
       moments: [[]],
       alarms: [[]],
-      released: [releasedGarrison(prev, next)],
-      hits: [hitsForTurn(events, prev, next)],
+      released: [releasedGarrison(null, next)],
+      hits: [hitsForTurn(events, null, next)],
     };
   };
 
@@ -1610,7 +1609,7 @@ export const useGame = create<State>((set, get) => {
     for (let i = start; i <= cursor; i++) {
       const turnResult = history[i]?.turnResult;
       if (!turnResult) continue;
-      reportHistory = pushReport(reportHistory, buildObserverReport(turnResult, perspective, null, view));
+      reportHistory = pushReport(reportHistory, snapshotReport(turnResult, observerEventsFor(turnResult, perspective), view, true));
     }
     const report = cursor > 0 && reportHistory.length > 0 ? (reportHistory[reportHistory.length - 1] ?? null) : null;
     return { report, reportHistory };
@@ -1842,6 +1841,20 @@ export const useGame = create<State>((set, get) => {
     error: (message: string) => set({ error: message }),
   });
 
+  /** The host's Live game feedback for the online game being shown. A guest has none. */
+  const hostFeedbackState = () => {
+    if (!hostingHere()) return {};
+    const { on, notes } = hostedFeedback();
+    const enabled = on && speechRecognitionSupported();
+    return { liveFeedbackEnabled: enabled, liveFeedbackConsented: enabled, liveFeedback: notes };
+  };
+  /** Change Live game feedback; an online host's copy is also kept for the game record and a reload. */
+  const setFeedback = (change: (s: State) => Partial<State>) => {
+    set(change);
+    const s = get();
+    if (s.client?.kind === 'remote' && hostingHere()) keepHostedFeedback(s.liveFeedbackEnabled && s.liveFeedbackConsented, s.liveFeedback);
+  };
+
   /** This tab hosts a game: close it for everyone and forget it. */
   const endHosting = () => {
     if (!hostingHere()) return;
@@ -2006,6 +2019,11 @@ export const useGame = create<State>((set, get) => {
         };
         // Run after RemoteClient has installed the view and completed its reconnect handshake.
         queueMicrotask(readyObserver);
+        // The host can restore one report even after a reload. Only live turns run applyTurn.
+        const recovered = rejoined && resetOrders && rc.lastTurn
+          ? snapshotReport(rc.lastTurn, rc.lastTurn.events, view, nextSpectator.watching)
+          : null;
+        const reportState = recovered ? { report: recovered, reportHistory: [recovered] } : {};
         if (!prev || get().client !== rc) {
           // First view after joining.
           const importedIntros = hostedIntroHistory ?? [];
@@ -2016,6 +2034,8 @@ export const useGame = create<State>((set, get) => {
           const hex = capitalOrUnit(view);
           set({
             ...resetSessionUi(),
+            ...reportState,
+            ...hostFeedbackState(),
             airHeld: restoredAir,
             client: rc,
             humans: [seatPlayer],
@@ -2051,6 +2071,8 @@ export const useGame = create<State>((set, get) => {
           onlineUnitIntros(rc.gameId, seatPlayer, unitIntros);
           set({
             ...resetSessionUi(),
+            ...reportState,
+            ...hostFeedbackState(),
             airHeld: restoredAir,
             unitIntros,
             spectator: nextSpectator,
@@ -2372,10 +2394,10 @@ export const useGame = create<State>((set, get) => {
     liveFeedbackEnabled: false,
     liveFeedbackConsented: false,
     liveFeedback: [],
-    setLiveFeedbackEnabled: (enabled) => set({ liveFeedbackEnabled: enabled }),
-    setLiveFeedbackConsented: (consented) => set({ liveFeedbackConsented: consented }),
-    addLiveFeedback: (entry) => set((s) => ({ liveFeedback: [...s.liveFeedback, entry].slice(-MAX_LIVE_FEEDBACK) })),
-    deleteLastLiveFeedback: () => set((s) => (s.liveFeedback.length ? { liveFeedback: s.liveFeedback.slice(0, -1) } : s)),
+    setLiveFeedbackEnabled: (enabled) => setFeedback(() => ({ liveFeedbackEnabled: enabled })),
+    setLiveFeedbackConsented: (consented) => setFeedback(() => ({ liveFeedbackConsented: consented })),
+    addLiveFeedback: (entry) => setFeedback((s) => ({ liveFeedback: [...s.liveFeedback, entry].slice(-MAX_LIVE_FEEDBACK) })),
+    deleteLastLiveFeedback: () => setFeedback((s) => (s.liveFeedback.length ? { liveFeedback: s.liveFeedback.slice(0, -1) } : s)),
     error: null,
     lastHash: null,
     net: null,

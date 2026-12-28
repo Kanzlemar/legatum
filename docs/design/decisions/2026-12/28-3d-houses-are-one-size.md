@@ -26,3 +26,5 @@ that they're in". The largest may reach about 40% into the hexes round it, small
 
 **Replaces in part** `27-3d-towns-stand-in-the-land.md` (a town keeps to its hex) and `27-3d-walls-follow-the-town.md` (the Walls
 leave room before the next hex, and the counts of houses).
+
+**Changed the same day.** That one house is 25% smaller in every city, so that a city holds more (`28-3d-late-cities-have-a-skyline.md`).

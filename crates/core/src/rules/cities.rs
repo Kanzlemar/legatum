@@ -339,18 +339,23 @@ fn check_order(
             }
         }
         Order::SetResearch { tech } if !economy::tech_available(state, player, tech) => {
+            let rules = state.setup.rule_experiments;
             return Err(if p.techs.contains(&tech) {
-                format!("{} is already researched", data::tech_name(tech))
+                format!("{} is already researched", data::tech_name_in(rules, tech))
             } else if let Some(blocker) = crate::eras::research_blocker(&p.techs, tech) {
-                crate::eras::blocker_message(tech, &blocker, false)
+                crate::eras::blocker_message_in(rules, tech, &blocker, false)
             } else {
-                format!("{} is not available to research", data::tech_name(tech))
+                format!(
+                    "{} is not available to research",
+                    data::tech_name_in(rules, tech)
+                )
             });
         }
         Order::SetResearchQueue { ref techs } => {
+            let rules = state.setup.rule_experiments;
             let mut seen = BTreeSet::new();
             for (i, tech) in techs.iter().enumerate() {
-                let name = data::tech_name(*tech);
+                let name = data::tech_name_in(rules, *tech);
                 if p.techs.contains(tech) {
                     return Err(format!("{name} is already researched"));
                 }
@@ -360,12 +365,17 @@ fn check_order(
                     ));
                 }
                 if let Some(blocker) = crate::eras::queue_blocker(&p.techs, techs, i) {
-                    return Err(crate::eras::blocker_message(*tech, &blocker, true));
+                    return Err(crate::eras::blocker_message_in(
+                        rules, *tech, &blocker, true,
+                    ));
                 }
             }
         }
         Order::SetResearchGoal { tech: Some(tech) } if p.techs.contains(&tech) => {
-            return Err(format!("{} is already researched", data::tech_name(tech)));
+            return Err(format!(
+                "{} is already researched",
+                data::tech_name_in(state.setup.rule_experiments, tech)
+            ));
         }
         Order::SetScienceConversion { .. } if !crate::eras::all_researched(&p.techs) => {
             return Err("Finish the technology tree before choosing a Science yield".into());
@@ -721,10 +731,12 @@ pub fn projected_raze_lost_aircraft(
         return Vec::new();
     }
     let prospective = orders_with_prospective_raze(city, orders);
+    let carried = crate::deal_start::DealStart::planned(state, player);
+    let (given, state) = (state, &*carried);
     // Pin start-of-turn planning visibility once so neither hidden enemies in fog nor newly bought
     // units can leak unseen map state through Confirm Raze across corridors, shared Food, or leases.
     let visible = crate::visibility::visible_tiles(state, state.team_of(player));
-    let pre_city = super::project_unit_orders_before_cities(state, player, &prospective);
+    let pre_city = super::project_unit_orders_before_cities(given, state, player, &prospective);
     let sim_base = pre_city.after_units.as_ref().unwrap_or(state);
     let (_, mut sim, manual_production) =
         validate_city_orders_with_manual_visible(sim_base, player, &prospective, Some(&visible));

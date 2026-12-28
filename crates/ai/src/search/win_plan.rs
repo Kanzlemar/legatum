@@ -2164,6 +2164,7 @@ mod tests {
             deposits: Vec::new(),
             used: Default::default(),
             idle: Vec::new(),
+            undelivered: Vec::new(),
             held: Vec::new(),
             spare: 2,
         });
@@ -2278,6 +2279,7 @@ mod tests {
             machines_reserved: 1,
             factory_cities: vec![CityId(1), CityId(2)],
             active_corridors: Vec::new(),
+            ..Default::default()
         });
         view.supply.push(legatum_core::resources::SupplyView {
             resource: Resource::Oil,
@@ -2290,6 +2292,7 @@ mod tests {
             deposits: Vec::new(),
             used: Default::default(),
             idle: Vec::new(),
+            undelivered: Vec::new(),
             held: Vec::new(),
             spare: 1,
         });

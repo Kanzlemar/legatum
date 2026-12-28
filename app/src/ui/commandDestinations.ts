@@ -13,12 +13,14 @@ import { topics } from './commandTopics';
 import { GUIDE_SECTIONS, useGuide } from './guideState';
 import { missionsOn } from '../missions/model';
 
-export type MenuPage = 'menu' | 'settings' | 'account' | 'earlier';
+export type MenuPage = 'menu' | 'settings' | 'account' | 'earlier' | 'feedback';
 /**
  * `stays`: the bar and any open screen stay up when it is chosen. Its label then changes, so `name` is what a search
  * ranks: the row must keep its place under the highlight.
  */
 export interface Destination { label: string; detail: string; aliases: string; name?: string; stays?: boolean; go(): void;
+  /** For things that can read the same, such as two Fighters in one city. */
+  id?: string;
   /** It does something at once: see `mustPick`. */
   order?: boolean;
   /** Not an order given by name, or too much to lose for typing alone: it always waits for the player to pick it. */
@@ -153,8 +155,9 @@ export function destinations(s: State, menu: (page: MenuPage) => void, sidebar: 
     if (u.owner !== view.me) continue;
     const type = itemName({ kind: 'Unit', unit: u.kind }, faction);
     const location = 'pos' in u ? u.pos.q + ', ' + u.pos.r : view.cities.find((c) => c.id === u.city)?.name;
-    rows.push(row(u.name || type, (u.name ? type : 'Unit') + ' · ' + (location ?? 'Aircraft'), type,
-      () => s.select({ kind: 'pos' in u ? 'unit' : 'air', id: u.id }, true)));
+    const kind = 'pos' in u ? 'unit' : 'air';
+    rows.push({ ...row(u.name || type, (u.name ? type : 'Unit') + ' · ' + (location ?? 'Aircraft'), type,
+      () => s.select({ kind, id: u.id }, true)), id: `${kind} ${u.id}` });
   }
   for (const r of [...s.reportHistory].reverse()) if (r.turn !== s.report?.turn)
     rows.push(row('Turn ' + r.turn, 'Turn report', 'history', report(r.turn)));

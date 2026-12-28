@@ -60,7 +60,7 @@ pub fn lots(pack: &Pack) -> Result<Vec<Lot>, String> {
 }
 
 /// How large an ordinary house stands on the map: the side of a cube of its bulk.
-const HOUSE: f32 = 3.5;
+const HOUSE: f32 = 2.6;
 /// The most corners a town's lots may have between them. Its Walls come on top, and one mesh counts them in 16 bits.
 const CORNERS: usize = 42_000;
 /// How much of its room a town builds on.

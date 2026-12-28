@@ -16,4 +16,6 @@ like a real city. The Machine Age is "properly dreary" as drawn.
 of an Ancient doorway, which was "way too far off". It need not be exactly to scale. A city of giant skyscrapers may take more of
 the hexes round it than the 40% agreed before.
 
-**Still open.** How far it spreads and how high its towers stand. The user picks from pictures.
+**Size (user, same day).** The largest Future city is about 1.8 hexes wide, 40% into the hexes round it, and its tallest tower
+stands about as high as a hex is wide. Wider was turned down: units, farms and roads next door would be crowded out. Instead the
+houses of every city, of every age, are drawn 25% smaller, so that more of them fit.

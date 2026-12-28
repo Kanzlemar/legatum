@@ -2949,6 +2949,7 @@ fn camp_distance_unit_id_renaming_city_production_failures_and_supply() {
         deposits: Vec::new(),
         used: breakdown(2, &[("Factory in Hymnal", 2)]),
         idle: Vec::new(),
+        undelivered: Vec::new(),
         held: Vec::new(),
         spare: 0,
     });
@@ -2989,7 +2990,7 @@ fn camp_distance_unit_id_renaming_city_production_failures_and_supply() {
     );
     assert_eq!(
         steel_short.text,
-        "Short of Steel. Build or restore a Factory for +1 Steel."
+        "Short of Steel. Build or restore a Forge for +1 Steel."
     );
     assert_eq!(steel_short.tone, Tone::Bad);
     let steel_restored = format_one(
@@ -3003,6 +3004,34 @@ fn camp_distance_unit_id_renaming_city_production_failures_and_supply() {
     );
     assert_eq!(steel_restored.text, "Steel supply restored");
     assert_eq!(steel_restored.tone, Tone::Good);
+    let munitions_short = format_one(
+        &v,
+        Event::MunitionsShortage {
+            player: PlayerId(0),
+            idle: 1,
+            supplied: 0,
+            used: 1,
+        },
+    );
+    assert_eq!(
+        munitions_short.text,
+        "Short of Munitions. Build a Munitions Works and secure Niter and Coal."
+    );
+    assert_eq!(munitions_short.tone, Tone::Bad);
+    let machines_short = format_one(
+        &v,
+        Event::MachinesShortage {
+            player: PlayerId(0),
+            idle: 1,
+            supplied: 0,
+            used: 1,
+        },
+    );
+    assert_eq!(
+        machines_short.text,
+        "Short of Machines. Build a working Factory and secure Steel and Oil."
+    );
+    assert_eq!(machines_short.tone, Tone::Bad);
     assert_eq!(
         format_one(
             &levy_v,
@@ -3977,6 +4006,11 @@ fn interception_report_lines_and_helper_formatters() {
         defender_leaving: false,
     };
 
+    let raid = [duel(foe_bomber, 1, 0)];
+    let plan = legatum_client::combat_fx::build_combat_plan(&raid, None, &v, false).unwrap();
+    assert!(plan.intercepts[0].fighter_hit);
+    assert!(!plan.intercepts[0].dogfight);
+
     let own_guard = format_one(&v, duel(foe_bomber, 1, 0));
     assert_eq!(
         own_guard.text,
@@ -4013,6 +4047,7 @@ fn interception_report_lines_and_helper_formatters() {
     }
     let events = std::slice::from_ref(&over_bern);
     let plan = legatum_client::combat_fx::build_combat_plan(events, None, &v, false).unwrap();
+    assert!(plan.intercepts[0].dogfight);
     assert_eq!(plan.intercepts[0].striker, UnitKind::Fighter);
     assert_eq!(plan.intercepts[0].meet_hex, hex(4, 4));
     assert_eq!(
