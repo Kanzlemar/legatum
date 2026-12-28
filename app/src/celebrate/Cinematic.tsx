@@ -83,7 +83,7 @@ function Film({ src, title, kicker, note, scene, done, started, testId = 'cinema
    * screen before must not lose a scene unseen. */
   const press = useCallback(() => {
     const s = callbacks.current.scene;
-    if (!s || lastTime.current <= 0) end(() => callbacks.current.done());
+    if (!s || (lastTime.current <= 0 && !held.current)) end(() => callbacks.current.done());
     else if (performance.now() - mounted.current >= FILM_SETTLE_MS) end(s.onContinue);
   }, [end]);
   useEffect(() => { skip.current?.focus({ preventScroll: true }); }, []);
