@@ -19,3 +19,6 @@ the hexes round it than the 40% agreed before.
 **Size (user, same day).** The largest Future city is about 1.8 hexes wide, 40% into the hexes round it, and its tallest tower
 stands about as high as a hex is wide. Wider was turned down: units, farms and roads next door would be crowded out. Instead the
 houses of every city, of every age, are drawn 25% smaller, so that more of them fit.
+
+**Variety (user, same day).** Cities must look different enough from each other at every size and in every age, older ages
+included. Two cities of one size and age should not pass for copies: their streets, outline, landmark and mix of buildings differ.
