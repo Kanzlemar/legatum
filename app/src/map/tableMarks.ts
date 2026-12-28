@@ -48,7 +48,7 @@ const from = (reach: number, side: number, high: number, tail = false): ShotStar
  *  tableMarks.test.ts holds these rows against the packs, and prints the place to put here when a model has changed. */
 const SHOT_START: Partial<Record<UnitKind, ShotStart>> = {
   Crossbowman: from(24, 5, 32.5), Arquebusier: from(32, 1, 32), FieldCannon: from(23, 0, 17), Howitzer: from(20, 0, 27.5), Artillery: from(19, 0, 21),
-  HunterKiller: from(9, 0, 22.5),
+  HunterKiller: from(11, 0, 21.3),
 };
 /** The point of the arrow on the Chariot: its archer stands behind the horses, on the right. */
 const CHARIOT_SHOT = from(-3, 4, 25);

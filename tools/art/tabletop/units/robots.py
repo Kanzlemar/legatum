@@ -619,15 +619,16 @@ def drone(sheet, near, warhead):
     look = turned(0, -14) @ AHEAD
     ball = [(0.020, -0.036, "dark"), (0.036, -0.018, "shell"), (0.040, 0.0, "shell"), (0.038, 0.022, "edge"), (0.030, 0.032, "black"), (0.022, 0.030, "violet"), (0.010, 0.036, "glass"), (0, 0.037, "glass")]
     if not near:
-        ball = [ball[0], ball[2], ball[3], (0.026, 0.034, "violet"), (0, 0.038, "glass")]
+        ball = [ball[2], ball[3], (0.026, 0.034, "violet"), (0, 0.038, "glass")]
     s.take(spun(ball, 10 if near else 6), look, at(0, 0.112, -0.128))
-    s.take(box(sheet, None, at(0.050, 0.050, 0.030), look="dark"), at=at(0, 0.100, -0.078))
+    if near:
+        s.take(box(sheet, None, at(0.050, 0.050, 0.030), look="dark"), at=at(0, 0.100, -0.078))
     for x in (-1, 1) if near else ():
         s.take(box(sheet, None, at(0.011, 0.034, 0.070), look="deep"), at=at(x * 0.044, 0.108, -0.112))
     for sx in (-1, 1):
         for sy in (-1, 1):
             # An arm: a stub of the deck, the hinge on which it folds, a round tube, and the motor on its end.
-            a, b = at(sx * 0.060, sy * 0.095, -0.040), at(sx * 0.3285, sy * 0.3285, -0.040)
+            a, b = at(sx * 0.060, sy * 0.095, -0.040), at(sx * HUB / up, sy * HUB / up, -0.040)
             along = frame(b - a, [-sy * sx, 1, 0] if sx > 0 else [sy, 1, 0])
             if along[2, 2] < 0:
                 along = along @ np.diag([1, -1, -1])
@@ -635,11 +636,11 @@ def drone(sheet, near, warhead):
             s.take(loft(sheet, "stub", [slab(0, 0.044 * up, -0.026 * up, 0.026 * up), slab(0.105 * up, 0.031 * up, -0.022 * up, 0.022 * up)], look="shell+rivets", open_=(4,)), along, a)
             pole = along @ np.array([[0, 0, 1], [1, 0, 0], [0, 1, 0]], float)
             tube = [(0.030, 0.100, "black"), (0.030, 0.150, "edge"), (0.022, 0.153, "shell"), (0.019, long / up, "shell")]
-            s.take(spun(tube if near else tube[1:], 8 if near else 4), pole, a)
+            s.take(spun(tube if near else tube[2:], 8 if near else 4), pole, a)
             motor = [(0.014, -0.070, "dark"), (0.026, -0.065, "amber"), (0.026, -0.038, "steel"), (0.033, -0.034, "black"), (0.033, -0.012, "edge"), (0.028, -0.007, "steel"), (0.013, -0.005, "dark"), (0.013, 0.010, "steel"), (0, 0.012, "steel")]
             if not near:
-                motor = [(0, -0.066, "amber"), motor[2], motor[4], (0.013, 0.006, "steel"), (0, 0.010, "steel")]
-            s.take(spun(motor, 8 if near else 5), at=at(sx * 0.3285, sy * 0.3285, 0))
+                motor = [(0.026, -0.066, "amber"), motor[4], (0.013, 0.006, "steel"), (0, 0.010, "steel")]
+            s.take(spun(motor, 8 if near else 5), at=at(sx * HUB / up, sy * HUB / up, 0))
             # A thin leg, down and out, with its clamp and foot.
             top, foot = at(sx * 0.074, sy * 0.105, -0.050), at(sx * 0.205, sy * 0.185, -0.277)
             way = (foot - top) / np.linalg.norm(foot - top)
@@ -651,8 +652,13 @@ def drone(sheet, near, warhead):
     return s
 
 
-def swarm_moves():
-    """The strike and the fall, a bone for each drone. Standing is the renderer's own (`flight.rs`)."""
+def clearance(p):
+    """How far the lowest of these corners is above what lies under it: the stone, or the ground beside it."""
+    return (p[:, 2] - np.where(np.hypot(p[:, 0], p[:, 1]) < 20, STONE, 0)).min()
+
+
+def swarm_moves(shapes):
+    """The strike and the fall, a bone for each drone. Standing is the renderer's own (`flight.rs`). `shapes`: every corner of each drone, for what it lands on."""
     rows = [np.tile(np.eye(4), (4, 1, 1))]
 
     def pose(moves_):
@@ -676,12 +682,18 @@ def swarm_moves():
     for k in range(30):
         # Shot down one after another: each loses a motor, rolls towards it and spins to the ground.
         t, now = k / 29, []
-        for (at, roll, pitch, yaw, side), d in zip(((0.0, 52, -20, 75, 1.6), (0.14, -44, -28, -95, -2.2), (0.07, 38, 30, 60, -1.0)), DRONES):
+        for (at, roll, pitch, yaw, side), d, shape in zip(((0.0, 52, -20, 75, 1.6), (0.14, -44, -28, -95, -2.2), (0.07, 38, 30, 60, -1.0)), DRONES, shapes):
             x = np.clip((t - at) / (0.80 - at * 0.6), 0, 1)
             land = np.clip((t - (at + 0.80 - at * 0.6)) / 0.14, 0, 1)
             bounce = 0.8 * math.sin(land * math.pi)
-            down = (d[2] - STONE - 3.3) * x ** 2
-            now.append(((side * x, -0.12 * d[1] * x, bounce - down), bent(pitch * x ** 1.3, roll * ease(0, 0.8, x), yaw * x ** 1.5)))
+
+            def above(x):
+                turn = bent(pitch * x ** 1.3, roll * ease(0, 0.8, x), yaw * x ** 1.5)
+                return turn, clearance((shape - d) @ turn[:3, :3].T + d + [side * x, -0.12 * d[1] * x, 0])
+
+            # It drops until its lowest corner lies on the stone, whichever that is as it turns.
+            turn, room = above(x)
+            now.append(((side * x, -0.12 * d[1] * x, bounce - min(above(1)[1] * x ** 2, room)), turn))
         pose(now)
     clips = {"strike": {"first": 1, "count": 36, "hit": 0.35, "seconds": 1.0}, "fall": {"first": 37, "count": 30, "seconds": 0.7}}
     return np.stack(rows)[:, :, :3].astype("<f4"), clips
@@ -871,6 +883,22 @@ def level(sheet, part, stone, extra=None):
     return corners, np.concatenate(faces).astype("<u2"), hold
 
 
+def motors(part, k):
+    """The middle of each motor of a drone as built: the tip of its shaft, the highest point out on that arm. Each propeller turns about it."""
+    p = np.concatenate([r[0] for r in part.rows])
+    p = p[np.hypot(p[:, 0], p[:, 1]) > 0.3 * SIZE]
+    ways = [(a, b) for a in (-1, 1) for b in (-1, 1)]
+    found = []
+    for way in ways:
+        own = p[(p[:, :2] * way > 0).all(1)]
+        found.append(own[own[:, 2].argmax(), :2])
+    v, _, bone = blades(k)
+    for n, d in enumerate(DRONES):
+        axes = v["p"][bone == n + 1].reshape(4, -1, 3).mean(1) - d
+        assert abs(axes[:, :2] - found).max() < 0.01, "a propeller does not turn on its motor"
+    return np.array(found)
+
+
 def likeness(unit, sheet, near):
     """Measure the full model and hold it to the real machines in `robots-parts.json`."""
     names = {k: name for name, k in sheet.names.items()}
@@ -892,7 +920,7 @@ def likeness(unit, sheet, near):
     else:
         round_, hood = near[1].rows, near[0].rows
         found = {
-            "length": spread(round_, 1) / SIZE, "width": spread(round_, 0) / SIZE, "height": spread(hood, 2) / SIZE, "between motors": 2 * HUB / SIZE,
+            "length": spread(round_, 1) / SIZE, "width": spread(round_, 0) / SIZE, "height": spread(hood, 2) / SIZE, "between motors": max(np.ptp(motors(part, 0), axis=0).max() for part in near) / SIZE,
             "propeller": 2 * np.abs(leaves(True)[0][:, 0]).max() / SIZE,
         }
     real = json.loads(Path(__file__).with_name("robots-parts.json").read_text())[{"walker": "hunter-killer", "drones": "combat-drone"}[unit]]["real"]
@@ -922,6 +950,9 @@ def sound(unit, poses, clips, corners, holds):
     for v, h in zip(corners, holds):
         rods = (v["p"][:, 2] > 20) & (v["uv"][:, 0] / 65535 * SHEET[0] >= 512) & (v["x"][:, 1] == 200)
         assert rods.sum() == 24 and (h["b"][rods, 0] > 0).all(), "a rod lets go of its drone"
+        for row in poses[clips["fall"]["first"]:][:clips["fall"]["count"]]:
+            for n in (1, 2, 3):
+                assert clearance(v["p"][(h["b"][:, 0] == n) & ~rods] @ row[n, :, :3].T + row[n, :, 3]) > -0.01, "a drone falls into the stone"
         for d in DRONES:
             near = v["p"][rods] - d
             near = near[np.hypot(near[:, 0], near[:, 1]) < 1]
@@ -949,6 +980,9 @@ def build(unit):
     ground = np.array([[(-20, -20, 0), (20, -20, 0), (20, 20, 0)], [(-20, -20, 0), (20, 20, 0), (-20, 20, 0)]], float)
     print(unit, "sheet used down to", sheet.pack(), "of 512")
     likeness(unit, sheet, parts[0])
+    if unit == "drones":
+        for part in parts[1]:
+            motors(part, 1)
     picture = np.asarray(Image.open(BytesIO(source(unit, "paint.webp"))).convert("RGB"), float)[0:256, 512:768]
     if unit == "walker":
         image = paint(sheet, picture, np.concatenate([solid, ground]), 0.2, 1.8)
@@ -957,9 +991,10 @@ def build(unit):
             s.rows = [(r[0] + [0, 0, STONE], *r[1:]) for r in s.rows]
     else:
         image = paint(sheet, picture, solid, 0.1, 0.62)
-        poses, clips = swarm_moves()
         parts = [Part(sheet).take(s[1], at=DRONES[0], bone=1).take(s[0], at=DRONES[1], bone=2).take(s[0], at=DRONES[2], bone=3) for s in parts]
         extras = [blades(0), blades(1)]
+        whole = [(np.concatenate([r[0] for r in s.rows]), np.repeat([r[5] for r in s.rows], 3)) for s in parts] + [(v["p"], bone) for v, _, bone in extras]
+        poses, clips = swarm_moves([np.concatenate([p[bone == n] for p, bone in whole]) for n in (1, 2, 3)])
     data = BytesIO()
     image.save(data, "WEBP", quality=QUALITY, method=6)
     corners, order, holds, levels = [], [], [], []
@@ -976,6 +1011,8 @@ def build(unit):
         order.append(i)
         holds.append(h)
     sound(unit, poses, clips, corners, holds)
+    near_, far = (one["indices"][1] // 3 for one in levels)
+    assert near_ <= 6500 and far <= {"walker": 2400, "drones": 1500}[unit], f"too many triangles: {near_} and {far}"
     p = np.concatenate(corners)["p"]
     files = {
         "mesh.i": b"".join(a.tobytes() for a in order), "mesh.v": b"".join(a.tobytes() for a in corners), "paint.webp": data.getvalue(),
