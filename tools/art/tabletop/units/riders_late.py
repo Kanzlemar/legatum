@@ -470,7 +470,6 @@ def cuirassier():
             u = np.sin(np.radians(PISTOL)) * hold.rest[:, 0] - np.cos(np.radians(PISTOL)) * hold.rest[:, 1]
             print('muzzle at the shot', at(m[WEAPON], hold.grip + 9.75 * b + .92 * u).round(2))
     carried = aimed(20, -10, 30)
-    rider.loose = np.array([-6., 7.5, 38.])
     for i, m in enumerate(fall):
         thrown(rider, m, i / (len(fall) - 1), carried)
     pack.write()
@@ -750,15 +749,18 @@ def tumbled(waist, stirrup, horse, t, land):
     return body, feet
 
 
-def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-9., 21., .7), (-.75, .66, .02)), gone=.26):
+def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-12., 21., .7), (-.75, .66, .02)), gone=.26):
     """A row of the rider's fall. He is thrown forward over the horse's left shoulder, lands on his left side and rolls half onto his face.
     What he held flies on and comes to lie beyond him."""
     horse = m[1]
     if s < gone:
         # The horse sinks under him: he is thrown up its neck, his arm flung out.
         t = float(kit.step(0, gone, s))
-        return rider.pose(m, horse, hips=(0, 1.2 * t, .7 * t), chest=(-26 * t, 8 * t, 0), head=(16 * t, 0, 0),
-                          grip=rider.hold.grip + np.array([.5, 5.5, 1.5]) * t, axes=blend(rider.hold.rest, carried, t))
+        rider.pose(m, horse, hips=(0, 1.2 * t, .7 * t), chest=(-26 * t, 8 * t, 0), head=(16 * t, 0, 0),
+                   grip=rider.hold.grip + np.array([.5, 5.5, 1.5]) * t, axes=blend(rider.hold.rest, carried, t))
+        now = s, at(m[WEAPON], rider.hold.grip), m[WEAPON][:, :3] @ rider.hold.rest
+        rider.held = [rider.held[-1] if s else now, now]
+        return m
     t = (s - gone) / (1 - gone)
     body, feet = tumbled(rider.waist, rider.feet, horse, t, land)
     chest = kit.spline([(0, (-26, 8, 0)), (.4, (-8, 0, 0)), (.64, (14, 0, 0)), (.8, (-4, 0, 0)), (1, (2, 0, 0))], t)
@@ -771,11 +773,12 @@ def thrown(rider, m, s, carried, land=(17.5, 4., 3.6), weapon=((-9., 21., .7), (
     ease = float(kit.step(0, .45, t))  # The elbows come out to his sides little by little.
     out = [ease * np.array(to) + (1 - ease) * kit.unit(a) * 3 for to, a in (((-3, 1, .5), rider.E - rider.S), ((3, 1, .5), rider.EL - rider.SL))]
     (fx, fy, fz), lie = weapon
-    fly = min(t / .7, 1)
-    start = rider.loose
-    w = np.array([start[0] + (fx - start[0]) * fly, start[1] + (fy - start[1]) * fly,
-                  start[2] + (fz - start[2]) * fly ** 2 + 5 * fly * (1 - fly)])
-    axes = blend(carried, kit.square(lie, (.66, .75, .1)), fly)
+    # It leaves his hand from where that is, as it is turned and as fast as it goes, and falls as things do.
+    (before, was, _), (since, start, turned) = rider.held
+    end = gone + .7 * (1 - gone)
+    fly, pace = min((s - since) / (end - since), 1), (start - was) / (since - before) * (end - since)
+    w = start + pace * fly + (np.array([fx, fy, fz]) - start - pace) * fly ** 2
+    axes = blend(turned, kit.square(lie, (.66, .75, .1)), float(kit.step(0, 1, fly)))
     rider.pose(m, HORSE_REST, seat=body, chest=chest, head=kit.spline([(0, (16, 0, 0)), (.6, (24, 0, 0)), (1, (8, 0, 20))], t),
                grip=hand, axes=blend(horse[:, :3] @ carried, body[:, :3] @ carried, near), elbow=out[0], rein=other, feet=feet, elbow_left=out[1],
                weapon=about(axes @ rider.hold.rest.T, rider.hold.grip, w))
@@ -884,7 +887,6 @@ def cavalry():
             elbow = kit.unit(elbow) + 2.5 * rider.was * (1 - float(kit.step(.8, .97, s)))
         rider.pose(m, m[1], hips, (0, 0, 0), chest, head, grip, blade(swing, out, roll), elbow, rein=rider.rein + [0, kit.spline([(0, 0), (.2, -.8), (.36, 1.2), (.7, 0), (1, 0)], s), 0])
     carried = blade(70, 25, 90)
-    rider.loose = np.array([-6., 8.5, 39.])
     for i, m in enumerate(fall):
         thrown(rider, m, i / (len(fall) - 1), carried)
     pack.write()

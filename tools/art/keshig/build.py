@@ -517,7 +517,8 @@ def strike(share):
 
 
 DOCK, TAIL = np.array([0, -12.52, 24.9]), np.array([0, -15.22, 19.7])  # where the two bones of the tail hang
-REIN_HAND = np.array([-1.0, 4.4, 32.4])  # over the pommel, where the reins end
+REIN_HAND = np.array([-1.0, 4.4, 32.4])  # over the pommel
+REIN_ENDS = np.array([0.55, 5.2, 28.6])  # where the reins lie over the horse's neck while he has both hands on the bow
 # On the march the bow is in his left hand, low and across, the reins in his right, and the arrows in the quiver.
 CARRY = dict(REST, yaw=-6, lean=4, lift=-26, cant=34, slack=SLACK, look=-26, hold=0.0, arrow=0.0, hand=REIN_HAND)
 
@@ -548,6 +549,16 @@ BIT = np.array([0.74, 16.14, 31.84])
 CREST = np.array([0, 9.05, 22.01])
 
 
+def drawn_up(head, hand):
+    """The reins on the march: at the bit they go with the horse's head, and their ends are in his fist."""
+    back = np.array([0, -1, 0]) / (BIT[1] - REIN_ENDS[1])  # 0 at the bit, 1 at their ends
+    out = head.copy()
+    way = hand - at(head, REIN_ENDS)
+    out[:3, :3] += np.outer(way, back)
+    out[:3, 3] -= way * (back @ BIT)
+    return out
+
+
 def poses(cavalry):
     """Every row of every clip, and the pack's `gait`."""
     rows = np.tile(np.eye(4), (180, 32, 1, 1))
@@ -568,9 +579,9 @@ def poses(cavalry):
     for i in range(60):
         # He stands in the stirrups and lets the horse go up and down under him.
         m, t = rows[MARCH][i], 4 * np.pi * i / 60
-        m[REINS] = m[2]
         bob = np.sin(t)
         ride(m, m[1] @ shift((0, 1.0, 1.7 - 0.45 * np.cos(t - 0.6))), dict(CARRY, lift=CARRY["lift"] + 1.6 * bob, lean=CARRY["lean"] + 1.5 * bob))
+        m[REINS] = drawn_up(m[3], at(m[RIGHT_HAND], FIST))
     for i in range(79):
         m, s = rows[STRIKE][i], i / 78
         # The horse feels him turn and draw, and starts a little at the string.
@@ -781,6 +792,8 @@ HAND_WIDE = 1.75
 WAY = (N - E_R) / np.linalg.norm(N - E_R)  # of the right forearm
 # Thumb and forefinger of the right hand point up and to his left: the back of the hand is turned out, as for a draw with the thumb.
 DRAWING = kit.square(0.8 * UP - 0.6 * RIGHT, WAY)
+# The string runs through the crook of his thumb, in front of the closed hand.
+FIST = 2 * N - kit.Fist(N, DRAWING[:, 0], DRAWING[:, 1], False, HAND_WIDE).spot(0.42, 0.8, 0.12)
 SKIN, LEATHER, HORN, BARK, JADE = (188, 130, 94), (84, 52, 34), (58, 44, 36), (176, 128, 72), (196, 208, 178)
 
 
@@ -842,9 +855,7 @@ def arms(level, paints):
     if level < 2:
         line = np.array([elbow + way * k for k in (1.7, 2.0, 3.6, 4.6)])
         out.append(kit.rod(line[:: (1, 3)[level]], [0.95, 0.98, 0.78, 0.66][:: (1, 3)[level]], n, paints.bracer, size, BOW, first=UP, gloss=60))
-    right = kit.Fist(N, DRAWING[:, 0], DRAWING[:, 1], False, HAND_WIDE)
-    # The string runs through the crook of his thumb, in front of the closed hand.
-    right = kit.Fist(2 * N - right.spot(0.42, 0.8, 0.12), DRAWING[:, 0], DRAWING[:, 1], False, HAND_WIDE)
+    right = kit.Fist(FIST, DRAWING[:, 0], DRAWING[:, 1], False, HAND_WIDE)
     out.append(kit.arm(S_R, E_R, right.wrist, E_R - S_R, sleeve, n, paints.sleeve, size, (CHEST, RIGHT_ARM, RIGHT_HAND, None), dense=dense))
     out += right.parts(level, paints.hand, size, RIGHT_HAND, thumb=False)
     x, y, w, h = paints.hand
