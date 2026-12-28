@@ -465,7 +465,9 @@ class Arquebusier(Shooter):
         g = self.aimed(aim)
         rest = self.gun
         ready = frame(rest[:, 3] + [.4, 1.0, 5.0], [.10, .32, .94], [-.85, -.3, .3])
-        low = frame([-4.9, -.2, 23.5], [.42, .82, .38], [-.25, -.2, 1])
+        low = frame([-5.9, 1.2, 23.4], [.42, .82, .38], [-.25, -.2, 1])
+        # The butt comes up and goes down in front of his breeches and his elbow, and not through them.
+        lift, sink = frame([-7.0, 4.6, 17.0], [.20, .50, .85], [-.55, -.3, .7]), frame([-7.4, 4.4, 16.0], [.22, .50, .85], [-.55, -.3, .7])
         rot, spot = self.keyed()
         gaze = np.degrees(angles(deg(-13, 0, 0) @ turned(np.radians(-13) * Y) @ self.look.T))
         up = self.ahead(2)
@@ -474,13 +476,14 @@ class Arquebusier(Shooter):
             turn={0: (0, 0, 0), .23: aim['turn'], .55: aim['turn'], .8: (0, 0, 2), 1: (0, 0, 0)},
             spine={0: (0, 0, 0), .07: (-4, 0, -5), .23: aim['spine'], .52: aim['spine'], .68: (-9, 0, 10), .84: (-6, 0, 4), 1: (0, 0, 0)},
             head={0: (0, 0, 0), .10: up, .24: gaze, .50: gaze, .66: np.add(up, (-14, 0, 0)), .82: np.add(up, (-14, 0, 0)), 1: (0, 0, 0)},
-            spot={0: spot(rest), .09: spot(ready), .22: spot(g) + [0, 0, .35], .27: spot(g), .50: spot(g), .67: spot(low), .82: spot(low) + [.2, .3, .4], .93: spot(ready) - [0, .3, 2.5], 1: spot(rest)},
-            rot={0: rot(rest), .09: rot(ready), .24: rot(g), .50: rot(g), .67: rot(low), .82: rot(low), .93: rot(ready), 1: rot(rest)},
+            spot={0: spot(rest), .09: spot(ready), .145: spot(lift), .182: (spot(lift) + spot(g)) / 2 + [-.3, 1.3, .6], .22: spot(g) + [0, .1, .35], .27: spot(g), .50: spot(g), .58: (spot(low) + spot(g)) / 2 + [-.3, 1.6, 0],
+                  .67: spot(low), .81: spot(low) + [.2, .3, .4], .866: spot(sink), .94: spot(ready) - [0, .3, 2.5], 1: spot(rest)},
+            rot={0: rot(rest), .09: rot(ready), .145: rot(lift), .23: rot(g), .50: rot(g), .67: rot(low), .82: rot(low), .866: rot(sink), .94: rot(ready), 1: rot(rest)},
             right={0: (18.0, 10), .08: (17.8, 10), .19: (6.1, 105), .55: (6.1, 105), .82: (6.4, 95), .94: (17.8, 12), 1: (18.0, 10)},
             # The left hand leaves his hip for the stock, and is back there at the end.
             free={0: 1, .04: 1, .13: 0, .87: 0, .98: 1, 1: 1}, left={0: (15, -150), 1: (15, -150)},
             away={0: 0, .60: 0, .72: 1, .77: 1, .88: 0, 1: 0},
-            pole_r={0: J['lowerarm_r'] - J['upperarm_r'], .12: (-3, -3, -2), .23: (-5, -1.4, -2.2), .55: (-5, -1.4, -2.2), .7: (-4, -3, -3), 1: J['lowerarm_r'] - J['upperarm_r']},
+            pole_r={0: J['lowerarm_r'] - J['upperarm_r'], .12: (-4, -3, -2), .175: (-6, -1.5, .5), .23: (-5, -1.4, -2.2), .54: (-5, -1.4, -2.2), .605: (-6, -1.5, .5), .7: (-4, -3, -3), 1: J['lowerarm_r'] - J['upperarm_r']},
             pole_l={0: J['lowerarm_l'] - J['upperarm_l'], .13: (3, 0, -5), .24: (2.2, 1, -5), .8: (3, 0, -5), 1: J['lowerarm_l'] - J['upperarm_l']},
             lock={0: 0, .10: 0, .20: -28, .33: -28, .352: 34, .55: 34, .75: 0, 1: 0})
 
@@ -698,6 +701,8 @@ class Musketman(Shooter):
         rest = self.gun
         low = frame([0, 0, 0], [.40, .66, .64], [-.15, 0, 1])
         low[:, 3] = rest[:, 3] + [.2, -.2, 1.2]
+        # Halfway up the butt is in front of his arm, so that it comes to the shoulder from ahead and not through his side.
+        under = frame([-5.0, 4.4, 28.0], [.24, .95, .22], [-.1, -.1, 1])
         rot, spot = self.keyed()
         gaze = self.ahead(-10, 0) + np.array([0, -16, 0])
         up = self.ahead(3)
@@ -707,8 +712,8 @@ class Musketman(Shooter):
             turn={0: (0, 0, 0), .24: aim['turn'], .55: aim['turn'], .8: (0, 0, 0), 1: (0, 0, 0)},
             spine={0: (0, 0, 0), .08: (3, 0, -5), .24: aim['spine'], .52: aim['spine'], .70: (-8, 0, -4), .86: (-5, 0, -2), 1: (0, 0, 0)},
             head={0: (0, 0, 0), .10: up, .25: gaze, .50: gaze, .66: np.add(up, (-16, 0, 0)), .82: np.add(up, (-16, 0, 0)), 1: (0, 0, 0)},
-            spot={0: spot(rest), .08: spot(rest) + [0, -.3, .5], .23: spot(g) + [0, 0, .3], .28: spot(g), .50: spot(g), .68: spot(low), .84: spot(low), 1: spot(rest)},
-            rot={0: rot(rest), .08: rot(rest), .25: rot(g), .50: rot(g), .68: rot(low), .84: rot(low), 1: rot(rest)},
+            spot={0: spot(rest), .08: spot(rest) + [0, -.3, .5], .165: spot(under) + [0, 0, .2], .23: spot(g) + [0, .5, .3], .28: spot(g), .50: spot(g), .59: spot(under), .68: spot(low), .84: spot(low), 1: spot(rest)},
+            rot={0: rot(rest), .08: rot(rest), .165: rot(under), .25: rot(g), .50: rot(g), .59: rot(under), .68: rot(low), .84: rot(low), 1: rot(rest)},
             right={0: (6.4, 95), .5: (6.4, 100), 1: (6.4, 95)}, left={0: (15.2, self.LEFT), .08: (15.2, self.LEFT), .22: (15.2, -140), .55: (15.2, -140), .72: (15.2, self.LEFT), 1: (15.2, self.LEFT)}, free={0: 0, 1: 0},
             away={0: 0, .58: 0, .71: 1, .78: 1, .90: 0, 1: 0},
             pole_r={0: r, .24: (-5, -1.6, -2.2), .52: (-5, -1.6, -2.2), .7: (-3, -4, -2), 1: r}, pole_l={0: l, .25: (2.5, 0, -5), .52: (2.5, 0, -5), 1: l},
@@ -940,6 +945,7 @@ class Rifleman(Shooter):
         rest = self.gun
         low = frame([0, 0, 0], [.42, .72, .55], [-.35, -.1, 1])
         low[:, 3] = rest[:, 3] + [.3, .2, -.6]
+        under = frame([-6.4, 3.0, 27.0], [.30, .94, .24], [-.1, -.1, 1])  # Halfway up the butt is outside his ribs, and not through them.
         rot, spot = self.keyed()
         gaze, up = self.ahead(-14, 0) + np.array([0, -15, 0]), self.ahead(2)
         r, l = (J[f'lowerarm_{s}'] - J[f'upperarm_{s}'] for s in 'rl')
@@ -948,8 +954,8 @@ class Rifleman(Shooter):
             turn={0: (0, 0, 0), .24: aim['turn'], .55: aim['turn'], .8: (0, 0, 0), 1: (0, 0, 0)},
             spine={0: (0, 0, 0), .08: (4, 0, -6), .24: aim['spine'], .54: aim['spine'], .72: (-8, 0, 2), .86: (-5, 0, 0), 1: (0, 0, 0)},
             head={0: (0, 0, 0), .10: up, .25: gaze, .52: gaze, .68: np.add(up, (-16, 0, 0)), .84: np.add(up, (-14, 0, 0)), 1: (0, 0, 0)},
-            spot={0: spot(rest), .07: spot(rest) + [-.2, -.4, -.5], .23: spot(g) + [0, 0, .35], .28: spot(g), .53: spot(g), .72: spot(low), .84: spot(low), 1: spot(rest)},
-            rot={0: rot(rest), .06: rot(rest), .25: rot(g), .53: rot(g), .72: rot(low), .84: rot(low), 1: rot(rest)},
+            spot={0: spot(rest), .07: spot(rest) + [-.2, -.4, -.5], .165: spot(under), .23: spot(g) + [0, .5, .35], .28: spot(g), .53: spot(g), .615: spot(under), .72: spot(low), .84: spot(low), 1: spot(rest)},
+            rot={0: rot(rest), .06: rot(rest), .165: rot(under), .25: rot(g), .53: rot(g), .615: rot(under), .72: rot(low), .84: rot(low), 1: rot(rest)},
             right={0: (6.1, 100), 1: (6.1, 100)}, left={0: (15.6, -150), .25: (14.6, -150), .53: (14.6, -150), 1: (15.6, -150)}, free={0: 0, 1: 0},
             away={0: 0, .60: 0, .74: 1, .80: 1, .93: 0, 1: 0},
             pole_r={0: r, .24: (-5, -1.6, -1.8), .54: (-5, -1.6, -1.8), .74: (-3, -5, 0), 1: r}, pole_l={0: l, .25: (2.0, .5, -5), .53: (2.0, .5, -5), 1: l},
