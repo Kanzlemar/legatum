@@ -680,7 +680,7 @@ impl Board {
     }
 
     /// How far a place lies from the houses and Walls of every town that may reach the hex it is on, 0 or less on them.
-    fn from_towns(&self, tile: u32) -> impl Fn([f32; 2]) -> f32 + '_ {
+    fn off_towns(&self, tile: u32) -> impl Fn([f32; 2]) -> f32 + '_ {
         let w = self.size()[0];
         let near = (0..6).filter_map(|e| self.towns.get_key_value(&self.beside(tile, e)?));
         let near: Vec<_> = near
@@ -1371,7 +1371,7 @@ impl Board {
             .filter(|&i| sight.tiles[i].is_some())
             .collect();
         let near: BTreeMap<usize, _> = (known.iter())
-            .map(|&i| (i, self.from_towns(i as u32)))
+            .map(|&i| (i, self.off_towns(i as u32)))
             .collect();
         // From the land work on a hex, or a town that comes over from the next.
         let from_work = |i: usize, at: [f32; 2]| {
