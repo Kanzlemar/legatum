@@ -59,16 +59,16 @@ static FLEET: [(&str, Craft); 8] = [
     (
         "biplane",
         Craft {
-            bodies: &[plane(&[vec3(0., 12.8, 22.775)])],
-            reach: 7.4,
+            bodies: &[plane(&[vec3(0., 6.691, 22.775)])],
+            reach: 5.549,
             ..JET
         },
     ),
     (
         "fighter",
         Craft {
-            bodies: &[plane(&[vec3(0., 14.535, 22.775)])],
-            reach: 6.6,
+            bodies: &[plane(&[vec3(0., 13.222, 22.775)])],
+            reach: 5.561,
             ..JET
         },
     ),
