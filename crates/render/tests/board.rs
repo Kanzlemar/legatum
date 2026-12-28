@@ -978,12 +978,11 @@ fn a_gun_keeps_its_wheel_angle_through_a_shot() {
     *files.get_mut("manifest.json").unwrap() = serde_json::to_vec(&pack.manifest).unwrap();
     *files.get_mut("poses.f32").unwrap() = bytemuck::cast_slice(&bend.poses).to_vec();
     let expected = shot(&files, 0.);
+    // The two reckon the wheel's place in another order, so a colour may round to the next level.
     let changed = |image: &image::RgbaImage| {
-        actual
-            .pixels()
-            .zip(image.pixels())
-            .filter(|(a, b)| a != b)
-            .count()
+        let far =
+            |(a, b): &(&image::Rgba<u8>, &image::Rgba<u8>)| (0..4).any(|k| a[k].abs_diff(b[k]) > 1);
+        actual.pixels().zip(image.pixels()).filter(far).count()
     };
     assert!(changed(&unturned) > 100, "the wheel turn must be visible");
     assert!(
