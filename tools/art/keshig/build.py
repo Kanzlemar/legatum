@@ -839,8 +839,9 @@ def assemble(cavalry, archer, level):
 # The share of its triangles a part keeps on the fine level. The horse carries less detail than the trooper needed.
 LIMITS = {"coat": 0.33, "face": 0.55, "sleeve": 0.7, "hand": 0.75, "quiver": 0.6, "horse": 0.76, "cloth": 0.4}
 REIN_DROP, REIN_WIDE = 2.6, 0.9
-# The fine level is drawn at the cost of the Cavalry: at most its 6,446 corners and 5,748 triangles.
-CORNERS = 6450
+# Where thinning the fine level stops, by its own count, which misses corners that go with a dropped triangle: 6,426 are
+# left. This only tunes the shape. The ceilings are the Cavalry's counts, in parts.json, and `within_limits` holds to them.
+THIN_TO = 6450
 LOOKS = [0, *range(1, 61, 3), *range(61, 140, 3), *range(140, 180, 3)]  # the poses in which a hidden face is looked for
 SMALL, DEAR = 200, 30  # parts with fewer triangles than this keep their shape better, by this factor
 SEAM_SLIP = 4  # texels a paint seam may move
@@ -867,7 +868,18 @@ def lighten(mesh, moves):
     # Straps and bags are small and lie close on what is under them: a slight change would sink them into it.
     of = islands(mesh)
     dear = np.where(np.bincount(of)[of] < SMALL, DEAR, 1)
-    return thin_seams(mesh, CORNERS, fixed, dear)
+    return thin_seams(mesh, THIN_TO, fixed, dear)
+
+
+def within_limits(mesh):
+    """Stop before anything is written if the fine level costs more to draw than parts.json allows."""
+    limits = json.loads(Path(__file__).with_name("parts.json").read_text())["limits"]
+    for what, count, most in (
+        ("corners", len(mesh.v), limits["fine_level_corners"]),
+        ("triangles", len(mesh.f), limits["triangles"][0]),
+    ):
+        if count > most:
+            raise SystemExit(f"The fine level has {count} {what}, and may have {most}.")
 
 
 # --- Paint ----------------------------------------------------------------------
@@ -1003,6 +1015,7 @@ def main():
             colours.setdefault(name, []).extend(some)
     moves = poses(cavalry)
     meshes[0] = lighten(meshes[0], moves)
+    within_limits(meshes[0])
     levels, corners, indices = [], 0, 0
     for mesh in meshes:
         levels.append({"corners": [corners, len(mesh.v)], "indices": [indices, mesh.f.size]})
