@@ -11,7 +11,8 @@ fn window(p: vec3f, foot: f32, own: vec2u) -> f32 {
     if own.y == 0u || p.z-foot <= LOW { return 0.; }
     let way = normalize(p-board.eye);
     let over = way.xy/max(length(way.xy),.0001);
-    var most = 0.;
+    // How much of it stays: where two windows meet, both take their share.
+    var stays = 1.;
     for (var i = own.x; i < own.x+own.y; i++) {
         let ball = board.windows[i];
         // Only what stands before the piece hides it. Measured over the ground: a low wall close before it is no nearer to an
@@ -20,7 +21,7 @@ fn window(p: vec3f, foot: f32, own: vec2u) -> f32 {
         if before <= -2. { continue; }
         let to = ball.xyz-board.eye;
         let off = length(to-way*dot(to,way))/ball.w;
-        most = max(most,(1.-smoothstep(1.,1.5,off))*smoothstep(-2.,2.,before));
+        stays *= 1.-(1.-smoothstep(1.,1.5,off))*smoothstep(-2.,2.,before);
     }
-    return most*smoothstep(LOW,OPEN,p.z-foot);
+    return (1.-stays)*smoothstep(LOW,OPEN,p.z-foot);
 }
