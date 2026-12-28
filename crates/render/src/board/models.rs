@@ -610,7 +610,7 @@ mod tests {
         for _ in 0..2 {
             crowd.add(7, &level(600), Stand::new([0.; 3], 0., true));
         }
-        let (drawn, stands) = &crowd.lists[&(7, 0)];
+        let (drawn, stands) = &crowd.lists[&(false, 7, 0)];
         assert_eq!((drawn, stands.len()), (&level(600), 2));
     }
 
