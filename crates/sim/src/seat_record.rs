@@ -94,7 +94,8 @@ pub struct TreatyRecord {
 pub struct WarRecord {
     pub turn: u32,
     pub against: u8,
-    /// Battles this seat's units started against the enemy team while this war lasted.
+    /// Battles this seat's units started against the enemy team while this war lasted,
+    /// plus the Settlers they took from it and the tiles they pillaged.
     #[serde(default)]
     pub attacks: u32,
     /// Cities this seat took from the enemy team while this war lasted.
@@ -161,17 +162,23 @@ impl SeatRecord {
             self.first_roman_promotion_turn = Some(turn);
         }
         for event in events {
-            if let Event::Battle {
-                attacker: legatum_core::events::Attacker::Unit(_),
-                attacker_owner,
-                defender: Defender::Unit { owner, .. } | Defender::City { owner, .. },
-                ..
-            } = event
-                && *attacker_owner == seat
+            // An enemy we struck, pillaged, or took a Settler from.
+            let struck = match event {
+                Event::Battle {
+                    attacker: legatum_core::events::Attacker::Unit(_),
+                    attacker_owner,
+                    defender: Defender::Unit { owner, .. } | Defender::City { owner, .. },
+                    ..
+                } if *attacker_owner == seat => Some(*owner),
+                Event::SettlerCaptured { from, to, .. } if *to == seat => Some(*from),
+                Event::TilePillaged { raider, owner, .. } if *raider == seat => Some(*owner),
+                _ => None,
+            };
+            if let Some(owner) = struck
                 && let Some(war) = self
                     .wars
                     .iter_mut()
-                    .find(|w| w.ended_turn.is_none() && w.against == state.team_of(*owner).0)
+                    .find(|w| w.ended_turn.is_none() && w.against == state.team_of(owner).0)
             {
                 war.attacks += 1;
             }
@@ -602,6 +609,14 @@ mod tests {
             (1, 1, 0)
         );
         assert_eq!((r.wars[0].attacks, r.wars[0].captures), (0, 1));
+        let stolen = Event::SettlerCaptured {
+            unit: legatum_core::UnitId(9),
+            from: PlayerId(1),
+            to: PlayerId(0),
+            at: legatum_core::Hex::new(0, 0),
+        };
+        r.observe(PlayerId(0), 26, &s, &[stolen]);
+        assert_eq!(r.wars[0].attacks, 1);
         assert_eq!(r.cities_at_turns["25"], Some(1));
         assert_eq!(r.cities_at_turns["50"], None);
         let mut other = SeatRecord::default();
