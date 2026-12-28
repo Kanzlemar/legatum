@@ -18,3 +18,4 @@
   standing pose, counting roll, and look at the in-between rows: a gun that changes sides also passes through the body.
 - **A hand keeps its grip through that blend only if it holds the same spot in both poses.** Two hands that swap ends both let go half-way. Leave one where it is, and
   measure the gap between the meshes at shares 0.125 and 0.875 of a one-hex move.
+- **Look at the fall from low down and from both sides** (heading 250 and 80, lean 25). A dropped gun or staff that turns straight from the hands to the ground goes through the raised thighs. Count its edges against the body's faces in every row. A coat skirt has to follow the thighs from about 3 units above the hip joint, or the breeches come through it as soon as the hips bend.

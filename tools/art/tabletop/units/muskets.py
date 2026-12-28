@@ -290,7 +290,7 @@ class Shooter(Man):
                 turn={0: (0, 0, 0), .10: (6, 0, 0), .30: (12, 0, 6), .52: (44, -4, 10), .70: (84, -5, 12), 1: (87, -5, 12)},
                 spine={0: (0, 0, 0), .09: (15, 0, -8), .28: (-8, 6, 8), .52: (-22, 5, 10), .72: (5, 0, 6), .78: (1, 0, 6), 1: (3, 0, 6)},
                 head={0: (0, 0, 0), .10: (-16, 0, 0), .3: (18, 0, 5), .52: (22, 0, 10), .72: (92, 6, 24), .8: (84, 6, 26), 1: (87, 6, 28)},
-                foot_l={0: (0, 0, 0, 0), .30: (0, 0, 0, 0), .56: (.6, 5.5, 1.6, 30), .74: (1.4, 8.6, -1.6, 62), 1: (1.4, 8.6, -1.6, 62)},
+                foot_l={0: (0, 0, 0, 0), .30: (0, 0, 0, 0), .56: (.6, .7 * self.SLIDE, 1.6, 26), .74: (1.2, self.SLIDE, .5, 34), 1: (1.2, self.SLIDE, .5, 34)},
                 foot_r={0: (0, 0, 0, 0), .26: (0, 0, 0, 0), .52: (-.6, 3.6, 1.0, 14), .72: (-1.4, 6.6, .1, 6), 1: (-1.4, 6.6, .1, 6)},
                 hand_r={0: (0, 0, 0), .12: (-1.5, 1.5, 3), .34: (-4, 3, 6), .56: (-7, 1, 6), .74: (-8.5, 0, 0), 1: (-8.5, 0, 0)},
                 hand_l={0: (0, 0, 0), .12: (1.5, 2.5, 4), .34: (4, 3, 6), .56: (6, 1, 5), .74: (7, 0, -.5), 1: (7, 0, -.5)},
@@ -326,7 +326,8 @@ class Shooter(Man):
     def rest_falls(self, t, gun):
         return {}
 
-    LIES = (-13, -8, .95), (.12, .99, 0.), (-1, .3, .25)
+    # Where the gun comes to lie, how far it swings clear of his legs on the way, and how far his left heel slides on the stone.
+    LIES, CLEAR, SLIDE = ((-14.7, -8, .95), (.12, .99, 0.), (-1, .3, .25)), np.array([0, 0, 1.25]), 4.4
 
     def dropped(self, k, t):
         """The gun tips over from his hand and comes to lie on the ground."""
@@ -335,8 +336,12 @@ class Shooter(Man):
         a = float(k('tip', t)[0])
         r = halfway(self.gun[:, :3], end[:, :3], a)
         mid = lambda f: f[:, 3] + f[:, :3] @ np.array([0, 9., 0])  # noqa: E731
-        p = mid(self.gun) * (1 - a) + mid(end) * a + [0, 0, 5. * a * (1 - a)]
-        return np.c_[r, p - r[:, 1] * 9.]
+        p = mid(self.gun) * (1 - a) + mid(end) * a + 4 * a * (1 - a) * self.CLEAR
+        gun = np.c_[r, p - r[:, 1] * 9.]
+        # Its butt slides over the edge of the stone, not through it.
+        ends = np.array([at(gun, [x, 0, z]) for x in (-.6, .6) for z in (0, -3.6)])
+        gun[2, 3] += ((1 - soft(np.hypot(ends[:, 0], ends[:, 1]), 11.2, 13.5)) * np.maximum(0, STONE + .05 - ends[:, 2])).max()
+        return gun
 
 
 class Arquebusier(Shooter):
@@ -500,7 +505,7 @@ class Musketman(Shooter):
     LEFT, POLE = -188, (.4, -.9, -.9)
     CARRY = np.radians(34), (.2, -.8, -1.2), 3, 'l'
     pouch = [-4.3, 2.2, 22.6], [-.8, .5, -.35], [.15, .8, -.6]
-    LIES = (-13.4, -9, .95), (.06, 1, 0.), (-1, .1, .25)
+    LIES, CLEAR, SLIDE = ((-14.4, -9, .95), (.06, 1, 0.), (-1, .1, .25)), np.array([-4., 2.5, 3.5]), 2.2
 
     def staff(self, gun, foot):
         """The rest under the gun, one length throughout. Its foot stands where it is put, and the stock slides in the fork to allow that."""
@@ -547,17 +552,17 @@ class Musketman(Shooter):
             for k in (0, .25, .5, .75):
                 t.shade(band(np.abs((t.u - k + .5) % 1 - .5), -1, .004, .004) * soft(t.v, .25, .4), .35)
             t.shade(band(t.v, .935, .955, .01), .74), t.shade(soft(t.v, .96, 1), 1.12)
-        self.add('skirt', skirt, ((22, 5), (13, 3), (8, 2)), (270, 90), lambda p, u, v: self.drape(p, much=.97, over=4.5), tails,
+        self.add('skirt', skirt, ((22, 5), (13, 3), (8, 2)), (270, 90), lambda p, u, v: self.drape(p, much=.97, start=3, over=3.5), tails,
                  relief=lambda u, v, p: .30 * v * np.sin(2 * np.pi * u * 9 + 2 * noise(p, 3., 7)) + .06 * noise(p, .8, 3))
 
         def inside(u, v):
             q = skirt(u, 1 - .45 * v)
             m = (J['pelvis'] * [1, 1, 0] + q * [0, 0, 1])
             return m + (q - m) * (1 - .035 - .10 * v)[..., None]
-        self.add('lining', inside, ((22, 3), (13, 2), None), (60, 24), lambda p, u, v: self.drape(skirt(u, 1 - .45 * v), much=.97, over=4.5), plain((96, 70, 44)), flip=True)
+        self.add('lining', inside, ((22, 3), (13, 2), None), (60, 24), lambda p, u, v: self.drape(skirt(u, 1 - .45 * v), much=.97, start=3, over=3.5), plain((96, 70, 44)), flip=True)
         for s in 'lr':
             breeches = lambda t: (t.put(1, RED), t.shade(1, 1 + .05 * noise(t.p, 1., 4)), t.shade(soft(t.v, .87, .95), .6))  # noqa: E731
-            self.leg(s, 'breeches', 0, .60, [(0, 1.7), (.08, 2.3), (.25, 2.7), (.42, 2.75), (.54, 2.35), (.60, 1.5)], breeches, ((12, 8), (8, np.array([.6, .75, .88, 1])), (6, np.array([.62, .8, 1]))), (150, 110),
+            self.leg(s, 'breeches', 0, .60, [(0, 1.4), (.08, 1.75), (.25, 2.15), (.42, 2.65), (.54, 2.35), (.60, 1.5)], breeches, ((12, 8), (8, np.array([.6, .75, .88, 1])), (6, np.array([.62, .8, 1]))), (150, 110),
                      relief=lambda u, v, p: .20 * np.abs(np.sin(np.pi * u * 11 + noise(p, 2., 5))) * (.3 + .7 * soft(v, .3, 1)))
             stocking = lambda t: (t.put(1, (196, 184, 156)), t.shade(1, 1 + .03 * np.sin(2 * np.pi * t.u * 20)), t.put(1 - soft(t.v, .20, .23), (112, 34, 30)),  # noqa: E731
                                   t.shade(band(t.v, .19, .26, .03), .7))
@@ -715,11 +720,11 @@ class Musketman(Shooter):
         return {'rest': rest}
 
     def rest_falls(self, t, gun):
-        end = frame([9.5, 15, 1.1], [.45, -1, -.02], [0, .1, 1])
+        end = frame([20, 17, 1.1], [-1, -.06, -.02], [0, .1, 1])  # Ahead of the stone, clear of both feet.
         a = float(soft(t, .10, .62))
         r = halfway(self.fork[:, :3], end[:, :3], a)
         mid = lambda f: f[:, 3] + f[:, 1] * 13  # noqa: E731
-        p = mid(self.fork) * (1 - a) + mid(end) * a + [0, 0, 4 * a * (1 - a)]
+        p = mid(self.fork) * (1 - a) + mid(end) * a + 4 * a * (1 - a) * np.array([-1, 5, 1])
         return {'rest': np.c_[r, p - r[:, 1] * 13]}
     both = True
 
@@ -732,6 +737,7 @@ class Rifleman(Shooter):
                  half=[(0, .5), (2.5, .48), (5.4, .36), (7.4, .46), (9.6, .46), (14, .42), (27.6, .34)],
                  barrel=[(8.3, .46), (11, .41), (20, .33), (30.6, .29)])
     pouch = [-4.6, -.6, 21.6], [-.95, -.2, .1], [.1, -.35, -.9]
+    SLIDE = 3.
 
     def stand(self):
         self.gun = frame([0, 0, 0], [.60, .44, .67], [-.45, -.15, 1])
@@ -769,19 +775,19 @@ class Rifleman(Shooter):
         def tails(t):
             wool(t)
             t.shade(band(t.u, .505, .513, .003), .4), t.shade(band(t.v, .945, .96, .01), .7), t.shade(soft(t.v, .965, 1), 1.15)
-        self.add('skirt', skirt, ((24, 5), (14, 3), (8, 2)), (260, 70), lambda p, u, v: self.drape(p, much=.97, over=4.5), tails,
+        self.add('skirt', skirt, ((24, 5), (14, 3), (8, 2)), (260, 70), lambda p, u, v: self.drape(p, much=.97, start=3, over=3.5), tails,
                  relief=lambda u, v, p: .24 * v * np.sin(2 * np.pi * u * 8 + 2 * noise(p, 3., 7)))
 
         def inside(u, v):
             q = skirt(u, 1 - .45 * v)
             m = (J['pelvis'] * [1, 1, 0] + q * [0, 0, 1])
             return m + (q - m) * (1 - .035 - .10 * v)[..., None]
-        self.add('lining', inside, ((24, 3), (14, 2), None), (60, 24), lambda p, u, v: self.drape(skirt(u, 1 - .45 * v), much=.97, over=4.5), plain((30, 34, 46)), flip=True)
+        self.add('lining', inside, ((24, 3), (14, 2), None), (60, 24), lambda p, u, v: self.drape(skirt(u, 1 - .45 * v), much=.97, start=3, over=3.5), plain((30, 34, 46)), flip=True)
         for s in 'lr':
             def trousers(t):
                 t.put(1, SKY)
                 t.shade(1, 1 + .06 * noise(t.p, .5, 33) + .05 * noise(t.p, 2., 34)), t.shade(band(np.abs((t.u + .5) % 1 - .5), -1, .006, .005), .72), t.shade(soft(t.v, .965, .975), .72)
-            self.leg(s, 'trousers', 0, 1.01, [(0, 1.7), (.07, 2.25), (.2, 2.45), (.36, 2.15), (.5, 1.85), (.62, 1.72), (.78, 1.62), (.92, 1.58), (.99, 1.62), (1.0, 1.4)], trousers,
+            self.leg(s, 'trousers', 0, 1.01, [(0, 1.4), (.07, 1.75), (.2, 2.05), (.36, 2.1), (.5, 1.85), (.62, 1.72), (.78, 1.62), (.92, 1.58), (.99, 1.62), (1.0, 1.4)], trousers,
                      ((13, 14), (8, 7), (6, 4)), (120, 210),
                      relief=lambda u, v, p: ((.30 * np.exp(-((v - .48) / .09) ** 2) + .34 * np.exp(-((v - .93) / .07) ** 2)) * ridges(p + .5 * noise(p, 1.6, 44)[..., None], (2.4, 2.4, .75), 43)
                                              + .13 * ridges(p, (1.4, 1.4, 2.6), 12)))
