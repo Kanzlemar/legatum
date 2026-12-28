@@ -6,10 +6,11 @@ Privacy section is the promise to players.
 - The page (`app/src/ui/ask/askClaude.ts`) sends `POST /v1/ask` with `{rules, question, facts}`, only after the player agrees
   and only in a single-player game. A fact is one of the bar's own written answers (`app/src/ui/ask/questions.ts`),
   worked out from what the player can see. The game's state never leaves the browser.
-- `rules` is the game's rules version (`saveVersion` in `app/src/rules.generated.json`). An earlier build, kept so that a
-  saved game can be finished, may differ from the Guide in the Worker: it gets 409 before anything is counted or asked, and
-  the bar gives its written answer. A rules change deploys the Worker again.
-- The model gets the in-game Guide (`app/public/guide/phone.json`, without the credits), then the facts, then the
+- The Worker reads the in-game Guide from the live site (`src/guide.ts`), so a change to the rules needs no deploy here. Each
+  question reads the site's `versions.json`, and the Guide again only when the site has a new build.
+- `rules` is the game's rules version. An earlier build, kept so that a saved game can be finished, may differ from the live
+  Guide: it gets 409 before anything is counted or asked, and the bar gives its written answer.
+- The model gets the Guide (`app/public/guide/phone.json`, without the credits), then the facts, then the
   question. The Guide and instructions are the same for everyone, so they are read from the prompt cache.
 - Claude can cite only the ids of real facts and Guide sections: the reply's schema lists them. A section's id is made from its
   title, because Claude mixed up numbered ones.
@@ -63,7 +64,8 @@ closest written answer.
 | `busy` | Anthropic was rate limited, overloaded, slow or out of reach |
 | `answer` | the reply failed `check` |
 | `failed` | anything else: a request Anthropic refused, or a reply that was not usable |
-| `rules` | the game is on other rules than the Guide here |
+| `rules` | the game is on other rules than the live Guide |
+| `guide` | the live site's Guide could not be read, or the site was changing |
 | `off` | there is no key |
 
 Once a day `.github/workflows/ask-check.yml` asks the live Worker one question. If no answer comes in three tries, it opens
