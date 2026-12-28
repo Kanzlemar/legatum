@@ -59,6 +59,7 @@ KNEELS = 'composite-archer',  # His hips can't shift without his knee sliding on
 MOUNTED = dict.fromkeys(('horseman', 'cataphract', 'cavalry', 'cuirassier'), ([4, 5], 18, 19, 20, [21, 22, 25, 26], [27, 30]))
 MOUNTED['rider'] = [4], 17, 18, 19, [20, 21, 23, 31], [24, 26]
 MOUNTED['keshig'] = [4, 5], 18, 19, 20, [21, 22, 25, 26, 27, 30], []  # Bow, arrow and both hands stay as one.
+TOSSES = 'cavalry', 'cuirassier', 'keshig'  # Horses that once in a round stretch their necks down and then throw up their heads.
 ALL = [*UNITS, 'elephant', *MOUNTED]
 
 
@@ -235,8 +236,13 @@ def elephant():
     return out
 
 
-def mounted(poses, grip, chin, tail, hips, chest, head, upper, held):
-    """A horse and its rider at rest. The horse lets its head sink and looks aside, then lifts it, and flicks its tail twice. The rider's
+def toss(t):
+    """How far the neck goes down, below 0, and up, over 0, for a horse that is tired of standing."""
+    return np.interp(t, [0, .5, .58, .64, .69, .74, .78, .84, 1], [0, 0, -.7, -1, -.6, 1, .35, .1, 0])
+
+
+def mounted(poses, grip, chin, tosses, tail, hips, chest, head, upper, held):
+    """A horse and its rider at rest. The horse lets its head sink and looks aside, then lifts it, and flicks its tail twice; some also toss it. The rider's
     upper body takes the library's idle about his waist in one piece, so his far hand keeps the reins and his shield. A long weapon
     leans half as far, about his grip on it. Legs, barrel and stone stay as they are."""
     x, y, z = np.eye(3)
@@ -252,8 +258,9 @@ def mounted(poses, grip, chin, tail, hips, chest, head, upper, held):
     dock = [joint(b, a) for a, b in zip((1, *tail), tail)]
     for i, t in enumerate(np.arange(ROWS) / ROWS):
         m = out[i]
-        m[2] = hung(m[1], (-3 + 3 * wave(t, 1, .4)) * x + 2.5 * wave(t, 1, .1) * z, neck)
-        m[3] = hung(m[2], 2.5 * wave(t, 2, .3) * x + 4 * wave(t, 1, .15) * z, poll)
+        nod = toss(t) if tosses else 0
+        m[2] = hung(m[1], (-3 + 3 * wave(t, 1, .4) + 13 * nod) * x + 2.5 * wave(t, 1, .1) * z, neck)
+        m[3] = hung(m[2], (2.5 * wave(t, 2, .3) + 13 * nod) * x + 4 * wave(t, 1, .15) * z, poll)
         for k, b in enumerate(tail):
             m[b] = hung(m[(1, *tail)[k]], (8 + 4 * k) * (beats(t - .05 * k) - beats(t - .12 - .05 * k)) * y, dock[k])
         lean = sum(turns[b][i] for b in ('spine_01', 'spine_02', 'spine_03')) * SEATED
@@ -320,7 +327,7 @@ def made(folder, unit):
         rows = elephant()
     elif unit in MOUNTED:
         rows = mounted(moving, MOUNTED[unit][-1] and palm(folder, MOUNTED[unit][-1][0]),
-                       lowest(folder, [MOUNTED[unit][3]]), *MOUNTED[unit])
+                       lowest(folder, [MOUNTED[unit][3]]), unit in TOSSES, *MOUNTED[unit])
     else:
         feet = [lowest(folder, bones) if on == 'end' else None for _, bones, _, on in UNITS[unit][0]]
         rows = standing(moving, feet, 0 * SHIFT if unit in KNEELS else SHIFT, *UNITS[unit])
