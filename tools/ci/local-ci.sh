@@ -6,7 +6,8 @@
 #
 # Used while GitHub Actions is unavailable (2026-11-21: the private repo's Actions limit). Every step runs even if an
 # earlier one fails, so one run shows every failure. In a Claude cloud container set LEGATUM_WASM_NO_OPT=1: its proxy
-# blocks the binaryen download wasm-pack needs for wasm-opt. Exit status is non-zero if any step failed.
+# blocks the binaryen download wasm-pack needs for wasm-opt. On Linux, install mesa-vulkan-drivers first, or the 3D map
+# step fails. Exit status is non-zero if any step failed.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 

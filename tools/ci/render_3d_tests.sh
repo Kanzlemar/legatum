@@ -3,7 +3,7 @@
 #
 # The 3D map's own Rust tests: crates/render with its `landscape` feature, which no group in rust_test_groups.py turns
 # on. Run by local-ci.sh (all) and by ci.yml's `render-3d`, which gives the one long test a runner of its own
-# (hidden-land) beside the others (rest). A new test runs here unless it is named below.
+# (hidden-land) beside the others (rest). A new library or board test runs here unless it is named below.
 #
 # The drawing tests need a graphics chip; on Linux a software one does (apt-get install mesa-vulkan-drivers). Without
 # one they print "skipped: ..." and pass, so any such line fails this script: green means every test really ran.

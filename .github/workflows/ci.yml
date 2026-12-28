@@ -168,7 +168,8 @@ jobs:
           cargo nextest run --cargo-profile ci-test $args --no-fail-fast
 
   render-3d:
-    # The 3D map's own Rust tests, drawn on Mesa's software graphics chip; only when the 3D map's inputs change.
+    # The 3D map's own Rust tests, drawn on Mesa's software graphics chip; only when the 3D map's own
+    # files change (the filter in `changes`), not for a change to crates/core or crates/client alone.
     # x86: the drawing tests take a third longer on the arm64 runners.
     needs: changes
     if: needs.changes.outputs.map3d == 'true'
