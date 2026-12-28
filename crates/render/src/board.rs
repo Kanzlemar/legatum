@@ -250,7 +250,7 @@ struct Pose {
     fade: f32,
     /// Where its siege gear stands, if it has any.
     gear: [f32; 2],
-    /// Its place without the lunge it makes, or the blow it takes.
+    /// Its place without the lunge it makes or the blow it takes, but with any step aside for another.
     rest: [f32; 2],
 }
 
@@ -1270,10 +1270,10 @@ impl Board {
     /// Where a posed piece stands. Before a small town a lunge starts from where it is drawn and ends as far on as the page has it,
     /// in a straight line, and whoever shares the town makes way for it.
     fn feet(&self, p: &Pose) -> [f32; 2] {
-        let home = |c: &&City| c.tile == p.home && !plan::wide(reach(c));
-        if !self.cities.iter().any(|c| home(&c)) {
+        let small = |c: &&City| c.tile == p.home && !plan::wide(reach(c));
+        let Some(town) = self.cities.iter().find(small) else {
             return self.place(p.at);
-        }
+        };
         let off = |p: &Pose| [p.at[0] - p.rest[0], p.at[1] - p.rest[1]];
         let far = |p: &Pose| off(p)[0].hypot(off(p)[1]);
         // Where it rests, which way it lunges, and how far.
@@ -1290,14 +1290,31 @@ impl Board {
                 continue;
             }
             let ([a, b], [e, s], long) = lunge(other);
-            let (along, beside) = ((x - a) * e + (y - b) * s - long, (y - b) * e - (x - a) * s);
-            let room = PASS * (1. - (along / PASS).powi(2));
-            // One right in its way always goes to the same side.
-            let side = if beside > -0.5 { 1. } else { -1. };
-            let aside = side * (room - side * beside).max(0.);
+            let (ahead, beside) = ((x - a) * e + (y - b) * s, (y - b) * e - (x - a) * s);
+            let side = self.passes(town, other, [e, s]);
+            let clear = |room: f32| (room - side * beside).max(0.);
+            // One in the way steps aside as the lunge comes, and stays there until it has gone back.
+            let steps = (long / ahead.max(8.)).min(1.) * (ahead / 8.).clamp(0., 1.);
+            let near = PASS * (1. - ((ahead - long) / PASS).powi(2));
+            let aside = side * clear(near).max(clear(PASS) * steps);
             (x, y) = (x - s * aside, y + e * aside);
         }
         [x, y]
+    }
+
+    /// To which side of a lunge the other of two before a small town makes way. It goes by their two places and the side of the hex
+    /// attacked, so it stays the same all through, whatever blows they take.
+    fn passes(&self, town: &City, lunges: &Pose, [e, s]: [f32; 2]) -> f32 {
+        let step = std::f32::consts::FRAC_PI_3;
+        let (sin, cos) = ((s.atan2(e) / step).round() * step).sin_cos();
+        let width = self.land.width();
+        let [a, b] = geom::center(town.tile as i32 % width, town.tile as i32 / width);
+        let first = (lunges.rest[0] - a) * PAIR[0] + (lunges.rest[1] - b) * PAIR[1] >= 0.;
+        let k = if first { 1. } else { -1. };
+        let [own, other] = [k, -k].map(|k| self.place([a + k * PAIR[0], b + k * PAIR[1]]));
+        let beside = (other[1] - own[1]) * cos - (other[0] - own[0]) * sin;
+        // One right in its way always goes to the same side.
+        if beside > -0.5 { 1. } else { -1. }
     }
 
     /// Where a place on the page lies on the board.
@@ -3149,19 +3166,26 @@ mod tests {
             (row[13], row[14]) = (a, b);
             row
         };
-        for (side, most) in (0..6).flat_map(|e| [(e, 0.4), (e, 0.5)]) {
+        let kinds = [(0.4, 0.), (0.5, 0.), (0.4, 2.), (0.5, 2.)];
+        for (side, (most, hit)) in (0..6).flat_map(|e| kinds.map(|k| (e, k))) {
             let (sin, cos) = (side as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
             let mut last: Option<[[f32; 2]; 2]> = None;
             let mut first = [0.; 2];
             for k in 0..=100 {
                 let long = most * geom::HEX_W * k as f32 / 100.;
                 let out = [cos * long, sin * long];
-                let rows = [row(0., PAIR, out), row(1., PAIR.map(|v| -v), [0.; 2])];
+                // A blow both may take on the way, the first across its line.
+                let blow = hit * (k as f32 / 100. * std::f32::consts::PI).sin();
+                let struck = [out[0] - sin * blow, out[1] + cos * blow];
+                let rows = [
+                    row(0., PAIR, struck),
+                    row(1., PAIR.map(|v| -v), [blow, blow]),
+                ];
                 board.poses = rows.iter().map(|r| Pose::read(r).unwrap()).collect();
                 let now = [0, 1].map(|i| board.feet(&board.poses[i]));
                 // The page hangs their badges by where it posed them.
                 assert_eq!(now, [0, 1].map(|i| board.stand(board.poses[i].at)));
-                let named = format!("{named} lunge {side} {most} {k}: {now:?}");
+                let named = format!("{named} lunge {side} {most} {hit} {k}: {now:?}");
                 assert!(far(now[0], now[1]) > 15., "{named}");
                 match last {
                     Some(last) => {
@@ -3170,7 +3194,7 @@ mod tests {
                             "{named}"
                         );
                         let on = |[a, b]: [f32; 2]| a * cos + b * sin;
-                        assert!(on(now[0]) > on(last[0]), "{named}");
+                        assert!(hit > 0. || on(now[0]) > on(last[0]), "{named}");
                     }
                     None => first = now[0],
                 }
@@ -3182,6 +3206,21 @@ mod tests {
                 (e * sin - s * cos).abs() < 0.01 && e.hypot(s) > 7.,
                 "{named} {side}: {e} {s}"
             );
+        }
+        // A light blow to either, from any side, moves neither far.
+        for (struck, turn) in (0..2).flat_map(|i| (0..24).map(move |t| (i, t))) {
+            let (sin, cos) = (turn as f32 * std::f32::consts::PI / 12.).sin_cos();
+            let [still, hit] = [0., 0.01].map(|by| {
+                let rows = [0, 1].map(|i| {
+                    let out = if i == struck { by } else { 0. };
+                    let rest = PAIR.map(|v| if i == 0 { v } else { -v });
+                    row(i as f32, rest, [cos * out, sin * out])
+                });
+                board.poses = rows.iter().map(|r| Pose::read(r).unwrap()).collect();
+                [0, 1].map(|i| board.feet(&board.poses[i]))
+            });
+            let moved = far(still[0], hit[0]).max(far(still[1], hit[1]));
+            assert!(moved < 0.1, "{named} blow {struck} {turn}: {moved}");
         }
         board.poses.clear();
     }

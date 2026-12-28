@@ -403,6 +403,22 @@ it('lets a partner stand aside as a unit attacks out of the hex they share, and 
   }
 });
 
+it('leaves the board to make way before a small town, and tells a lunge from a place', () => {
+  for (const to of [32, 34, 16, 17, 48, 49]) {
+    const at = attack(to, 9, false, 1), p = player();
+    let far = 0;
+    for (let t = 1000; t < 2900; t += 1000 / 60) {
+      const input = at(t);
+      input.view.cities.push({ id: 1, pos: hex(33), visible: true, population: 2 } as never);
+      const rows = p.show(input, 1000 / 60);
+      [5, 9].forEach((id, i) => { expect(rows.get(id)!.rest.x - pt(33).x).toBeCloseTo(townStack(i).x, 3); expect(rows.get(id)!.rest.y - pt(33).y).toBeCloseTo(townStack(i).y, 3); });
+      const { x, y, rest } = rows.get(5)!;
+      far = Math.max(far, Math.hypot(x - rest.x, y - rest.y));
+    }
+    expect(far).toBeGreaterThan(20);
+  }
+});
+
 it('stands two in one hex beside each other until one of them sets off', () => {
   const rows = player().show(attack(34, 9, true)(1000));
   expect(rows.get(5)!.x - rows.get(9)!.x).toBeCloseTo(2 * 18 * 1.16 / 1.25, 3);

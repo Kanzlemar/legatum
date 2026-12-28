@@ -56,6 +56,8 @@ const smooth = (k: number) => { const c = clamp(k); return c * c * (3 - 2 * c); 
 const heading = (from: Pt, to: Pt) => Math.atan2(from.x - to.x, to.y - from.y);
 const span = (from: Pt, to: Pt) => Math.hypot(to.x - from.x, to.y - from.y);
 
+/** A city of this size keeps its garrison inside (`plan::wide` in crates/render). A smaller one's stands before it. */
+const WIDE_FROM = 8;
 /** Where a unit's siege gear stands from the middle of the hex, in world units: beside it, toward the player, and inside the hex. */
 function gearSpot(kind: UnitKind, stacked: boolean, town: boolean): Pt {
   const wide = unitClass(kind) === 'Mounted';
@@ -386,6 +388,7 @@ export function unitPoser() {
       }
       const slots = slotsAt(shown.members, fx?.plan, fx?.t ?? 0, allied);
       const towns = new Set(view.cities.map(c => `${c.pos.q},${c.pos.r}`));
+      const small = new Set(view.cities.filter(c => c.visible && c.population < WIDE_FROM).map(c => hexKey(c.pos)));
       const hexPx = cam.zoom * HEX_SIZE;
       const spacing = (i: number, key: string) => { const o = stackOffset(i, hexPx, stackSpacing(hexPx)); return towns.has(key) ? townStack(i) : { x: o.x / cam.zoom, y: o.y / cam.zoom }; };
       giving?.look(cam.zoom, spacing);
@@ -503,10 +506,12 @@ export function unitPoser() {
           return room;
         });
         // One who falls stays where he was struck.
-        const way = fx && giving?.at(member, fallen ? death : t) || { x: 0, y: 0 };
+        const way = { ...(fx && giving?.at(member, fallen ? death : t) || { x: 0, y: 0 }) };
+        // Before a small town the board sets out the places anew, and makes room there itself (`Board::feet`).
+        if (small.has(here)) { const c = world(pixelToHex(middle.x, middle.y, HEX_SIZE)), k = smooth((span(c, m.at) - 16) / 15); way.x *= k; way.y *= k; }
         const place = { x: at.x + m.slip.x + back.x + way.x, y: at.y + m.slip.y + back.y + way.y };
         rows.push(index, home, place.x, place.y, m.facing, smooth(m.turn),
-          clip, clip === Clip.Walk ? progress : clamp(progress), total, m.rolled, fade, m.at.x + m.gear.x, m.at.y + m.gear.y, m.at.x, m.at.y);
+          clip, clip === Clip.Walk ? progress : clamp(progress), total, m.rolled, fade, m.at.x + m.gear.x, m.at.y + m.gear.y, m.at.x + way.x, m.at.y + way.y);
         places.set(u.id, { ...place, home });
       });
       memory = next;
