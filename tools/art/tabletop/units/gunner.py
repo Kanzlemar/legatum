@@ -93,6 +93,7 @@ class Figure:
         self.away = unit(wrist - self.grip)
         self.frame = np.stack([self.along, self.away, np.cross(self.along, self.away)], 1)
         self.off = np.linalg.norm(wrist - self.grip)
+        self.set = {}  # how each hand is turned about the shaft at rest
 
     @property
     def levels(self):
@@ -149,15 +150,19 @@ class Figure:
             pole = chest[:, :3] @ np.array(k[f"elbow_{s}"], float)
             free = k["free_" + s]
             elbow = start
+            local = np.stack([along, rows[SHAFT, :, :3] @ self.away, rows[SHAFT, :, :3] @ self.frame[:, 2]], 1)
             for _ in range(4):  # the hand turns about the shaft until its wrist points at the elbow
                 side = elbow - hold
                 side = unit(side - along * (along @ side))
+                if k.get("firm"):
+                    side = local @ self.set[s]
                 wrist, held = hold + side * self.off, along
                 if free is not None:  # an open grip follows the arm
                     wrist = wrist * (1 - free[0]) + np.array(free[1:4]) * free[0]
                     side = unit(side * (1 - free[0]) + unit(elbow - wrist) * free[0])
                     held = unit(along - side * (side @ along))
                 (m[names[0]], m[names[1]]), elbow, end = self.limb(names, start, wrist, pole)
+            self.set.setdefault(s, local.T @ side)
             hand = np.stack([held, side, np.cross(held, side)], 1) @ self.frame.T
             m[names[2]] = idle.about(hand, self.grip + self.away * self.off, end)
         for b, row in m.items():
@@ -226,7 +231,7 @@ def standing(t):
     look = ease((t - 0.30) / 0.14) * (1 - ease((t - 0.66) / 0.14))
     breath = w(2)
     at = np.array(REST["at"]) + [0.28 * w(1), 0.10 * w(1, 0.1), -0.06 * abs(w(1))]
-    return REST | dict(at=at, hips=(0, 1.0 * w(1), -4), chest=(2 - 1.0 * breath, -1 - 0.8 * w(1), -4 + 2.0 * w(1, 0.15) + 3 * look),
+    return REST | dict(firm=True, at=at, hips=(0, 1.0 * w(1), -4), chest=(2 - 1.0 * breath, -1 - 0.8 * w(1), -4 + 2.0 * w(1, 0.15) + 3 * look),
                        head=(-3 + 1.0 * breath, 0, -52 + 48 * look), grip=np.array(REST["grip"]) + [0.20 * w(1), 0.12 * breath, 0.10 * breath],
                        shaft=(-0.34 + 0.012 * w(1, 0.2), 0.10 + 0.010 * breath, 1))
 
@@ -353,7 +358,7 @@ def moved(rows, back):
     return (small @ whole(rows) @ back @ big)[:, :3]
 
 
-MARCH, STRIKE, FALL, IDLE = 48, 64, 45, 28
+MARCH, STRIKE, FALL, IDLE = 48, 64, 45, 24
 SHIFT = 0.27  # metres the gun runs back
 
 
@@ -403,7 +408,7 @@ def cannon():
     for i in range(STRIKE):
         t = i / (STRIKE - 1)
         far = -SHIFT * k * runs(t - G.HIT)
-        hop = 1.1 * math.sin(math.pi * min(max((t - G.HIT) / 0.11, 0), 1))
+        hop = 0.3 * math.sin(math.pi * min(max((t - G.HIT) / 0.11, 0), 1))
         go = G.shift((0, far, 0))
         body = G.after(go, G.about_x(hop, tail))
         wheel = G.after(body, G.about_x(-math.degrees(far / r), axle))
@@ -413,6 +418,7 @@ def cannon():
         put(played(END, i / (FALL - 1)), body, (left, right), barrel)
     for i in range(IDLE):
         put(standing(i / IDLE))
+        rows[-1][list(HANDS.values())] = rows[-1][SHAFT]
     listed = fig.listed
     listed["bones"] = 24
     listed["paint"]["size"] = list(SHEET)

@@ -1007,8 +1007,9 @@ def after(a, b):
 ease = (lambda t: (lambda t: t * t * (3 - 2 * t))(min(max(t, 0.0), 1.0)))
 MARCH, STRIKE, FALL = 24, 60, 45  # rows of each clip
 HIT = 0.35
-# How far the barrel runs back, in metres (both tables give it), then how far the piece jumps at its wheels, in degrees about its spades.
-KICK = {"howitzer": (1.30, 0.9), "artillery": (1.07, 1.3)}
+# How far the barrel runs back, in metres (both tables give it), then how far the piece jumps at its wheels, in degrees about its spades:
+# only a trace, because the renderer rocks whatever fires.
+KICK = {"howitzer": (1.30, 0.2), "artillery": (1.07, 0.25)}
 
 
 def recoil(t):
@@ -1040,7 +1041,7 @@ def movements(name, g):
         t = i / (STRIKE - 1) - HIT
         # Before the shot the layer lifts the barrel a little and brings it back on the mark.
         lay = 1.6 * ease((t + 0.33) / 0.12) * (1 - ease((t + 0.17) / 0.10))
-        # The shot lifts the wheels off the stone; they drop and the piece rocks once more on its spades.
+        # The shot stirs the wheels, and the piece settles once more on its spades.
         hop = jump * (math.sin(math.pi * min(t / 0.13, 1)) + 0.28 * math.sin(math.pi * min(max((t - 0.13) / 0.10, 0), 1))) if t > 0 else 0
         body = about_x(hop, spade)
         cradle = after(body, about_x(lay - 0.5 * hop, trunnion))
