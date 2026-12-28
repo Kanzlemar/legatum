@@ -33,7 +33,7 @@ const ROUND: f32 = 75.;
 const STAY: f32 = 11.;
 /// The threads of a veil lie this far apart along the crest, and each is so long, and at the most so much longer.
 const THREADS: usize = 5;
-const APART: f32 = 2.6;
+const APART: f32 = 1.7;
 const LONG: [f32; 2] = [13., 7.];
 /// A peak's top is looked for this far round its hex's middle.
 const TOP: i32 = 12;
