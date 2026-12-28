@@ -8,4 +8,12 @@ futures of the Jetsons and Star Trek ("not literally").
 **Why.** The towers stood two to six houses high, so they read as huts on top of each other. Five versions with taller towers
 in the same places were turned down: height alone did not make a skyline.
 
-**Still open.** Which look and which heights. The user picks from pictures.
+**The look (user, same day).** The Future city is the "garden city": stepped glass and white towers with planted terraces, over
+low white houses with lawns. Streets on a grid, the tallest towers together in the middle and lower blocks toward the edge look
+like a real city. The Machine Age is "properly dreary" as drawn.
+
+**Scale (user, same day).** A single house in a late city must be as large as an Ancient one. In the first pictures it was the size
+of an Ancient doorway, which was "way too far off". It need not be exactly to scale. A city of giant skyscrapers may take more of
+the hexes round it than the 40% agreed before.
+
+**Still open.** How far it spreads and how high its towers stand. The user picks from pictures.
