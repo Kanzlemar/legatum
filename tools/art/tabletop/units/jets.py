@@ -1,4 +1,5 @@
-"""Build the four jet packs. Run from the repository root: python3 tools/art/tabletop/units/jets.py (NumPy, Pillow).
+"""Build the packs of the Jet Fighter and the Stealth Fighter. Run from the repository root:
+python3 tools/art/tabletop/units/jets.py (NumPy, Pillow). The bombers' builders beside it draw with its shapes and brushes.
 
 The airframes and their paint are drawn here from numbers. The stone, its stand, the clips and the shared corner of the
 sheet come from the packs as they were at SOURCE. x runs across the wings, y toward the nose, z up.
@@ -134,7 +135,8 @@ class Craft:
                 fan = fan[:, ::-1]
             self.tris(fan, patch.uv(*at(fan)), np.full(fan.shape[:2], gloss), 8, 1.0, False)
 
-    def done(self):
+    def done(self, among=None):
+        """Corners and triangles. `among` is what stands in their light, if more than themselves."""
         p, uv, gloss = map(np.concatenate, (self.p, self.uv, self.gloss))
         part, crease, dark = map(np.concatenate, (self.part, self.crease, self.dark))
         m = len(p)
@@ -172,7 +174,7 @@ class Craft:
         v["n"][:, 3] = np.rint(127 * np.repeat(dark, 3))
         _, first, again = np.unique(v.view(("V", v.itemsize)), return_index=True, return_inverse=True)
         v, tri = v[first], again.reshape(-1, 3)
-        lit = shade(v["p"].astype(float), v["n"][:, :3] / 127, p)
+        lit = shade(v["p"].astype(float), v["n"][:, :3] / 127, p if among is None else among)
         v["n"][:, 3] = np.rint(np.minimum(v["n"][:, 3], 127) * lit)
         return v, tri
 
@@ -368,120 +370,6 @@ def jet_fighter(near):
     return craft, paint, rgb(165, 175, 184)
 
 
-# ---- the Jet Bomber: a long tube in tan, green and brown, a glazed nose, eight engines in pairs ----
-def jet_bomber(near):
-    craft, n = Craft(), 16 if near else 8
-    P = patches(body=(0, 0, 512, 156, (-16.9, 16.9), (-np.pi, np.pi)), wing=(0, 160, 512, 196, (-18.6, 18.6), (-6.2, 8)),
-                stab=(0, 360, 224, 104, (-7.4, 7.4), (-16.6, -9.8)), fin=(228, 360, 134, 104, (-17, -7.6), (24, 30.2)),
-                glass=(366, 360, 146, 104, (9.6, 14.9), (-np.pi / 2, np.pi / 2)), pod=(516, 260, 120, 64, (0, 5.4), (0, np.pi)),
-                pit=(640, 260, 60, 40, (0, 1), (0, 1)), hub=(704, 260, 32, 32, (0, 1), (0, 1)), pylon=(516, 328, 120, 60, (0, 1), (0, 1)))
-    body = [(16.5, 0.02, 0.02, 0.02, 23.0), (16.3, 0.32, 0.32, 0.3, 23.0), (15.7, 0.75, 0.76, 0.7, 23.02), (14.7, 1.15, 1.2, 1.12, 23.08),
-            (13.2, 1.5, 1.6, 1.5, 23.2), (11, 1.7, 1.8, 1.72, 23.3), (7, 1.76, 1.88, 1.78, 23.3), (0, 1.76, 1.88, 1.78, 23.3), (-5, 1.68, 1.8, 1.65, 23.35),
-            (-9, 1.42, 1.56, 1.35, 23.5), (-12.6, 1.05, 1.2, 0.95, 23.75), (-15.4, 0.66, 0.8, 0.6, 23.98), (-16.4, 0.42, 0.5, 0.42, 24.05), (-16.6, 0.02, 0.02, 0.02, 24.05)]
-    tube(craft, body if near else [body[i] for i in (0, 2, 4, 6, 8, 10, 12, 13)], n, P["body"], crease=70)
-    dome = [(14.75, 0.35, 0.15, 24.0), (14.0, 0.95, 0.95, 23.95), (13.2, 1.25, 1.5, 24.0), (12.2, 1.4, 1.78, 24.05), (11.2, 1.35, 1.6, 24.1), (9.8, 0.7, 0.9, 24.15)]
-    bubble(craft, dome if near else dome[::2] + dome[-1:], 12 if near else 6, P["glass"], 0.9, 40)
-
-    flat = lambda q: (q[..., 0], q[..., 1])
-    pods = [(6.9, 6.6, 1.0), (12.0, 3.6, 0.92)]  # across, the mouths, the size
-    for side in (1, -1):
-        rows = [(0.4, 8.0, -2.4, 24.35, 0.9), (1.9, 6.7, -1.0, 24.4, 1.15), (3.4, 5.5, -0.7, 24.4, 1.0), (7, 3.2, -1.4, 24.3, 0.8),
-                (12, 0.05, -2.95, 24.12, 0.55), (17.2, -3.25, -4.95, 23.9, 0.3), (18.2, -4.3, -5.2, 23.86, 0.1)]
-        wing(craft, rows if near else [rows[i] for i in (1, 4, 6)], P["wing"], flat, ROUND if near else THIN, side=side)
-        rows = [(0.1, -10.2, -15, 24.4, 0.55), (6.3, -13.7, -15.8, 24.5, 0.28), (7.0, -14.7, -15.95, 24.5, 0.08)]
-        wing(craft, rows if near else rows[::2], P["stab"], flat, THIN, side=side)
-        for x, mouth, k in pods:
-            for off in (0.76, -0.76):
-                across, z = side * x + off * k, 22.25 + 0.03 * (12 - x)
-                rows = [(0, 0.55, 0), (0.05, 0.68, 0), (0.7, 0.8, 0), (2.2, 0.82, 0), (3.7, 0.66, 0), (4.5, 0.45, 0)]
-                rows = rows if near else [rows[i] for i in (1, 3, 5)]
-                m = 10 if near else 5
-                pod = np.array([(mouth - t * k, r * k, r * k, r * k, z) for t, r, _ in rows])
-                a = ring(m)
-                q = np.stack([across + pod[:, 1:2] * np.sin(a), np.broadcast_to(pod[:, :1], (len(pod), m + 1)), z + pod[:, 1:2] * np.cos(a)], -1)
-                q[:, -1] = q[:, 0]
-                deep = np.array([t for t, _, _ in rows])[:, None]
-                axis = np.stack([np.full(len(pod), across), pod[:, 0], np.full(len(pod), z)], 1)
-                craft.sheet(q, P["pod"].uv(*np.broadcast_arrays(deep, np.minimum(a, 2 * np.pi - a)[None])), axis, 0.45, 70)
-                hollow(craft, q[0, :-1], (0, -1, 0), 0.55 * k, P["pit"], 0.9)
-                hollow(craft, q[-1, :-1], (0, 1, 0), 0.3 * k, P["pit"], 0.8)
-                if near:  # the fan's pale nose
-                    r = np.array([[0.02, 0.16, 0.2]]).T * k
-                    y = mouth - np.array([[0.12, 0.42, 0.56]]).T * k
-                    b = ring(6)
-                    q = np.stack([across + r * np.sin(b), np.broadcast_to(y, (3, 7)), z + r * np.cos(b)], -1)
-                    craft.sheet(q, P["hub"].uv(np.full((3, 7), 0.5), np.full((3, 7), 0.5)), (0, 1, 0), 0.5, 70)
-            # The pylon: a thin raked blade from between the pair up into the wing.
-            front = [(mouth - 0.5, 22.35), (mouth - 1.9, 24.1)]
-            back = [(mouth - 4.0, 22.35), (mouth - 4.9, 24.1)]
-            q = np.array([[(side * x + w, y0 + (y1 - y0) * t, z) for t, w in ((0, 0), (0.25, 0.2), (0.7, 0.18), (1, 0), (0.7, -0.18), (0.25, -0.2), (0, 0))]
-                          for (y0, z), (y1, _) in zip(front, back)])
-            uv = np.broadcast_arrays(np.array([0.1, 0.3, 0.7, 0.9, 0.7, 0.3, 0.1])[None], np.array([[0.9], [0.1]]))
-            craft.sheet(q, P["pylon"].uv(*uv), q[:, [0, 3]].mean(1), 0.3, 60)
-    fin = np.array([(0, -7.8, -15.2, 24.8, 0.3), (0, -9.6, -15.5, 25.5, 0.62), (0, -13.6, -16.5, 29.3, 0.32), (0, -14.5, -16.6, 29.8, 0.1)])
-    upright(craft, fin if near else fin[1:], P["fin"])
-
-    def paint(sheet):
-        tan, green, brown = rgb(178, 148, 108), rgb(70, 80, 54), rgb(73, 66, 58)
-
-        def camo(a, b, seed):
-            """Two broad, ragged coats over brown, each with a darker brushed edge."""
-            wob = 0.7 * noise(a, b, 0.7, seed + 5) + 0.3 * noise(a, b, 0.3, seed + 6) - 0.5
-            one = noise(a + wob, b * 1.15 - wob, 3.9, seed) + 0.16 * wob
-            two = noise(a - wob, b * 1.15 + wob, 3.7, seed + 1) + 0.16 * wob
-            c = mix(brown, green, smooth((one - 0.36) / 0.035))
-            c = mix(c, tan, smooth((two - 0.52) / 0.035))
-            c = c * (1 - 0.22 * smooth(1 - np.abs(two - 0.52) / 0.03))[..., None]
-            return worn(c, a, b, seed + 7, 0.1)
-
-        for k, patch in P.items():
-            a, b = patch.grid()
-            if k == "pit":
-                pit_paint(sheet, patch)
-                continue
-            if k == "body":
-                b = b * 1.78
-                c = camo(a, b, 41)
-                c = seam(c, a, b, [[(y, -6), (y, 6)] for y in (-12.4, -8, -3.4, 7.4, 11)] + [[(-12.4, s * h), (14, s * h)] for s in (1, -1) for h in (1.5, 3.3)], 0.62, 0.05)
-                # The dark cone at the very front, and the pale chin panes under the cockpit.
-                c = mix(c, worn(np.broadcast_to(rgb(58, 56, 56), c.shape), a, b, 5), smooth((a - 15.0) / 0.08))
-                chin = (np.abs(np.abs(b) - 2.35) < 0.36) & (a > 13.1) & (a < 14.7)
-                c = np.where(chin[..., None], rgb(124, 146, 140), c)
-                c = seam(c, a, b, [[(13.9, s * 2), (13.9, s * 2.7)] for s in (1, -1)] + [[(13.1, s * h), (14.7, s * h)] for s in (1, -1) for h in (1.99, 2.71)], 0.3, 0.05)
-            elif k == "wing":
-                c = camo(a, b, 61)
-                s = np.abs(a)
-                le, te = lambda x, d=0: (x, 6.7 - (x - 1.9) * 0.65 - d), lambda x, d=0: (x, -0.7 - max(x - 3.4, 0) * 0.31 + d)
-                c = mix(c, c * 0.6 + 0.4 * rgb(214, 196, 160), 0.8 * smooth(1.6 - far(s, b, [le(0), le(17.2)]) / 0.22))
-                c = seam(c, s, b, [[le(2, 1.0), le(17, 0.45)], [te(3.6, 1.8), te(16.4, 0.7)], [te(9.6, 1.3), te(9.6, -1)], [te(5.6, 1.6), te(5.6, -1)], [te(15, 0.7), te(15, -1)]]
-                         + [[le(x, 0.9), te(x, 1.2)] for x in (4.6, 9.2, 14.2)], 0.6, 0.05)
-            elif k in ("stab", "fin"):
-                c = camo(a, b, 90 if k == "fin" else 80)
-                lines = [[(-14.1, 25), (-15.6, 29.6)], [(-10, 26.6), (-17, 26.6)]] if k == "fin" else [[(s * 0.5, -13.6), (s * 6.4, -15)] for s in (1, -1)] + [[(s * 3.4, -12), (s * 3.4, -16)] for s in (1, -1)]
-                c = seam(c, a, b, lines, 0.6, 0.05)
-            elif k == "glass":
-                s = np.abs(b)
-                c = np.broadcast_to(camo(a, b * 1.6, 41), (*a.shape, 3)).copy()
-                c = mix(c, green * 0.95, 0.75)
-                pane = smooth((a - 11.55) / 0.05) * smooth((14.45 - a) / 0.05) * smooth((1.22 - s) / 0.04)
-                glass = mix(rgb(38, 54, 58), rgb(112, 140, 138), smooth(1.3 - s) * smooth((a - 11.4) / 2.6))
-                gleam = np.exp(-(((b + 0.6) / 0.13) ** 2))
-                glass = mix(glass, rgb(232, 242, 238), 0.8 * gleam)
-                c = mix(c, glass, pane)
-                bars = np.minimum.reduce([np.abs(a - y) for y in (11.55, 12.6, 13.5, 14.45)] + [np.abs(s - t) * 1.35 for t in (0.0, 0.62, 1.22)])
-                c = mix(c, rgb(206, 204, 184), smooth(1.9 - bars / 0.065) * (a > 11.48) * (a < 14.52) * (s < 1.27))
-            elif k == "pod":
-                c = worn(np.broadcast_to(rgb(98, 102, 80), (*a.shape, 3)), a, b, 7, 0.1) * (1.08 - 0.12 * b[..., None])
-                c = mix(c, rgb(190, 188, 180), smooth((0.4 - a) / 0.05))
-                c = mix(c, rgb(84, 80, 76), smooth((a - 3.75) / 0.05))
-                c = seam(c, a, b, [[(0.4, -1), (0.4, 4)], [(2.1, -1), (2.1, 4)], [(3.75, -1), (3.75, 4)]], 0.45, 0.05)
-            else:
-                c = np.broadcast_to(rgb(120, 120, 120) if k == "hub" else rgb(96, 102, 70), (*a.shape, 3))
-            patch.draw(sheet, c)
-
-    return craft, paint, rgb(110, 104, 72)
-
-
 def upright(craft, fin, patch):
     """A fin from sections (x, front y, back y, z, thickness), its foot first."""
     t, h = np.array(THIN).T
@@ -596,102 +484,7 @@ def stealth_fighter(near):
     return craft, paint, rgb(103, 109, 118)
 
 
-# ---- the Stealth Bomber: one smooth skin swelling into a hump, saw-toothed behind, with two cowled engines ----
-def stealth_bomber(near):
-    craft = Craft()
-    P = patches(top=(0, 0, 512, 338, (-16.1, 16.1), (-10.63, 10.63)), cowl=(0, 342, 260, 110, (-6, 4.2), (-np.pi / 2, np.pi / 2)),
-                pit=(516, 260, 60, 40, (0, 1), (0, 1)), lip=(580, 260, 40, 40, (0, 1), (0, 1)))
-    top = lambda q: (q[..., 0], q[..., 1])
-    tail = np.array([(0, -6.4), (2.7, -3.7), (5.5, -6.5), (8.5, -3.6), (9.9, -6.9), (15.6, -10.45), (15.95, -9.6)])
-    front = lambda x: 10.3 - 1.165 * x
-    back = lambda x: np.interp(x, *tail.T)
-    x = np.array([0, 0.7, 1.4, 2.1, 2.7, 3.4, 4.4, 5.5, 7, 8.5, 9.9, 12.6, 15.2, 15.95] if near else [0, 1.4, 2.7, 5.5, 8.5, 9.9, 15.95])
-    t = np.array([0, 0.03, 0.09, 0.18, 0.28, 0.4, 0.55, 0.72, 0.87, 1] if near else [0, 0.1, 0.25, 0.45, 0.72, 1])
-    u = np.array([0.88, 0.5, 0.16, 0.05] if near else [0.5, 0.12])
-
-    def skin(x, y, t, over):
-        chord = front(x) - back(x)
-        thick = np.interp(x, [0, 3, 6, 9.9, 15.95], [1.5, 1.35, 1.0, 0.6, 0.12])
-        rise = np.interp(t, [0, 0.03, 0.09, 0.18, 0.28, 0.4, 0.55, 0.72, 0.87, 1], [0, 0.24, 0.5, 0.76, 0.93, 1, 0.92, 0.66, 0.32, 0])
-        z = 23.0 + 0.012 * x
-        if not over:
-            return z - 0.75 * thick * rise * np.interp(x, [0, 5, 16], [1.15, 1, 0.8])
-        # The hump: a long teardrop from behind the nose to the tail's middle point.
-        wide = np.interp(y, [-6.4, -4, 0, 4, 7, 9, 10.3], [0.7, 1.5, 2.3, 2.45, 2.0, 1.2, 0.5])
-        high = np.interp(y, [-6.4, -4, -1, 2, 4.5, 6.4, 8, 9.3, 10.3], [0, 0.35, 1.0, 1.5, 1.62, 1.3, 0.68, 0.2, 0])
-        return z + 0.72 * thick * rise + high * smooth(1.15 - np.abs(x) / wide / 1.5)
-
-    for side in (1, -1):
-        for over, share in ((True, t), (False, np.r_[1, u, 0])):
-            X, T = np.meshgrid(x, share, indexing="ij")
-            Y = front(X) + (back(X) - front(X)) * T
-            q = np.stack([side * X, Y, skin(X, Y, T, over)], -1)
-            # One smooth skin across the middle: both halves are one part.
-            craft.sheet(q, P["top"].uv(*top(q)), (0, 0, 1 if over else -1), 0.32, 60, new=side == 1 and over)
-
-    sides = 8 if near else 4
-    a = np.linspace(-np.pi / 2, np.pi / 2, sides + 1)
-    for side in (1, -1):
-        rows = np.array([(3.3, 1.4, 1.3, 23.6), (2.0, 1.55, 1.34, 23.6), (0, 1.55, 1.15, 23.6), (-2.6, 1.25, 0.72, 23.4), (-5.2, 0.6, 0.2, 23.1)] if near else [(3.3, 1.4, 1.3, 23.6), (0, 1.55, 1.15, 23.6), (-5.2, 0.6, 0.2, 23.1)])
-        y, w, h, z = rows.T[..., None]
-        flat = np.sign(np.sin(a)) * np.abs(np.sin(a)) ** 0.75
-        q = np.stack(np.broadcast_arrays(side * 4.6 + w * flat, y + 0 * a, z + h * np.cos(a) ** 0.75), -1)
-        q[0, :, 1] -= 0.55 * np.cos(a) + side * 0.5 * np.sin(a)  # the mouth is raked back over the wing
-        middle = np.concatenate([0 * y + side * 4.6, y, z - 0.3], 1)
-        craft.sheet(q, P["cowl"].uv(*np.broadcast_arrays(q[..., 1], a[None])), middle, 0.32, 60)
-        mouth = q[0]
-        centre = np.array([side * 4.6, mouth[:, 1].mean(), 23.75])
-        inner = centre + (mouth - centre) * 0.84
-        s = np.stack([mouth, inner])
-        craft.sheet(s, P["lip"].uv(np.full(s.shape[:2], 0.5), np.full(s.shape[:2], 0.5)), (0, 1, 0), 0.35, 40)
-        hollow(craft, inner, (0, -1, 0), 1.5 if near else 0.3, P["pit"], 0.85)
-
-    def paint(sheet):
-        base, dark, pale = rgb(110, 112, 118), rgb(86, 88, 94), rgb(146, 149, 156)
-        for k, patch in P.items():
-            a, b = patch.grid()
-            s = np.abs(a)
-            if k == "pit":
-                pit_paint(sheet, patch, rgb(56, 58, 64))
-                continue
-            if k == "lip":
-                patch.draw(sheet, np.broadcast_to(rgb(158, 164, 174), (*a.shape, 3)))
-                continue
-            c = np.broadcast_to(base, (*a.shape, 3)).copy()
-            if k == "cowl":
-                c = seam(worn(c, a, b, 55, 0.09), a, b, [[(1.8, -2), (1.8, 2)], [(-2.2, -2), (-2.2, 2)]], 0.55, 0.05)
-                c = mix(c, dark * 0.7, smooth((-3.6 - a) / 1.2))
-                patch.draw(sheet, c)
-                continue
-            line = lambda x, d: (x, 10.3 - 1.165 * x - d)
-            saw = [tuple(p) for p in tail[:6]]
-            step = [(x, y + 1.5) for x, y in saw[:5]] + [(14.6, -8.3)]
-            c = mix(c, dark, 0.75 * inside(s, b, saw + step[::-1]))
-            c = mix(c, dark, 0.45 * inside(s, b, [(6.6, 1.2), (9.4, -2.0), (8.4, -2.4), (5.8, -0.6)]))
-            c = mix(c, pale, 0.2 * inside(s, b, [(2.9, 5.2), (6.2, 1.6), (6.2, 0.2), (2.9, 3.8)]))
-            c = worn(c, a, b, 51, 0.1)
-            hump = [(0.9, 8.6), (2.2, 6.2), (2.75, 3.4), (2.55, 0), (1.7, -3.2), (0.8, -5.4)]
-            c = seam(c, s, b, [step, hump, [line(0, 1.5), line(14.4, 1.0)], [(6.6, 1.2), (9.4, -2.0), (8.4, -2.4), (5.8, -0.6), (6.6, 1.2)], [(9.9, -5.4), line(9.9, 1.2)], [(12.6, -7.2), line(12.6, 1.0)],
-                               [(8.5, -2.1), (7.0, 0.9)], [(0, 3.2), (2.7, 3.2)], [(0, -1.2), (2.2, -1.2)], [(2.7, -2.2), (3.0, 0.4)], [(5.5, -5), (6.2, -1.2)]], 0.52, 0.055)
-            # Scorched troughs behind the engines.
-            c = mix(c, rgb(44, 42, 44), 0.8 * smooth(1.5 - far(s, b, [(4.6, -4.6), (4.9, -5.6)]) / 0.4))
-            rim = np.minimum(far(s, b, [line(0, 0), line(15.6, 0)]) * 0.75, far(s, b, saw + [(15.95, -9.6)]))
-            c = mix(c, pale, 0.8 * smooth(1.9 - rim / 0.1))
-            # The trough that leads into each engine, with a saw-toothed lip.
-            trough = [(3.3, 2.6), (3.2, 4.0), (4.1, 4.6), (4.9, 3.7), (5.9, 3.0), (6.0, 1.6)]
-            c = np.where(inside(s, b, trough)[..., None], rgb(30, 31, 35), c)
-            c = mix(c, pale, 0.9 * smooth(1.9 - far(s, b, trough[1:5]) / 0.09))
-            # Four panes round the front of the hump.
-            for pts in ([(0.1, 8.75), (0.1, 7.45), (0.98, 7.2), (0.82, 8.42)], [(1.0, 8.2), (1.14, 7.1), (1.75, 6.1), (1.72, 7.05)]):
-                c = mix(c, rgb(176, 182, 190), smooth(1.9 - far(s, b, pts, True) / 0.075))
-                glass = mix(rgb(30, 40, 50), rgb(120, 148, 166), smooth((b - 6.6) / 2.4) * smooth(0.9 - 0.4 * (a + 1)))
-                c = np.where(inside(s, b, pts)[..., None], glass, c)
-            patch.draw(sheet, c)
-
-    return craft, paint, rgb(110, 112, 118)
-
-
-CRAFTS = {"jet-fighter": jet_fighter, "jet-bomber": jet_bomber, "stealth-fighter": stealth_fighter, "stealth-bomber": stealth_bomber}
+CRAFTS = {"jet-fighter": jet_fighter, "stealth-fighter": stealth_fighter}
 
 
 def build(name, out):

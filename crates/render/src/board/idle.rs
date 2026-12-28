@@ -199,6 +199,9 @@ mod tests {
         ("walker", 4..=15),
     ];
 
+    /// The aircraft with bones of their own: the stone, the airframe, two in each wing, the bay doors, then this many bombs.
+    const BOMBERS: [(&str, usize); 2] = [("jet-bomber", 8), ("stealth-bomber", 4)];
+
     fn own(piece: &str) -> Option<(pack::Pack, Clip, Idle)> {
         let pack = pack::Pack::read(&pack::files(&format!("unit-{piece}"))).unwrap();
         let clip = pack.manifest["clips"].get("idle")?;
@@ -259,7 +262,7 @@ mod tests {
         let found: Vec<_> = (cast::PIECES.into_iter())
             .filter(|p| own(p).is_some())
             .collect();
-        assert_eq!(found.len(), OWN.len() + BEASTS.len());
+        assert_eq!(found.len(), OWN.len() + BEASTS.len() + BOMBERS.len());
         for (piece, held) in OWN {
             let (pack, clip, _) = own(piece).expect(piece);
             let b = pack.bend.as_ref().unwrap();
@@ -290,6 +293,49 @@ mod tests {
     }
 
     #[test]
+    fn a_bomber_rides_the_wind_and_lets_its_bombs_go_at_the_hit() {
+        for (piece, bombs) in BOMBERS {
+            let (pack, clip, _) = own(piece).expect(piece);
+            let b = pack.bend.as_ref().unwrap();
+            let rows = clip.first..clip.first + clip.count;
+            let [mut farthest, mut step] = [0_f32; 2];
+            for (at, corner) in pack.corners.iter().enumerate().step_by(3) {
+                let path: Vec<_> = rows.clone().map(|row| place(&pack, row, at)).collect();
+                for (now, next) in path.iter().zip(path.iter().cycle().skip(1)) {
+                    let off = now.distance(corner.position.into());
+                    assert!(corner.position[2] > 2.78 || off < 1e-3, "{piece}: {off}");
+                    farthest = farthest.max(off);
+                    step = step.max(now.distance(*next));
+                }
+            }
+            // The tips of its wings go farthest, and the loop closes.
+            assert!((1.2..3.).contains(&farthest), "{piece}: {farthest}");
+            assert!(step < 1.1, "{piece}: {step}");
+            let strike: Clip =
+                serde_json::from_value(pack.manifest["clips"]["strike"].clone()).unwrap();
+            let hit = pack.manifest["clips"]["strike"]["hit"].as_f64().unwrap();
+            let last = strike.count - 1;
+            for row in 0..strike.count {
+                let share = f64::from(row) / f64::from(last);
+                let loose = (8..8 + bombs)
+                    .filter(|&k| pose(b, strike.first + row, k) != pose(b, strike.first + row, 1))
+                    .count();
+                assert!(share > hit || loose == 0, "{piece} row {row}: {loose}");
+                assert!(
+                    !(0.6..0.9).contains(&share) || loose == bombs,
+                    "{piece} row {row}"
+                );
+            }
+            for bone in 0..b.bones as usize {
+                for (n, m) in pose(b, strike.first + last, bone).iter().enumerate() {
+                    let rest = if n % 5 == 0 { 1. } else { 0. };
+                    assert!((m - rest).abs() < 1e-3, "{piece} bone {bone}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_clip_meets_every_other_movement_where_it_is() {
         // As models.wgsl reads them.
         let shown = |blend: [u8; 4], end: u16| {
@@ -297,7 +343,9 @@ mod tests {
             let step = at * count;
             f32::from(end - count + (step >> 8)) + f32::from(step & 255) / 256.
         };
-        for piece in (OWN.iter().map(|o| o.0)).chain(BEASTS.iter().map(|b| b.0)) {
+        let beasts = BEASTS.iter().map(|b| b.0);
+        let bombers = BOMBERS.iter().map(|b| b.0);
+        for piece in (OWN.iter().map(|o| o.0)).chain(beasts).chain(bombers) {
             let (_, clip, idle) = own(piece).unwrap();
             for tick in 1..500 {
                 let seconds = tick as f32 / 9.;

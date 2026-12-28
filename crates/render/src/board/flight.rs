@@ -51,11 +51,9 @@ const JET: Craft = Craft {
     lifts: false,
 };
 
-static FLEET: [(&str, Craft); 8] = [
+static FLEET: [(&str, Craft); 6] = [
     ("jet-fighter", JET),
-    ("jet-bomber", JET),
     ("stealth-fighter", JET),
-    ("stealth-bomber", JET),
     (
         "biplane",
         Craft {
@@ -510,7 +508,7 @@ mod tests {
             }
             assert!((0.7..1.8).contains(&farthest), "{piece}: {farthest}");
         }
-        assert_eq!(found.len(), 8, "{found:?}");
+        assert_eq!(found.len(), 6, "{found:?}");
     }
 
     #[test]
