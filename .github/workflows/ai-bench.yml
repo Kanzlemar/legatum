@@ -116,6 +116,7 @@ jobs:
       rotate_factions: ${{ steps.plan.outputs.rotate_factions }}
       include_faction: ${{ steps.plan.outputs.include_faction }}
       base_config_hash: ${{ steps.plan.outputs.base_config_hash }}
+      baseline_on_master: ${{ steps.history.outputs.base_on_master }}
       baseline_sha: ${{ steps.ref.outputs.base }}
       candidate_sha: ${{ steps.ref.outputs.cand }}
       baseline_sim_hash: ${{ steps.ref.outputs.base_sim_hash }}
@@ -252,6 +253,26 @@ jobs:
               out.write(f"base_config_hash={base_cfg_hash}\n")
           PY
 
+      # Benchmark campaigns pin SHAs. Check ancestry even when speed profiles are off.
+      - name: Find the branch point on master
+        id: history
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+          ROLE: ${{ matrix.role }}
+        run: |
+          set -euo pipefail
+          # Commits without files, about 3 MB. Any failure here only costs speed.
+          history=/tmp/ai-bench-history
+          if timeout 60 git clone -q --bare --filter=tree:0 --single-branch --branch master \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$history" \
+            && timeout 60 git -C "$history" fetch -q origin "$SHA" \
+            && fork=$(git -C "$history" merge-base "$SHA" master); then
+            echo "fork=$fork" >> "$GITHUB_OUTPUT"
+            if [ "$fork" = "$SHA" ]; then
+              echo "${ROLE}_on_master=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       # ai-bench-profile.yml trains one speed profile per simulator commit on master. A profile fades
       # as the code moves on (half its gain within a day), so take the one from the commit this ref
       # branched from, else the newest from the same toolchain. The key must match the one in ai-bench-profile.yml.
@@ -259,21 +280,16 @@ jobs:
         id: profile
         if: inputs.use_profile && hashFiles('rust-toolchain.toml') != ''
         env:
-          SHA: ${{ steps.ref.outputs.sha }}
+          FORK: ${{ steps.history.outputs.fork }}
         run: |
           set -euo pipefail
           prefix="ai-bench-pgo-v1-$(sha256sum rust-toolchain.toml | cut -c1-12)-"
           tree=newest
-          # Commits without files, about 3 MB. Any failure here only costs speed.
-          history=/tmp/ai-bench-history
-          if timeout 60 git clone -q --bare --filter=tree:0 --single-branch --branch master \
-              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$history" \
-            && timeout 60 git -C "$history" fetch -q origin "$SHA" \
-            && fork=$(git -C "$history" merge-base "$SHA" master) \
-            && entries=$(timeout 60 git -C "$history" ls-tree "$fork" -- \
+          if [ -n "$FORK" ] \
+            && entries=$(timeout 60 git -C /tmp/ai-bench-history ls-tree "$FORK" -- \
               crates/core crates/ai crates/sim crates/wasm crates/archive crates/analysis .cargo Cargo.toml Cargo.lock); then
             tree=$(sha256sum <<<"$entries" | cut -c1-24)
-            echo "[profile] $SHA branched from master at $fork"
+            echo "[profile] branched from master at $FORK"
           fi
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
           echo "key=$prefix$tree" >> "$GITHUB_OUTPUT"
@@ -359,7 +375,7 @@ jobs:
 
       - name: Save baseline or master binary
         if: >-
-          (matrix.role == 'base' || matrix.ref == 'master' || matrix.ref == 'refs/heads/master') &&
+          (matrix.role == 'base' || steps.history.outputs.cand_on_master == 'true') &&
           steps.bin_cache.outputs.cache-hit != 'true' && steps.bin_cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -468,7 +484,7 @@ jobs:
       - name: Save master baseline shard
         if: >-
           inputs.skip_baseline_cache == false &&
-          (inputs.baseline_ref == 'master' || inputs.baseline_ref == 'refs/heads/master') &&
+          needs.build.outputs.baseline_on_master == 'true' &&
           steps.base_cache.outputs.cache-hit != 'true' && steps.base_cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
