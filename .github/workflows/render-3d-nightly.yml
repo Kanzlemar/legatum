@@ -1,8 +1,9 @@
 name: 3D map nightly
 
 on:
-  pull_request:
-    paths: ['.github/workflows/render-3d-nightly.yml']
+  schedule:
+    - cron: '43 8 * * *' # 08:43 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,18 +24,4 @@ jobs:
           key: render-3d
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers
-      - name: Time the twelve exclusions on hosted Mesa
-        run: |
-          cargo test --profile ci-test -p legatum-render --features landscape --lib --test board --no-run --message-format=json |
-            jq -r 'select(.profile.test and .executable) | .executable' > "$RUNNER_TEMP/binaries"
-          for bin in $(cat "$RUNNER_TEMP/binaries"); do
-            "$bin" --list | awk -v bin="$bin" '/: test$/ {sub(/: test$/, ""); print bin, $0}'
-          done | grep -F -f <(sed -n '/^left_out=(/,/^)/p' tools/ci/render_3d_tests.sh | sed '1d;$d;s/^  //') > "$RUNNER_TEMP/tests"
-          test "$(wc -l < "$RUNNER_TEMP/tests")" = 12
-          xargs -P4 -n2 bash -ec '
-            log=$(mktemp)
-            "$1" --exact "$2" --nocapture > "$log" 2>&1 || { cat "$log"; exit 1; }
-            grep -q "skipped: " "$log" && { cat "$log"; exit 1; }
-            grep -q "test result: ok. 1 passed" "$log"
-            echo "$SECONDS s $2"
-          ' _ < "$RUNNER_TEMP/tests"
+      - run: tools/ci/render_3d_tests.sh nightly
