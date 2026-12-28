@@ -234,6 +234,18 @@ it('paints no sprite of an aircraft that is solid, and drops one set of bombs fr
   expect(images(1350, solid)).toBeGreaterThan(0);
 });
 
+it('lets the bombs of a solid aircraft go where it is, and brings them down on the target', () => {
+  const at = { x: 330, y: 20 }, p = plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), s = p.shots[0];
+  const bombs = (t: number, plane?: { solid: boolean; share: number; at: Pt }) => {
+    const all = calls(p, t, { plane });
+    return all.flatMap((c, i) => c.name === 'drawImage' && keys.get(c.args[0]) === 'table-bombs' ? [all.slice(0, i).findLast((q) => q.name === 'translate')!.args] : []);
+  };
+  const first = bombs(s.launch + 45, { solid: true, share: 1, at }), last = bombs(s.launch + s.flight * 0.93, { solid: true, share: 1, at });
+  expect(first.length).toBeGreaterThan(0);
+  expect(Math.hypot(first[0][0] - at.x, first[0][1] - at.y)).toBeLessThan(8);
+  expect(Math.abs(last[0][0] - 260)).toBeLessThan(45);
+});
+
 it('drops one mark from a solid aircraft far out too', () => {
   const marks = (t: number, at?: Pt) => calls(plan({ shots: [shot('bombs', { craft: 'Bomber' })] }), t, { far: true, ...(at && { plane: { solid: true, share: 1, at } }) }).filter((c) => c.name === 'drawImage');
   expect(marks(1350, { x: 260, y: 20 }).length).toBe(marks(1350).length);

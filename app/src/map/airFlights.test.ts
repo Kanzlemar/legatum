@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { hexAt, tileIndex } from '../hex';
 import type { Event, Hex, PlayerView } from '../types';
-import { airPacks, flyersOf, seenIn, type AirSpot } from './airFlights';
+import { airPacks, flyersOf, middleOf, seenIn, type AirSpot } from './airFlights';
 import { buildCombatPlan, INTERCEPT_FALL_MS, interceptImpacts, world, type CombatPlan } from './combatFx';
 import { aircraftPassProgress } from './combatFxDraw';
 import { HEX_SIZE } from './grid';
 import type { RenderInput } from './render';
+import type { Camera } from './view';
 import { POSE_WIDTH, unitPoser } from './unitPoses';
 
 // Seat 0's Jet Bomber (40) and Fighter (41) are based at (3,3), seat 2's Fighter (77) at (9,3).
@@ -136,6 +137,13 @@ describe('solid aircraft of a fight', () => {
     for (let t = 0; t < plan.total; t += 10) expect(show(t).rows.has(41), `${t}`).toBe(!show(t).rows.has(AIR + 41));
     expect([...show(s.launch).places.keys()]).toEqual([]);
     expect(show(plan.total).rows.has(41)).toBe(true);
+  });
+
+  it('has its smoke and fire at its own height, also over a ridge', () => {
+    // A board whose ground is 50 high, and that draws a point as high as it is.
+    const board = { at: (_c: unknown, _w: number, _h: number, x: number, _y: number, z: number) => ({ x, y: -z }), place: (_c: unknown, _w: number, _h: number, x: number, _y: number, rise = 0) => ({ x, y: -50 - rise }) };
+    const v = view(), plan = buildCombatPlan([strike()], v, v)!, spot = flyersOf(plan)[0].at(plan.shots[0].launch)!;
+    expect(middleOf({ table: { board } } as unknown as Camera, 1, 1, spot).y).toBeCloseTo(-(spot.height + 22), 6);
   });
 
   it('leaves no smoke behind where it was out of sight', () => {

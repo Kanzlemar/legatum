@@ -394,9 +394,9 @@ export function drawTableFx(ctx: CanvasRenderingContext2D, plan: CombatPlan, t: 
       }
       if (s.kind === 'bombs') {
         // Bombs fall from the aircraft overhead, tipping nose down.
-        const drop = (dropped ? b.y - dropped.y : hp * AIR_HEIGHT) * (1 - k * k), near = 0.35 + 0.65 * k;
+        const near = 0.35 + 0.65 * k, over = dropped || { x: end.x, y: end.y - hp * AIR_HEIGHT };
         stamp(softShadow(), end.x + hp * 0.5 * (1 - k), end.y, hp * 0.12 * (1.5 - 0.5 * k), hp * 0.06 * (1.5 - 0.5 * k), 0.55 * near);
-        turned(shellSprite('bombs'), end.x, end.y - drop, mark * (solid ? 0.11 : 0.19), 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
+        turned(shellSprite('bombs'), over.x + (end.x - over.x) * k, over.y + (end.y - over.y) * k * k, mark * (solid ? 0.11 : 0.19), 0.5 + 1.0 * Math.min(1, k * 1.3), sx < 0);
         continue;
       }
       // At the very moment of launch there is no way behind it to point along: out of a raised bow it points the way it is about to go.

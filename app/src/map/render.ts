@@ -1610,7 +1610,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     const { plan } = inp.fx, up = (p: Pt, rise: number) => worldToScreen(cam, w, h, p.x, p.y, rise);
     if (table) fxView.plane = (of, which, t) => {
       const { solid, share, spot } = seenIn(plan, view, inp.flyers, of, which, t);
-      return { solid, share, at: solid && spot ? up(spot, middleOf(spot)) : null };
+      return { solid, share, at: solid && spot ? middleOf(cam, w, h, spot) : null };
     };
     const fell = (d: FxDeath) => deathPos(inp.fx!.plan, d);
     if (table) drawTableFx(ctx, inp.fx.plan, inp.fx.t, { ...fxView, plates: bannerCovers, up,

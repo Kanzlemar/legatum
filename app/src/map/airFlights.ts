@@ -3,6 +3,7 @@ import type { PlayerView, UnitKind, UnitView } from '../types';
 import { AIR_CRAFT, craftOfEra, interceptPoses, INTERCEPT_FALL_MS, INTERCEPT_LEAVE_MS, rnd, TURN_MS, type CombatPlan, type Craft, type FxIntercept, type FxShot, type Pt } from './combatFx';
 import { aircraftPassProgress } from './combatFxDraw';
 import { HEX_SIZE } from './grid';
+import type { Camera } from './view';
 
 // The solid aircraft of a fight on the 3D map: which fly, and where each is at a moment. They fly the painted sprites' ways on the sprites' own
 // clock. The engine sends no aircraft into two fights in a turn, so each has one flight.
@@ -134,8 +135,8 @@ export function seenIn(plan: CombatPlan, view: PlayerView, looks: ReadonlyMap<nu
   const f = flyerOf(plan, of, role), spot = f ? f.at(t) : null;
   return { solid: !!f && !!looks.get(f.id)?.solid, share: f && spot ? sighted(view, f, spot).share : 0, spot };
 }
-/** How high the middle of an aircraft is. */
-export const middleOf = (spot: AirSpot) => spot.height + HELD;
+/** Where the middle of an aircraft is on the screen. Its height is over the sea, whatever land it crosses. */
+export const middleOf = (cam: Camera, w: number, h: number, spot: AirSpot): Pt => cam.table!.board.at(cam, w, h, spot.x, spot.y, spot.height + HELD);
 
 export const asPiece = (f: Flyer): UnitView => ({ id: f.id, owner: f.owner, kind: f.craft as UnitKind, pos: pixelToHex(f.anchors[0].x, f.anchors[0].y, HEX_SIZE), hp: 100, military: true }) as UnitView;
 
