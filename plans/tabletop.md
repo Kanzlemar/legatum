@@ -107,6 +107,10 @@ flock's way must be in the seat's current sight, with no town or unit near enoug
 the flock makes off. They are larger than life, or no one would see them, and sail slowly enough for 8 Hz. From far off (0.65 of the
 page's pixels to a map unit) there are none, and they ask for no frames.
 
+A Quarry and a Mine have parts that move while they are in sight and not pillaged: a hoist, an ore cart, a winding wheel. The works'
+pack lists their poses over one round of 24 seconds, and a corner names its part. `works::moved` picks the poses for a tile, and asks for
+8 Hz while a map unit is at least a device pixel.
+
 ## Walking on the 3D map
 
 A march row carries elapsed steps and total steps, plus the distance the wheels have rolled. A foot
