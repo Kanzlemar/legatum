@@ -148,7 +148,10 @@ def publish_entry(stage_dir, dest_dir, *, pre_rename_hook=None, post_invalid_hoo
         remove_path(stage)
         raise RuntimeError(f"refusing to publish incomplete cache stage: {stage}")
 
-    lock_path = dest.parent / f"{dest.name}.lock"
+    # Use a distinct lock file from the shell wrapper's `<dest.name>.lock` (held via `flock 9`
+    # until the parent shell exits) so parent and child never self-deadlock on Linux, and keep
+    # the leading dot outside `engine-*`/`map-*` prune globs.
+    lock_path = dest.parent / f".publish-{dest.name}.lock"
     try:
         with lock_path.open("a+b") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)

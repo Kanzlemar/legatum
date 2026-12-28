@@ -329,7 +329,7 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             self.assertEqual(sorted(p.name for p in dest.iterdir()), ["key", "manifest", "pkg"])
             self.assertEqual(
                 sorted(p.name for p in cache_dir.iterdir()),
-                ["engine-racekey", "engine-racekey.lock"],
+                [".publish-engine-racekey.lock", "engine-racekey"],
             )
 
     def test_publish_concurrent_repair_preserves_winner(self):
@@ -424,6 +424,78 @@ printf 'wasm-%s\\n' "$*" > "$target_dir/${{out_name}}_bg.wasm"
             with self.assertRaises(ValueError):
                 wasm_cache_key.publish_entry(valid, tmp_target)
             self.assertTrue(wasm_cache_key.is_valid_cache_entry(valid))
+
+    def test_build_wasm_does_not_deadlock_when_flock_is_on_path(self):
+        pkg_dir = ROOT / "app" / "src" / "wasm-pkg"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            backup = None
+            if pkg_dir.exists():
+                backup = tmp_path / "pkg-backup"
+                shutil.move(str(pkg_dir), str(backup))
+
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            # Stand-in `flock <fd>` matching util-linux flock(1) descriptor locking even on macOS.
+            flock_stub = stub_bin / "flock"
+            flock_stub.write_text(
+                f"#!{sys.executable}\n"
+                "import fcntl, sys\n"
+                "fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)\n",
+                encoding="utf-8",
+            )
+            flock_stub.chmod(flock_stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            wasm_stub = stub_bin / "wasm-pack"
+            wasm_stub.write_text(
+                """#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "--version" ]; then
+  echo "wasm-pack 0.15.0"
+  exit 0
+fi
+out_dir=""
+out_name=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--out-dir" ]; then out_dir="$arg"; fi
+  if [ "$prev" = "--out-name" ]; then out_name="$arg"; fi
+  prev="$arg"
+done
+crate_dir="$2"
+target_dir="$crate_dir/$out_dir"
+mkdir -p "$target_dir"
+printf 'stub\\n' > "$target_dir/$out_name.js"
+printf 'wasm\\n' > "$target_dir/${out_name}_bg.wasm"
+""",
+                encoding="utf-8",
+            )
+            wasm_stub.chmod(wasm_stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            cache_dir = tmp_path / "wasm-cache"
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+            env["LEGATUM_WASM_CACHE_DIR"] = str(cache_dir)
+            env.pop("LEGATUM_PLAYTEST_PROFILE", None)
+            env.pop("LEGATUM_CI_PROFILE", None)
+            env.pop("LEGATUM_WASM_NO_OPT", None)
+
+            try:
+                r = subprocess.run(
+                    ["bash", "scripts/build-wasm.sh", "--dev"],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
+                )
+                self.assertIn("built app/src/wasm-pkg", r.stdout)
+            finally:
+                if pkg_dir.exists():
+                    shutil.rmtree(pkg_dir)
+                if backup is not None and backup.exists():
+                    shutil.move(str(backup), str(pkg_dir))
 
     def test_build_map_web_wrapper_caches_and_recovers_incomplete_entry(self):
         pkg_dir = ROOT / "app" / "src" / "wasm-pkg"
