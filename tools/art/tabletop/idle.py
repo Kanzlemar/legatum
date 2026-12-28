@@ -44,6 +44,7 @@ UNITS = {
     'eagle-warrior': ([THROWN, SHIELD], []),
     'warakaq': ([('r', [19, 21], .6, ''), SHIELD], []),  # The stone in his sling is a bone of its own: it flies.
     'composite-archer': ([BOW], []),
+    'barbarian-spearman': ([THROWN, SHIELD], [21, 22]),  # And the pelt on his back.
     'barbarian-archer': ([BOW], []),
     'crossbowman': ([('r', [19, 20, 21], .4, 'end'), ('l', [22], .2, 'end')], []),
     'arquebusier': ([('r', [19, 20], .8, ''), EMPTY], []),

@@ -557,7 +557,8 @@ def arm(man, s, level, box, start=-1., lean=1.):
     rows = [(-.2, .5, 1, 0), (-.08, 1.25, 1, 0), (.1, 1.62, 1, 0), (.28, 1.53, 1, .05), (.48, 1.42, 1, .14), (.66, 1.3, 1, .12), (.84, 1.1, 1, .02), (.95, 1.08, 1, -.06), (1.05, 1.1, 1, -.05),
             (1.16, 1.2, 1, .02), (1.3, 1.25, 1, .06), (1.48, 1.12, .96, .04), (1.7, .84, .88, 0), (1.88, .68, .78, 0), (2., .66, .72, 0), (2.08, .7, .7, 0)]
     rows = rows if level == 0 else [rows[i] for i in ((0, 2, 4, 6, 8, 10, 12, 14) if level == 1 else (0, 2, 7, 10, 14))]
-    rows = [r for r in rows if r[0] >= start]
+    first = next(i for i, r in enumerate(rows) if r[0] >= start)
+    rows = rows[first - (0 < first and rows[first][0] > start + .3):]  # A far copy has few rings: the arm must still begin within the sleeve.
     P, mids, ts = [], [], []
     for t, r, flat, aside in rows:
         r = r * lean
@@ -657,7 +658,7 @@ def fist_paint(u, v):
 # --- Paint ---------------------------------------------------------------------------
 
 
-SHEET = np.array([1024, 1024])
+SHEET, FINE = np.array([1536, 1024]), 1.2  # And how many pixels a patch has for each one asked for.
 
 
 def noise(seed, shape, cells):
@@ -704,7 +705,7 @@ class Sheet:
     def patch(self, name, w=0, h=0, paint=None):
         """`paint` takes u and v from 0 to 1, and gives colours."""
         if name not in self.boxes:
-            x, y, w, h = self.boxes[name] = self.room(w, h)
+            x, y, w, h = self.boxes[name] = self.room(round(w * FINE), round(h * FINE))
             v, u = np.mgrid[0:h, 0:w].astype(float)
             u, v = np.clip((u + .5 - 3) / (w - 6), 0, 1), np.clip((v + .5 - 3) / (h - 6), 0, 1)
             self.rgb[y:y + h, x:x + w] = np.clip(paint(u, v), 0, 255)

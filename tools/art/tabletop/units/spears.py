@@ -1,4 +1,4 @@
-"""Build the Spearman, the Spartan Hoplite, the Phalangite and the Legionary of the 3D map.
+"""Build the Spearman, the Spartan Hoplite, the Phalangite, the Legionary and the Barbarian Spearman of the 3D map.
 
     python3 tools/art/tabletop/units/spears.py [--out DIR] [unit ...]     write the packs
     python3 tools/art/tabletop/units/spears.py --check                    make them again and compare
@@ -17,7 +17,7 @@ from figure import (B, CHEST_AT, CLOAK, HEAD_AT, HEM, HIPS, MOST, ROOT, SHIELD, 
 
 STEEL, BRASS, BRONZE, IRON = (138, 143, 152), (196, 146, 62), (186, 134, 66), (120, 122, 128)
 LINEN, RED, CRIMSON, LEATHER, WOOD = (222, 206, 172), (170, 34, 28), (134, 20, 20), (110, 64, 38), (146, 92, 50)
-GOLD, HAIR = (226, 168, 58), (62, 42, 30)
+GOLD, HAIR, MADDER = (226, 168, 58), (62, 42, 30), (142, 62, 46)
 
 
 # --- Paint ----------------------------------------------------------------------------
@@ -225,7 +225,7 @@ def levy_head(level, sheet):
         lock = np.sin(2 * np.pi * (u * 15 + 1.6 * noise(63, u.shape, (6, 12)) + v * 1.2))
         return F.strands(HAIR, u, v, 61, (10, 66)) * (.82 + .24 * smooth(lock, -.4, .9) - .22 * smooth(v, .88, 1.))[..., None]
 
-    out.append(grid(np.array(P), sheet.patch('hair', 220, 120, curls), {'Head': 1.}, vs=steps, inside=HIPS + HEAD_AT + [0, .1, 3.]))
+    out.append(grid(closed(P, (True, False)), sheet.patch('hair', 220, 120, curls), {'Head': 1.}, vs=np.r_[0, steps], inside=HIPS + HEAD_AT + [0, .1, 3.]))
     if level == 0:
         for x in (-1, 1):
             r = [ring(HIPS + HEAD_AT + [x * (1.92 + o), -.28 - .1 * o, 2.35], np.array([0, 1., 0]), np.array([0, 0, 1.]), .42 * k, .66 * k, 6) for o, k in ((0, .8), (.22, 1.), (.3, .6))]
@@ -249,19 +249,20 @@ def levy(man, level, sheet):
         gather = bump(np.sin(u * 2 * np.pi * 15 + 3 * n), 1, .5) * smooth(v, .62, .95)
         out = mix(out, tone(linen, .55), .62 * gather)
         out = mix(out, tone(linen, 1.22), .35 * smooth(x, .5, .2) * bump(v, .25, .2))
-        return mix(out, tone((150, 116, 76), 1.), .8 * bump(v, .015, .018))
+        band = bump(v, .03, .024) + bump(np.abs(s), 3.1, .2) * smooth(v, .02, .06)  # Woven bands, from the neck and over each shoulder.
+        return mix(out, tone(MADDER, 1.05 + .3 * n), .86 * np.clip(band, 0, 1))
 
     box = sheet.patch('tunic', 300, 150, tunic)
-    rows = [(12.95, 2.35, 1.5, 2.15), (12.7, 3.1, 1.95, 2.35), (12.1, 4.5, 2.35, 2.6), (11.1, 5.25, 2.75, 2.85), (9.4, 5.0, 3.15, 3.05), (7.2, 4.6, 3.2, 2.95), (5.2, 4.45, 3.15, 2.95),
+    rows = [(13.5, 2.05, 1.5, 1.95), (13.25, 2.9, 1.9, 2.3), (12.6, 4.35, 2.35, 2.6), (11.2, 5.2, 2.8, 2.85), (9.4, 5.0, 3.15, 3.05), (7.2, 4.6, 3.2, 2.95), (5.2, 4.45, 3.15, 2.95),
             (3.9, 4.75, 3.5, 3.3), (3.1, 4.7, 3.5, 3.3), (2.7, 4.0, 2.9, 2.75)]
     rows = rows if level == 0 else [rows[i] for i in ((0, 2, 3, 5, 7, 9) if level == 1 else (0, 2, 4, 9))]
     plain.append(garment(rows, level, box, on_trunk, (24, 14, 8)))
     if level < 2:  # The lining at the neck.
-        P = around([(12.95, 2.35, 1.5, 2.15), (12.3, 2.0, 1.3, 1.9)], pick(level, 24, 14, 8))
-        plain.append(grid(P, box, on_trunk(P), vs=np.array([.0, .02]), inside=HIPS + [0, 0, 12.7], inward=True))
+        P = around([(13.5, 2.05, 1.5, 1.95), (12.9, 1.75, 1.3, 1.7)], pick(level, 24, 14, 8))
+        plain.append(grid(P, box, on_trunk(P), vs=np.array([.0, .02]), inside=HIPS + [0, 0, 13.2], inward=True))
     skirt = [(2.9, 3.95, 2.85, 2.7), (1.4, 4.75, 3.45, 3.4), (-1.5, 5.2, 3.75, 3.8), (-4.6, 5.55, 4.1, 4.1), (-7.3, 5.75, 4.35, 4.35)]
     skirt = skirt if level == 0 else skirt[::2]
-    linen_low = sheet.patch('skirt', 300, 120, cloth(linen, 13, 44, 1., hem=(.955, .03), trim=(196, 172, 134)))
+    linen_low = sheet.patch('skirt', 300, 120, cloth(linen, 13, 44, 1., hem=(.955, .03), trim=MADDER))
     plain.append(garment(skirt, level, linen_low, hanging, (52, 20, 10), 13, .2))
     lined(plain, skirt, level, linen_low, (26, 12, 8), 1.6)
     belt = sheet.patch('belt', 200, 24, leather(12, (104, 58, 34)))
@@ -277,9 +278,9 @@ def levy(man, level, sheet):
     for s in 'lr':
         limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), start=.28, lean=.93))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .5)
-        rows = [(-.4, .5, .9, 1.), (-.18, 1.4, .8, .95), (.08, 1.9, .9, .6), (.36, 2.12, 1.15, .1), (.62, 2.2, 1.5, 0.), (.6, 1.95, 1.4, 0.), (.4, 1.6, .6, 0.)]
+        rows = [(-.4, .5, .5, 1.), (-.18, 1.3, .5, .95), (.08, 1.72, .7, .6), (.36, 1.98, 1.1, .1), (.62, 2.12, 1.6, 0.), (.6, 1.88, 1.5, 0.), (.4, 1.6, .6, 0.)]
         rows = rows if level == 0 else [rows[i] for i in ((0, 2, 4, 6) if level == 1 else (0, 2, 4))]
-        limb.append(sleeve(man, s, level, sheet.patch('sleeve', 160, 80, cloth(linen, 7, 47, .8, hem=(.955, .035), trim=(196, 172, 134))), rows, (14, 9, 6), 5, .05))
+        limb.append(sleeve(man, s, level, sheet.patch('sleeve', 160, 80, cloth(linen, 7, 47, .8, hem=(.955, .035), trim=MADDER)), rows, (14, 9, 6), 5, .05))
     # Spear: a leaf-shaped bronze head with a socket, on an ash shaft.
     spear = [(-25.2, .3), (-25., .46), (0, .5), (12.6, .44), (12.7, .56), (15., .46), (16.1, 1.12, .24), (18.2, .8, .18), (20.6, .03, .02)]
     spear = spear if level == 0 else [spear[i] for i in (1, 2, 4, 6, 8)]
@@ -296,13 +297,15 @@ def lined(out, rows, level, box, columns, up):
         out.append(grid(P, box, hanging(P), vs=np.array([.9, .8]), inside=P[:, :-1].mean(1), inward=True))
 
 
-def round_shield(level, sheet, radius):
-    """Boards, a hide rim and a bronze boss. He holds a bar across the hollow behind the boss."""
-    front, back = sheet.patch('boards', 210, 210, planks(71)), sheet.patch('behind', 150, 150, planks(75, (128, 82, 46), across_=False))
+def round_shield(level, sheet, radius, tall=1., paint=None, iron=BRONZE, size=(210, 210)):
+    """Boards, a hide rim and a metal boss. He holds a bar across the hollow behind the boss."""
+    front, back = sheet.patch('boards', *size, paint or planks(71)), sheet.patch('behind', 150, 150, planks(75, (128, 82, 46), across_=False))
     n, one = pick(level, 28, 16, 10), {SHIELD: 1.}
     out = [flat_dish(radius, [(0, 1.62), (.5, 1.5), (.9, 1.24), (.93, 1.38), (1., 1.24), (1.005, .98)] if level < 2 else [(0, 1.62), (1., 1.2)], n, front, one),
            flat_dish(radius, [(0, 1.25), (.9, .92), (1.005, .98)] if level < 2 else [(0, 1.15), (1., 1.18)], n, back, one, back=True)]
-    boss = sheet.patch('boss', 60, 40, metal(BRONZE, 73, .14, 1.35, .7))
+    for m in out:
+        m.v['p'][:, 2] *= tall
+    boss = sheet.patch('boss', 60, 40, metal(iron, 73, .14, 1.35, .7))
     a = pick(level, 14, 9, 6)
     rows = [(2.05, 1.5), (1.95, 1.78), (1.35, 1.85), (1.28, 2.2), (.9, 2.75), (.4, 3.02)] if level == 0 else [(1.95, 1.6), (1.3, 1.9), (.7, 2.85)]
     rings = [ring(np.array([0, y, 0]), np.array([1., 0, 0]), np.array([0, 0, 1.]), r, r, a) for r, y in rows]
@@ -510,10 +513,12 @@ def yoke(level, box, side, wide=(1.75, 4.5), tie=8.6, low=8.9, lift=.18, start=0
     return out
 
 
-def wrap(level, sheet, name, colour, rows, seed, shape=(320, 130), folds=16, deep=.22, columns=(56, 24, 12), hem=(.955, .035), trim=CRIMSON):
-    """A tunic's skirt with its lining."""
+def wrap(level, sheet, name, colour, rows, seed, shape=(320, 130), folds=16, deep=.22, columns=(56, 24, 12), hem=(.955, .035), trim=CRIMSON, strips_=False):
+    """A tunic's skirt with its lining. Under strips, the farther copies keep only what shows below them."""
     box = sheet.patch(name, *shape, cloth(colour, folds, seed, 1.05, hem, trim))
-    out = [garment(rows if level == 0 else rows[::2], level, box, hanging, columns, folds, deep)]
+    part = rows if level == 0 else [rows[i] for i in (([1, 2, 3], [2, 3]) if strips_ else ([0, 2, 3], [0, 3]))[level - 1]]
+    vs = np.array([rows[0][0] - r[0] for r in part]) / (rows[0][0] - rows[-1][0])
+    out = [garment(part, level, box, hanging, columns, folds, deep, vs)]
     lined(out, rows, level, box, (26, 12, 8), 1.6)
     return out
 
@@ -529,7 +534,7 @@ def strapped(level, sheet, radius, rows, back, face, inside_, up, middle, gloss=
     """A bowl of a shield on the forearm: the armband that the forearm goes through, and the cord in his fist (porpax and antilabe)."""
     n, one = pick(level, 26, 16, 10), {SHIELD: 1.}
     out = [flat_dish(radius, rows if level == 0 else rows[::2] + [rows[-1]] if level == 1 else [rows[0], rows[len(rows) // 2], rows[-1]], n, face, one, gloss=gloss),
-           flat_dish(radius, back if level < 2 else [back[0], back[-1]], n, inside_, one, back=True)]
+           flat_dish(radius, back if level < 2 else [(0, back[0][1] - 1.4), back[-1]], n, inside_, one, back=True)]
     for m in out:
         m.move(up)
     if level < 2:
@@ -656,6 +661,11 @@ def hoplite(man, level, sheet):
         out = mix(out, tone(white, .72), .5 * bump(s, 6.7, .1))
         for q in (8.05, 4.4):
             out = mix(out, tone(RED, .95 + .4 * n), smooth(np.abs(h - q), .24, .18))
+        for x in (-1, 1):  # The ends of the shoulder pieces, tied down on the breast; the cloak hides the rest.
+            d = np.maximum(np.abs(s * x - 2.9 - .22 * (h - 8.8)) - 1., 8.75 - h)
+            out = mix(out, tone(white, 1.12 + .2 * n), smooth(d, .06, -.02))
+            out = mix(out, tone(RED, .95 + .4 * n), smooth(np.abs(d + .16), .16, .1))
+            out = mix(out, tone(BRONZE, 1.2), smooth(np.hypot(s * x - 2.95, h - 9.35), .26, .2))
         key = (np.floor(s * 1.1) % 2 == 0) | (np.abs(h - 4.95) > .18)
         return mix(out, tone(RED, .9), .85 * smooth(np.abs(h - 4.95), .3, .24) * ~(key & (np.abs(h - 4.95) < .14)))
 
@@ -664,18 +674,8 @@ def hoplite(man, level, sheet):
     plain.append(garment(rows, level, sheet.patch('cuirass', 290, 120, chest), on_trunk, (20, 12, 8), power=2.6))
     plain.append(F.neck(min(level + 1, 2), sheet.patch('neck', 60, 40, lambda u, v: tone(F.SKIN, .9 - .2 * v))))
 
-    def flap(u, v):
-        n = noise(43, u.shape, (6, 20)) - .5
-        edge = np.minimum(v, 1 - v)
-        out = tone(white, 1.05 + .2 * n)
-        out = mix(out, tone(RED, 1. + .3 * n), smooth(np.minimum(edge, (1 - u) * 4), .17, .12))
-        d = np.hypot((u - .93) * 6, v - .5)
-        return mix(out, tone(BRONZE, 1.3 - 1.4 * d), smooth(d, .22, .16))
-
-    for s in (-1, 1) if level < 2 else ():
-        plain += yoke(level, sheet.patch('yoke', 200, 60, flap), s, start=.7, lift=.12)  # The cloak lies over the rest.
     under = [(2.1, 4.5, 3.2, 3.0), (-.8, 5.0, 3.6, 3.5), (-3.6, 5.35, 3.95, 3.9), (-5.9, 5.6, 4.2, 4.2)]
-    plain += wrap(level, sheet, 'skirt', (170, 34, 28), under, 44, (280, 90), columns=(27, 14, 8), folds=9)
+    plain += wrap(level, sheet, 'skirt', (170, 34, 28), under, 44, (280, 90), columns=(27, 14, 8), folds=9, strips_=True)
     low, high = sheet.patch('strips', 330, 76, strips(20, white, None, 23, 1.2, False, RED)), None
     plain.append(flaps(level, low, [(2.2, 4.62, 3.32, 3.12), (-.6, 5.3, 3.85, 3.75), (-4.3, 5.85, 4.4, 4.35)], 20))
     if level == 0:
@@ -690,7 +690,7 @@ def hoplite(man, level, sheet):
         limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, F.arm_paint), lean=1.02))
         limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .5 if s == 'r' else .3)
     spear = [(-26.6, .02), (-25.4, .34), (-24., .42), (-22.4, .55), (-22.3, .5), (0, .5), (14.4, .44), (14.5, .58), (16.8, .46), (18., 1.15, .26), (20.3, .8, .2), (22.8, .03, .02)]
-    spear = spear if level == 0 else [spear[i] for i in (0, 2, 5, 7, 9, 11)]
+    spear = spear if level == 0 else [spear[i] for i in ((0, 2, 5, 7, 9, 11) if level == 1 else (0, 2, 7, 9, 11))]
     limb += in_frame(man, WEAPON, [shaft(sheet, 'spear', [(0, BRONZE), (.085, (120, 72, 42)), (.832, BRONZE), (.9, (206, 164, 96))], 81, spear, level)])
     bowl_ = [(0, 2.5), (.35, 2.38), (.6, 2.1), (.78, 1.6), (.87, 1.0), (.885, .72), (.99, .66), (1.0, .5)]
     limb += in_frame(man, SHIELD, strapped(level, sheet, 8.8, bowl_, [(0, 2.05), (.6, 1.7), (.84, .8), (.88, .42), (1., .46)], sheet.patch('aspis', 230, 230, aspis_paint),
@@ -778,7 +778,7 @@ def hoplite_clips(man):
               (.8, dict(hip=(-.4, -.6, 22.5), chest=(-5, -1, -20), grip=(-9.9, 2.2, 32.6), point=(-.03, .32, .92), flip=50, er=(-1, -.6, -.4), left=(5.2, 8.6, 26.4), face=(.45, .89, .06), cloak=(3, 0), hem=(6, 0))),
               (1, {})]
     slope = dict(grip=(-7.7, 4.4, 27.2), point=(-.1, -.62, .8), er=(-.8, -.5, -.9))
-    return [('march', man.clip(*march(HOPLITE, slope, 23)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, HOPLITE, cloak=True), 40, 23), DROP)]
+    return [('march', man.clip(*march(HOPLITE, slope, 23)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, HOPLITE, cloak=True, el=(1, 0, .1)), 40, 23), DROP)]
 
 
 # --- Open helmets, and what goes with them ---------------------------------------------------
@@ -832,7 +832,7 @@ def baldric(level, box, spots, wide, bones=on_trunk):
     """A strap laid over the trunk: (height over the hips, bearing from ahead towards his left, how far it stands off)."""
     torso = np.array([(2., 4.8, 3.6, 3.4), (5., 4.5, 3.3, 3.1), (8., 4.75, 3.5, 3.2), (10., 4.75, 3.45, 3.2), (11.5, 4.4, 3.0, 3.0), (12.4, 3.6, 2.4, 2.6), (13.2, 2.6, 1.8, 2.)])
     t = np.linspace(0, 1, len(spots))
-    k = np.linspace(0, 1, pick(level, 15, 8, 5))
+    k = np.linspace(0, 1, pick(level, 15, 7, 5))
     h, b, off = (np.interp(k, t, [q[i] for q in spots]) for i in range(3))
     w, f, r = (np.interp(h, torso[:, 0], torso[:, i]) for i in (1, 2, 3))
     c, s = np.cos(np.radians(b)), np.sin(np.radians(b))
@@ -890,7 +890,7 @@ def phalangite(man, level, sheet):
     for s in (-1, 1) if level < 2 else ():
         plain += yoke(level, sheet.patch('yoke', 200, 60, flap), s, (1.75, 3.95))
     under = [(2.1, 4.5, 3.2, 3.0), (-.8, 5.0, 3.6, 3.5), (-3.8, 5.4, 4.0, 3.95), (-6.6, 5.7, 4.3, 4.3)]
-    plain += wrap(level, sheet, 'skirt', RED, under, 44, (300, 100), columns=(40, 16, 9), folds=12)
+    plain += wrap(level, sheet, 'skirt', RED, under, 44, (300, 100), columns=(40, 13, 9), folds=12, strips_=True)
     low = sheet.patch('strips', 330, 90, strips(18, buff, BRASS, 23, .84, True, tan))
     plain.append(flaps(level, low, [(2.2, 4.62, 3.32, 3.12), (-.6, 5.3, 3.85, 3.75), (-4.6, 5.95, 4.5, 4.45)], 18))
     if level == 0:
@@ -913,8 +913,8 @@ def phalangite(man, level, sheet):
     pike = pike if level == 0 else [pike[i] for i in (0, 2, 5, 8, 10, 11)]
     limb += in_frame(man, WEAPON, [shaft(sheet, 'pike', [(0, IRON), (.057, (126, 76, 44)), (.922, IRON), (.96, (190, 194, 200))], 81, pike, level)])
     pelta = [(0, 1.75), (.45, 1.6), (.75, 1.1), (.9, .55), (.97, .42), (1., .22)]
-    limb += in_frame(man, SHIELD, strapped(level, sheet, 5.9, pelta, [(0, 1.35), (.7, .75), (.95, .1), (1., .2)], sheet.patch('pelta', 170, 170, pelta_paint), sheet.patch('hide', 110, 110, hide),
-                                           shield_up(man), (0, 1.35, .2), cord=False, gloss=120))
+    limb += in_frame(man, SHIELD, strapped(level, sheet, 5.6, pelta, [(0, 1.35), (.7, .75), (.95, .1), (1., .2)], sheet.patch('pelta', 170, 170, pelta_paint), sheet.patch('hide', 110, 110, hide),
+                                           shield_up(man), (0, 1.55, .1), cord=False, gloss=120))
     return plain + limb
 
 
@@ -943,7 +943,7 @@ def red_sleeve(man, s, level, sheet):
 
 
 PHALANGITE = dict(hip=(-.2, -.6, 22.0), hips=(2, 0, -30), chest=(3, 0, -44), head=(-2, 0, -4), fl=(3.9, 3.4, 0), fr=(-3.9, -2.9, 0), tl=(4, 0), tr=(-62, 0),
-                  grip=(-6.4, -1.6, 21.6), point=(.12, .56, .83), er=(-1, -.8, -.2), left=(8, 4, 24), face=(.55, .83, .05), el=(1, -.1, -.6))
+                  grip=(-6.4, -1.6, 21.6), point=(.12, .56, .83), er=(-1, -.8, -.2), left=(8, 4, 24), face=(.55, .83, .05), el=(1, .7, -.35))
 
 
 def phalangite_clips(man):
@@ -957,7 +957,7 @@ def phalangite_clips(man):
               (.8, dict(hip=(-.3, -.9, 21.9), chest=(2, 0, -47), grip=(-6.4, -2.8, 21.6), point=(.12, .82, .56))),
               (1, {})]
     walk = dict(hips=(0, 0, -16), chest=(-1, 0, -34), grip=(-6.2, -.2, 22.4), point=(.1, .34, .94))
-    fall = falls(man, PHALANGITE, spear=(-9., -4., 3.4))
+    fall = falls(man, PHALANGITE, spear=(-9., -4., 3.4), el=(1, 0, .1))
     return [('march', man.clip(*march(PHALANGITE, walk)), LOOP), ('strike', man.clip(strike, 61, 21), BLOW), ('fall', man.clip(fall, 40, 21), DROP)]
 
 
@@ -1003,8 +1003,8 @@ def shoulder(man, s, level, sheet):
     out = chest @ [(1 if s == 'l' else -1) * .95, 0, -.3]
     plates = [(-.44, -.2, 1.5, 1.8, 2.5, 2.8, 0), (-.25, .0, 1.5, 2.03, 2.45, 2.76, .1), (-.04, .2, 1.72, 2.23, 2.35, 2.66, .32), (.16, .38, 1.9, 2.32, 2.25, 2.54, .6), (.34, .56, 1.98, 2.36, 2.15, 2.44, .8)]
     if level:
-        plates = [plates[i] for i in ((0, 2, 4) if level == 1 else (1, 4))]
-        plates = [(a, b + (.2 if i < len(plates) - 1 else 0), *q) for i, (a, b, *q) in enumerate(plates)]
+        # Fewer plates, each as long as those it stands for.
+        plates = [(plates[i][0], plates[j][1], plates[i][2], plates[j][3], plates[i][4], *plates[j][5:]) for i, j in (((0, 1), (2, 3), (4, 4)) if level == 1 else ((0, 2), (3, 4)))]
     made, turn = [], np.radians(np.linspace(-108, 108, pick(level, 11, 7, 5)))
     for a, b, up0, up1, side0, side1, arm in plates:
         P = []
@@ -1195,6 +1195,228 @@ def legionary_clips(man):
     return [('march', man.clip(*march(LEGIONARY, walk)), LOOP), ('strike', man.clip(strike, 61, 21), BLOW), ('fall', man.clip(falls(man, LEGIONARY), 40, 21), DROP)]
 
 
+# --- The Barbarian Spearman ---------------------------------------------------------------------
+
+
+PELT = (98, 72, 50)
+
+
+def fur(seed, rows, across_, colour=PELT):
+    """A pelt with the hair outside: locks that lie over one another, each dark at its root and lighter at its tip."""
+    def paint(u, v):
+        n, broad = noise(seed, u.shape, (rows, across_)), noise(seed + 1, u.shape, (4, 7)) - .5
+        t = (v * rows * .8 + 2.6 * noise(seed + 2, u.shape, (4, across_)) + 1.5 * noise(seed + 4, u.shape, (7, across_ * 2))) % 1
+        hair = noise(seed + 3, u.shape, (rows * 2, across_ * 4))
+        light = .62 + .42 * smooth(t, .0, .8) * smooth(t, 1., .9) + .5 * (n - .5) + .6 * (hair - .5) + .4 * broad
+        return mix(tone(colour, light), tone((158, 128, 92), light), .5 * smooth(t, .55, 1) * smooth(n, .4, .7))
+    return paint
+
+
+def ragged(n, seed, deep, level):
+    """An uneven edge of locks: how far each column hangs lower."""
+    q = np.random.default_rng(seed).random(n + 1) * .6 + .4 * (np.arange(n + 1) % 2)
+    q[-1] = q[0]
+    return deep * q * (level < 2)
+
+
+def raider(man, level, sheet):
+    dark = (58, 38, 26)
+    plain = [F.head(level, sheet.patch('face', 200, 170, F.face(.12, dark)), 1.35)]
+    pelt, wool, hide_ = sheet.patch('pelt', 330, 260, fur(61, 15, 34)), (96, 82, 66), (92, 58, 36)
+    # A hood of the same pelt, drawn up over long hair.
+    n = pick(level, 24, 14, 9)
+    a = np.linspace(-np.pi, np.pi, n + 1)
+    far = np.abs(a) / np.pi  # 0 ahead.
+    edge = 4.35 - .4 * smooth(far, .1, .2) - 4.2 * smooth(far, .2, .33) - .9 * smooth(far, .5, .8)
+    steps, P = np.linspace(0, 1, pick(level, 8, 5, 4)), []
+    for i, t in enumerate(steps):
+        z = 5.64 + (edge - 5.64) * t ** 1.15
+        g = .55 + .22 * np.sin(np.pi * t) - .1 * (t == 1) + (.12 * (np.arange(n + 1) % 2) - .06) * (level == 0 and 0 < t < 1)
+        P.append(skull(a * 2.05, z, grow=g) + CAP + [0, 0, .3 * (1 - t) ** 2])
+    P[-1] = P[-1] - np.multiply.outer(ragged(n, 5, .45, level), [0, 0, 1.])
+    P.append(skull(a * 2.05, edge + .05, grow=.12) + CAP)  # Its thickness, seen from ahead.
+    plain.append(grid(closed(P, (True, False)), pelt, {'Head': 1.}, us=np.linspace(0, .55, n + 1), vs=np.r_[.02, .04 + steps * .4, .42], inside=CAP + [0, .1, 2.6]))
+
+    def trousers(u, v):
+        n_ = noise(16, u.shape, (12, 7)) - .5
+        check = np.sin(v * 60) * .06 + np.sin(u * 2 * np.pi * 12) * .05
+        return tone(wool, 1. + .4 * n_ + check + .1 * smooth(-np.cos(2 * np.pi * u), 0, 1) - .3 * bump((v * 5 + 2 * n_) % 1, .5, .12) * smooth(v, .1, .3) - .3 * smooth(v, .12, 0))
+
+    def boot(u, v):
+        """Soft shoes of one hide, drawn together over the foot with a thong."""
+        y, x, n_ = v * 5.7 - 1.35, np.abs(u - .5) * 2, noise(23, u.shape, (10, 8)) - .5
+        out = tone(hide_, 1. + .35 * n_ - .25 * smooth(x, .5, 1) + .15 * bump(x, .3, .2) * smooth(y, 1, 3))
+        out = mix(out, tone(hide_, .45), .85 * bump(x, .1 + .09 * np.abs(np.sin(y * 4)), .035) * smooth(y, 3.4, 3.1) * smooth(y, .3, .6))
+        return np.where((v > .975)[..., None], tone((58, 38, 26), 1.), out)
+
+    legs = F.legs(level, sheet.patch('leg', 110, 170, trousers), sheet.patch('foot', 84, 150, boot))
+    plain += legs
+    shaft_ = sheet.patch('shaft', 110, 110, boot_paint(hide_))
+    m = pick(level, 11, 8, 5)
+    for s, x in (('l', 1), ('r', -1)):
+        rows = [(-11.4, 1.72, 1.6, 2.05), (-13.4, 1.6, 1.42, 1.98), (-15.2, 1.24, 1.28, 1.45), (-17., 1.1, 1.15, 1.25), (-18.7, 1.16, 1.25, 1.35)]
+        cuff = [(-10.7, 1.5, 1.4, 1.8), (-10.6, 1.95, 1.85, 2.25), (-11.4, 2.15, 2.05, 2.5), (-12.3, 1.95, 1.9, 2.3)]
+        for part, box, up in ((rows if level == 0 else rows[::2], shaft_, 0), (cuff if level == 0 else [cuff[0], cuff[2], cuff[3]] if level == 1 else [cuff[1], cuff[3]], pelt, 1)):
+            P = []
+            for i, (z, wide, front, back) in enumerate(part):
+                q = HIPS + [F.HIP * x, 0, z]
+                r = ring(q, np.array([1., 0, 0]), np.array([0, 1., 0]), wide, 1., m, start=180)
+                d = (r - q)[:, 1]
+                r[:, 1] = q[1] + np.where(d > 0, d * front, d * back)
+                if up and i == len(part) - 1:
+                    r[:, 2] -= ragged(m, 7, .7, level)
+                P.append(r)
+            P, z = np.array(P), np.array([r[0] for r in part])
+            foot = smooth(z, -17.2, -18.6)
+            w = np.repeat(share(len(z), {f'calf_{s}': 1 - foot, f'foot_{s}': foot + 1e-9}), m + 1, 0)
+            plain.append(grid(P, box, w, us=np.linspace(0, .5, m + 1) if up else None, vs=np.linspace(.5, .72, len(z)) if up else (-11.4 - z) / 7.3, inside=P[:, :-1].mean(1)))
+    linen = (196, 178, 146)
+
+    def shirt(u, v):
+        out = cloth(linen, 9, 42, .6)(u, v)
+        s_ = (u - .5) * 28
+        for q in (.24, .36, .5):
+            out = mix(out, tone(linen, .58), .3 * bump(v - q - .014 * s_ ** 2 * (1 - q), 0, .025) * smooth(np.abs(s_), 5, 2))
+        return mix(out, tone(linen, .5), .45 * smooth(noise(48, u.shape, (7, 9)), .62, .85))
+
+    rows = [(12.9, 2.4, 1.6, 2.2), (12.1, 4.4, 2.35, 2.6), (11.1, 5.2, 2.75, 2.85), (9.2, 5.0, 3.15, 3.05), (6.4, 4.65, 3.2, 3.), (3.9, 4.85, 3.55, 3.35), (2.7, 4.0, 2.9, 2.75)]
+    rows = rows if level == 0 else [rows[i] for i in ((0, 2, 4, 6) if level == 1 else (1, 3, 6))]
+    plain.append(garment(rows, level, sheet.patch('shirt', 220, 120, shirt), on_trunk, (18, 12, 8)))
+    skirt = [(2.9, 4.05, 2.95, 2.8), (.9, 4.9, 3.6, 3.5), (-1.7, 5.4, 4.0, 4.0), (-4.6, 5.8, 4.4, 4.4)]
+    hem = sheet.patch('skirt', 280, 100, cloth(linen, 11, 44, 1.1, hem=(.9, .05), trim=(126, 40, 30)))
+    c = pick(level, 40, 16, 9)
+    part = skirt if level == 0 else [skirt[0], skirt[2], skirt[3]] if level == 1 else [skirt[0], skirt[3]]
+    made = garment(part, level, hem, hanging, (40, 16, 9), 11, .24)
+    plain.append(made)
+    lined(plain, skirt, level, hem, (20, 10, 8), 1.5)
+    belt = sheet.patch('belt', 200, 28, leather(12, (84, 50, 32), 0))
+    P = around([(3.4, 4.3, 3.15, 3.), (3.3, 4.6, 3.45, 3.3), (2.1, 4.7, 3.55, 3.4), (1.95, 4.35, 3.2, 3.05)] if level < 2 else [(3.4, 4.55, 3.4, 3.2), (2., 4.65, 3.5, 3.3)], pick(level, 18, 11, 8))
+    plain.append(grid(P, belt, on_trunk(P)))
+    if level < 2:  # A plain bronze ring for a buckle, and the end of the belt pulled through it.
+        t = np.linspace(0, 2 * np.pi, 9)
+        spots = np.array([HIPS + [.9 * np.sin(q), 3.62 - .1 * np.abs(np.sin(q)), 2.7 + .8 * np.cos(q)] for q in t])
+        plain.append(tube(spots, .17, 4, sheet.patch('ring', 30, 20, metal(BRONZE, 73)), {'pelvis': .5, 'spine_01': .5}, ends=(False, False), look=[0, 1., 0], gloss=90))
+        way = [HIPS + q for q in ([-.4, 3.6, 2.7], [-1.1, 4.0, 1.4], [-1.3, 4.4, -1.8])]
+        plain.append(tube(way, [(.42, .14), (.4, .13), (.34, .1)], 4, belt, {'pelvis': .8, 'thigh_r': .2}, look=[0, 1., 0], power=4, start=45))
+    plain += pelts(level, sheet, pelt)
+    F.set_up(man, plain)
+    limb = []
+
+    def forearm(u, v):
+        """Bare, with a hide guard laced round the wrist."""
+        t, n_ = v * 2.08, noise(18, u.shape, (14, 10)) - .5
+        out = F.arm_paint(u, v)
+        on = smooth(np.abs(t - 1.64), .3, .285)
+        lace = np.abs(((t * 7 + 1.2 * np.abs((u * 2) % 1 - .5)) % 1) - .5)
+        guard = tone(hide_, 1. + .4 * n_ - .35 * bump(np.abs(t - 1.64), .28, .03))
+        return mix(out, mix(guard, tone((168, 126, 82), 1.), smooth(lace, .1, .05) * .8), on)
+
+    for s in 'lr':
+        limb.append(F.arm(man, s, level, sheet.patch('arm', 100, 230, forearm), start=.25, lean=1.06))
+        limb += F.fist(man, s, level, sheet.patch('fist', 130, 80, F.fist_paint), .5)
+        rows = [(-.1, 1.6, .6, .7), (.12, 1.95, .8, .4), (.38, 2.08, 1.1, .05), (.62, 2.2, 1.35, 0.), (.6, 1.95, 1.2, 0.), (.4, 1.6, .5, 0.)]
+        rows = rows if level == 0 else [rows[i] for i in ((0, 2, 3, 5) if level == 1 else (0, 1, 3))]
+        limb.append(sleeve(man, s, level, sheet.patch('sleeve', 150, 70, cloth(linen, 7, 47, .9, hem=(.93, .05), trim=(126, 40, 30))), rows, (13, 8, 6), 5, .06))
+    spear = [(-20.4, .3), (-20.2, .5), (0, .54), (13., .48), (13.1, .62), (15.4, .5), (16.4, 1.2, .26), (18.6, .85, .2), (21.4, .03, .02)]
+    spear = spear if level == 0 else [spear[i] for i in (1, 2, 4, 6, 8)]
+    limb += in_frame(man, WEAPON, [shaft(sheet, 'spear', [(0, (150, 104, 58)), (.80, (112, 114, 118)), (.88, (150, 152, 156))], 81, spear, level)])
+    limb += in_frame(man, SHIELD, round_shield(level, sheet, 7., 1.5, raider_boards, (112, 114, 118), (190, 270)))
+    return plain + limb
+
+
+def boot_paint(colour):
+    def paint(u, v):
+        n = noise(26, u.shape, (12, 9)) - .5
+        out = tone(colour, 1.02 + .4 * n + .15 * bump(v, .25, .2) - .3 * bump((v * 3.2 + .6 * n) % 1, .5, .1) * smooth(v, .35, .6))
+        for k in (-1, 1):  # A thong wound crosswise.
+            d = np.abs(((v * 4 + k * u * 2) % 1) - .5)
+            out = mix(out, tone(colour, .4), .6 * smooth(d, .12, .07))
+            out = mix(out, tone((150, 108, 68), 1. + .3 * n), smooth(d, .07, .045))
+        return out
+    return paint
+
+
+def raider_boards(u, v):
+    """Limewood boards, a stripe of ochre red laid on by hand, and raw hide stitched over the edge."""
+    x, y = (u - .5) * 2, (v - .5) * 2
+    r, k = np.hypot(x, y), np.floor((x + 1) * 3.5)
+    grain, n = noise(71, u.shape, (6, 90)), noise(72, u.shape, (14, 10)) - .5
+    out = tone((176, 146, 104), .98 + .09 * np.sin(k * 2.7) + .36 * (grain - .5) + .2 * n - .5 * smooth(np.abs((x + 1) * 3.5 - k - .5), .45, .5))
+    line = x * .86 + y * .62 + .035 * np.sin(9 * y) + .05 * n
+    out = mix(out, tone((150, 40, 30), 1. + .3 * n), smooth(np.abs(line), .105, .085) * np.clip(.72 + .9 * (grain - .3), .4, .95))
+    for q, w in ((-.46, .35), (.58, -.3), (.2, .75)):  # Cuts and cracks from old fights.
+        out = mix(out, tone((60, 42, 28), 1.), .8 * bump(x + .3 * (y - w), q, .012) * smooth(np.abs(y - w), .22, .1))
+    out = mix(out, tone((112, 78, 50), 1.05 + .4 * n), smooth(r, .885, .9))
+    stitch = np.abs((np.arctan2(y, x) / (2 * np.pi) * 40) % 1 - .5)
+    return mix(out, tone((214, 190, 146), 1.), smooth(stitch, .12, .07) * smooth(np.abs(r - .9), .06, .045))
+
+
+def pelts(level, sheet, box):
+    """A collar of long fur round his shoulders, pinned at the throat, and the rest of the hide down his back."""
+    n = pick(level, 25, 13, 8)
+    out, P, W = [], [], []
+    round_, t = np.radians(np.linspace(-1, 1, n + 1)), np.linspace(0, 1, n + 1)
+    rows = [(12., 4.6, 3.6), (9., 5.5, 4.5), (4.5, 5.9, 5.1), (0, 6.4, 5.9), (-4.5, 6.8, 6.6), (-9.2, 7.0, 7.2)]
+    rows = rows if level == 0 else [rows[i] for i in ((0, 1, 3, 5) if level == 1 else (0, 2, 5))]
+    for z, wide, back in rows:
+        a = round_ * (108 - 22 * smooth(z, 4, -8)) + np.pi
+        fold = .5 * smooth(z, 12, -9) * (np.cos(2 * np.pi * 4 * t + np.sin(5 * t)) if n > 12 else 0 * t)
+        low = 1.3 * smooth(np.abs(t - .5), .3, .5) * smooth(z, 0, -9) - ragged(n, 9, 1.1, level) * (z < -9)
+        P.append(np.stack([(wide + fold) * np.sin(a), (back + fold) * np.cos(a) - .1, z + low], 1) + HIPS)
+        k, h = smooth(z, 11.6, 5.), smooth(z, 4.5, -6)
+        W.append(share(n + 1, {'spine_03': 1 - k, CLOAK: k * (1 - h) + 1e-9, HEM: k * h}))
+    P, W = np.array(P), np.array(W)
+    mid = HIPS + [0, 6., 0] + np.outer([r[0] for r in rows], [0, 0, 1.])
+    out.append(grid(P, box, W, vs=np.linspace(.05, 1, len(rows)), inside=mid))
+    if level < 2:  # The skin side.
+        inner = grid(P + (HIPS - P) * [.035, .035, 0], sheet.patch('skinside', 60, 60, lambda u, v: tone((150, 116, 82), .9 + .4 * (noise(66, u.shape, (6, 6)) - .5))), W, inside=mid, inward=True)
+        out.append(inner)
+    m = pick(level, 28, 15, 9)
+    b = np.linspace(-np.pi, np.pi, m + 1)
+    b[-1] = -np.pi
+    c, s = np.cos(b), np.sin(b)
+    rows = [(13.9, 1.8, 1.7, 2.1), (14.2, 2.7, 2.4, 2.9), (13.3, 4.2, 3.4, 3.7), (11.9, 5.5, 4.0, 4.2), (10.2, 5.95, 4.15, 4.6), (9.9, 5.4, 3.7, 4.2)]
+    rows = rows if level == 0 else [rows[i] for i in ((0, 1, 3, 4) if level == 1 else (1, 3, 4))]
+    P = []
+    for i, (z, wide, front, back) in enumerate(rows):
+        tuft = (.22 * (np.arange(m + 1) % 2) if 0 < i < len(rows) - 1 and level == 0 else 0 * b)
+        cut = 1.3 * bump(s, 0, .32) * (c > 0) * (z < 11)  # It parts a little under the pin.
+        low = ragged(m, 11, 1., level) * (i >= len(rows) - (2 if level == 0 else 1))
+        P.append(np.stack([(wide + tuft) * s, np.where(c > 0, front, back) * c + tuft * c, z - low + cut], 1) + HIPS)
+    P = np.array(P)
+    w = on_trunk(np.minimum(P, HIPS + [99, 99, 11.6]))
+    side = P[..., 0] - HIPS[0]
+    arm = .42 * smooth(np.abs(side), 3.4, 5.6)
+    w = w * (1 - arm)[..., None]
+    w[..., B['upperarm_l']] += arm * (side > 0)
+    w[..., B['upperarm_r']] += arm * (side < 0)
+    out.append(grid(P, box, w, us=np.linspace(0, 1, m + 1), vs=np.linspace(0, .5, len(rows)), inside=HIPS + [0, 0, 11.]))
+    if level == 0:  # The pin: a bronze bow brooch.
+        pin = sheet.patch('ring', 30, 20)
+        out.append(tube([HIPS + q for q in ([-.9, 3.75, 11.9], [-.4, 4.45, 12.0], [.4, 4.5, 11.9], [1., 3.85, 11.7])], [.16, .34, .3, .12], 6, pin, {'spine_03': 1.}, gloss=130))
+    return out
+
+
+RAIDER = dict(hip=(.1, -.3, 21.7), hips=(3, 0, -14), chest=(7, 0, -24), head=(-3, 0, 6), fl=(4.3, 3.3, 0), fr=(-4.3, -2.7, 0), tl=(12, 0), tr=(-46, 0),
+              grip=(-9.4, -.8, 22.4), point=(.16, .95, -.27), er=(-1, -.5, .1), left=(7.4, 6.6, 24.6), face=(.38, .92, .05), rise=(.05, 0, 1), el=(.9, -.5, -.6))
+
+
+def raider_clips(man):
+    """He knocks the other's guard aside with the shield, and drives the spear up from below with a long step."""
+    strike = [(0, {}),
+              (.1, dict(hip=(-.5, -1.2, 21.4), hips=(1, 0, -22), chest=(3, -2, -40), grip=(-9.2, -2.6, 23.6), point=(.14, .97, -.14), left=(5.8, 9., 26.), face=(.16, .98, .08), cloak=(4, 0))),
+              (.22, dict(hip=(-.9, -2., 20.9), hips=(-1, 0, -30), chest=(0, -4, -54), head=(0, 0, 2), grip=(-7.8, -6.4, 23.2), point=(.12, .99, -.02), left=(4.2, 10.4, 27.), face=(-.02, .99, .1), cloak=(9, 3), hem=(8, 0))),
+              (.35, dict(hip=(.7, 2.8, 20.3), hips=(11, 2, 12), chest=(23, 3, 30), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 26), grip=(-3.2, 12.2, 27.6), point=(.08, .98, .16),
+                         left=(12., 4., 25.6), face=(.8, .6, .06), el=(.5, -1, -.5), cloak=(4, -3), hem=(-4, 0))),
+              (.44, dict(hip=(.8, 3.1, 20.2), hips=(12, 2, 13), chest=(25, 3, 33), head=(4, 0, 6), fl=(4., 6.4, 0), tl=(8, 0), fr=(-4., -2.8, 0), tr=(-50, 28), grip=(-2.8, 12.6, 28.2), point=(.08, .98, .2),
+                         left=(12.2, 3.6, 25.4), face=(.82, .57, .06), el=(.5, -1, -.5), cloak=(18, -3), hem=(6, 0))),
+              (.62, dict(hip=(-.2, .2, 21.4), hips=(3, 0, -14), chest=(8, -1, -26), fl=(4.2, 4.2, 0), tl=(11, 0), tr=(-47, 5), grip=(-7.8, -.6, 24.2), point=(.12, .98, -.04), left=(7.2, 7.4, 25.6), face=(.34, .94, .06), cloak=(16, 2), hem=(16, 0))),
+              (.8, dict(hip=(0, -.5, 21.6), chest=(7, 0, -28), grip=(-8.8, -.2, 23.8), point=(.15, .96, -.22), cloak=(3, 0), hem=(6, 0))),
+              (1, {})]
+    walk = dict(chest=(9, 0, -14), hips=(4, 0, -8), grip=(-8.6, 2.4, 25.6), point=(-.06, .42, .9), er=(-.85, -.7, -.5), left=(8., 5.6, 24.4))
+    return [('march', man.clip(*march(RAIDER, walk, 23, sway=1.25)), LOOP), ('strike', man.clip(strike, 61, 23), BLOW), ('fall', man.clip(falls(man, RAIDER, cloak=True), 40, 23), DROP)]
+
+
 # --- Clips that all of them share ---------------------------------------------------------
 
 
@@ -1236,7 +1458,7 @@ def march(stance, more, bones=21, count=48, sway=1.):
     return keys, count, bones, True
 
 
-def falls(man, stance, spear=(-9., -7., 3.4), cloak=False):
+def falls(man, stance, spear=(-9., -7., 3.4), cloak=False, el=(1, -.3, -1)):
     """Struck: his chest is thrown back and round, a knee gives way, he goes down on his seat and then his back. The weapon leaves his hand."""
     g, l = np.array(stance['grip'], float), np.array(stance['left'], float)
     fl, fr = np.array(stance['fl'], float), np.array(stance['fr'], float)
@@ -1249,12 +1471,12 @@ def falls(man, stance, spear=(-9., -7., 3.4), cloak=False):
                        grip=tuple(g + [-1.6, -1.6, -2.4]), left=tuple(l + [2.4, -2.4, 1.6]), point=tuple(p + [-.4, .1, 0]), er=(-1, -.2, -.6), free=.12, **drop)),
             (.58, dict(hip=(-.8, -4.6, 7.2), hips=(-44, -4, -12), chest=(-58, -8, -14), head=(-34, -6, -4), fl=(4., 5.2, .3), fr=(-3.8, 4.4, .2), tl=(24, -26), tr=(-26, -12),
                        grip=(-9.6, -7.4, 13.), left=(9.4, -7., 15.5), face=(.3, .75, .6), rise=(.2, -.5, .8), er=(-1, -.2, -.4), el=(1, -.4, -.2), free=.7, **drop)),
-            (.74, dict(hip=(-.8, -3.2, 5.3), hips=(-78, -3, -12), chest=(-87, -6, -14), head=(-66, -8, -4), fl=(4.4, 7.4, .5), fr=(-3.6, 5.2, 0), tl=(30, -46), tr=(-24, -4),
-                       grip=(-10.4, -13.6, 4.4), left=(8.2, -11.8, 7.2), face=(.1, .16, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=(1, 0, .1), free=1, **drop)),
-            (.83, dict(hip=(-.8, -3.2, 5.6), hips=(-76, -3, -12), chest=(-82, -5, -14), head=(-74, -10, -4), fl=(4.4, 7.4, .4), fr=(-3.6, 5.4, 0), tl=(30, -48), tr=(-24, -4),
-                       grip=(-10.6, -13.8, 5.), left=(8.4, -11.8, 7.6), face=(.12, .22, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=(1, 0, .1), free=1, **drop)),
-            (1, dict(hip=(-.8, -3.2, 5.2), hips=(-80, -3, -12), chest=(-88, -6, -14), head=(-80, -16, -4), fl=(4.6, 7.6, .5), fr=(-3.6, 5.4, 0), tl=(34, -52), tr=(-26, -4),
-                     grip=(-10.8, -13.8, 4.), left=(8.6, -11.6, 6.9), face=(.1, .14, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=(1, 0, .1), free=1, **drop))]
+            (.74, dict(hip=(-.8, -3.2, 5.3), hips=(-82, -3, -12), chest=(-97, -6, -14), head=(-76, -8, -4), fl=(4.4, 7.4, .5), fr=(-3.6, 5.2, 0), tl=(30, -46), tr=(-24, -4),
+                       grip=(-10.4, -13.6, 2.6), left=(8.8, -11.2, 5.6), face=(.1, .16, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
+            (.83, dict(hip=(-.8, -3.2, 5.6), hips=(-80, -3, -12), chest=(-92, -5, -14), head=(-88, -10, -4), fl=(4.4, 7.4, .4), fr=(-3.6, 5.4, 0), tl=(30, -48), tr=(-24, -4),
+                       grip=(-10.6, -13.8, 3.2), left=(9., -11.2, 6.2), face=(.12, .22, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop)),
+            (1, dict(hip=(-.8, -3.2, 5.2), hips=(-84, -3, -12), chest=(-99, -6, -14), head=(-96, -16, -4), fl=(4.6, 7.6, .5), fr=(-3.6, 5.4, 0), tl=(34, -52), tr=(-26, -4),
+                     grip=(-10.8, -13.8, 2.), left=(9., -11., 5.2), face=(.1, .14, 1), rise=(.3, -.9, .1), er=(-1, 0, .1), el=el, free=1, **drop))]
     if cloak:  # It lies under him, not in the stone.
         for (_, k), a, b in zip(keys[1:], (10, 6, -14, -24, -24, -24), (8, 4, -6, -8, -8, -8)):
             k |= dict(cloak=(a, 0), hem=(b, 0))
@@ -1264,8 +1486,9 @@ def falls(man, stance, spear=(-9., -7., 3.4), cloak=False):
 #        dress, stance, how his left hand is held, clips, bones, how far he is turned at rest
 UNITS = {'foot': (levy, LEVY, dict(holds='boss'), levy_clips, 21, -.35),
          'spartan-hoplite': (hoplite, HOPLITE, dict(holds='strap'), hoplite_clips, 23, 0.),
-         'phalangite': (phalangite, PHALANGITE, dict(holds='both', reach=7.7), phalangite_clips, 21, -.3),
-         'legionary': (legionary, LEGIONARY, dict(holds='boss'), legionary_clips, 21, 0.)}
+         'phalangite': (phalangite, PHALANGITE, dict(holds='both', reach=11.5), phalangite_clips, 21, -.3),
+         'legionary': (legionary, LEGIONARY, dict(holds='boss'), legionary_clips, 21, 0.),
+         'barbarian-spearman': (raider, RAIDER, dict(holds='boss'), raider_clips, 23, -.4)}
 
 
 def build(name, folder):
