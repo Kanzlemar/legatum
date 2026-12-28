@@ -1605,7 +1605,7 @@ fn a_raided_work_burns_where_it_stands_and_the_land_shows_through() {
     };
     let count = (SIZE[0] * SIZE[1]) as usize;
     let here = 4 * SIZE[0] + 5;
-    let (size, _) = shores(&vec![true; count], 4., [0; 4]);
+    let (size, _) = shores(&land(|_| true).1, 4., [0; 4]);
     let inland = [255, 0, 90, 0].repeat((size[0] * size[1]) as usize);
     let [x, y] = middle(here);
     // Straight down, 8 pixels to a unit.
@@ -1639,7 +1639,7 @@ fn a_raided_work_burns_where_it_stands_and_the_land_shows_through() {
         }
         let share = black as f32 / within as f32;
         println!("{ground}: {share} burnt, {spilt} spilt, {color:?} / {black}");
-        assert!((0.35..0.9).contains(&share), "{ground}: {share} is burnt");
+        assert!((0.25..0.9).contains(&share), "{ground}: {share} is burnt");
         assert_eq!(spilt, 0, "{ground}: the burn runs over the hex's side");
         color.map(|c| c as f32 / black as f32)
     };

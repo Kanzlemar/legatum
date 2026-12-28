@@ -424,19 +424,22 @@ fn burnt(ground: vec3f, p: vec2f, at: vec2f, ways: u32, scale: f32) -> vec3f {
     if yard == 0u { return ground; }
     let turn = (f32(yard&7u)-1.)*1.0471976;
     let q = vec2(cos(turn)*at.x+sin(turn)*at.y,cos(turn)*at.y-sin(turn)*at.x);
-    let far = textureSampleLevel(yards,clamped,q/72.+.5,yard>>3u,0.).x*18.214-2.;
+    // A farm's fields burn with it: `WORN` in works.rs lists the two farms first.
+    let reach = select(2.,13.,(yard>>3u) < 2u);
+    let off = textureSampleLevel(yards,clamped,q/72.+.5,yard>>3u,0.).x*18.214-2.-reach;
+    // It goes out before the hex ends, so no burn is cut off straight at a side.
+    let inside = 31.177-max(abs(at.x),.5*abs(at.x)+.8660254*abs(at.y));
+    let far = max(off,14.-2.2*inside);
     let grass = brushed_on(p,vec2(.33,.944),vec2(2.7,.5),.9,41u,scale);
     let blades = grass.shade*grass.cover;
     let tongues = grain(vec2(.94*p.x-.34*p.y,.3*(.34*p.x+.94*p.y)),.27,scale);
     let edge = far+7.*tongues+4.*grain(p,.12,scale)+2.*grain(p,.5,scale)+1.2*blades;
-    // It goes out before the hex ends, so no burn is cut off straight at a side.
-    let inside = 31.177-max(abs(at.x),.5*abs(at.x)+.8660254*abs(at.y));
-    let within = smoothstep(.3,4.,inside-1.6*grain(p,.3,scale));
+    let within = smoothstep(0.,1.5,inside);
     let singed = (1.-smoothstep(5.,11.,edge))*within;
     let black = (1.-smoothstep(3.,6.5,edge))*within;
     var c = sqrt(ground);
-    c = mix(c,c*vec3(.80,.66,.47),.8*singed);
-    let char_ = mix(c*vec3(.52,.44,.37),vec3(82.,62.,47.)/255.,.55)*(1.+.3*grain(p,.4,scale)+.25*grain(p,1.4,scale)+.16*blades);
+    c = mix(c,c*vec3(.80,.72,.57),.8*singed);
+    let char_ = mix(c*vec3(.44,.42,.42),vec3(68.,59.,51.)/255.,.55)*(1.+.3*grain(p,.4,scale)+.25*grain(p,1.4,scale)+.16*blades);
     c = mix(c,char_,(.88+.5*min(grain(p.yx,.16,scale),.1))*black);
     // Pale ash has settled here and there.
     let ash = smoothstep(.12,.3,grain(p,.21,scale)+.35*grain(p,.8,scale))*black;
