@@ -390,20 +390,6 @@ def fuselage_paint(place, line, seed, rings, base=OLIVE, sides=None, extra=None,
     return color
 
 
-def radial(cylinders, lit):
-    """The face of a radial engine: cylinders round a crankcase, black between."""
-    def color(s, t):
-        x, y = 2 * s - 1, 2 * t - 1
-        r, a = np.hypot(x, y), np.arctan2(x, -y)
-        k = np.abs(((a * cylinders / (2 * PI)) % 1) - 0.5) * 2
-        fins = 0.78 + 0.22 * np.sin(r * 60)
-        rgb = np.broadcast_to(DARK * 0.55, r.shape + (3,))
-        rgb = over(rgb, lit * 1.0, np.clip(3.0 * (0.72 - k), 0, 1) * step(0.28, 0.36, r))
-        rgb = rgb * np.where(r > 0.36, fins, 1)[..., None] * (1 - 0.65 * step(0.72, 1.0, r))[..., None]
-        return over(rgb, lit * 1.15, step(0.34, 0.28, r))
-    return color
-
-
 def plain(rgb, seed, strength=0.14):
     return lambda s, t: tone(rgb, 9 * s, 9 * t, seed, strength)
 
