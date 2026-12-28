@@ -14,5 +14,6 @@ Bombard was taken for a cart, so its barrel and bed were reshaped too, inside th
 **Why.** At normal zoom the Catapult and the Trebuchet were the same brown smudge. A player should see which unit has Siege, and with what.
 A larger scale adds about two pixels, and there is no room for it between the unit's base and the edge of the hex.
 
-**Not yet shown.** That players can name each piece at normal zoom is the aim. The first naming test, on pictures of the running game by someone
-who did not build the models, named 0 of 15. The shapes above are the second version and still have to pass.
+**Not shown, and shaping has stopped.** That players can name each piece at normal zoom is the aim. Two naming tests on pictures of the running
+game, by someone who did not build the models, gave no clear correct name in 15 crops each, the default view included. The same tester clearly named
+three of the five 2D paintings, which are larger. Another round of shapes or paint waits for a decision on size or place (issue #3519).
