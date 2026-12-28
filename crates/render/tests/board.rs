@@ -250,7 +250,7 @@ fn screen(other: &str) -> [f32; 3] {
 }
 
 /// Draws the packets in the folder `LEGATUM_BOARD`. `LEGATUM_SCREEN` is its screen: how wide, how high and how
-/// sharp, "1440 900 2" if it doesn't say.
+/// sharp, "1440 900 2" if it doesn't say. `LEGATUM_SECONDS` lists the times to draw each view at. Without it the clock stands.
 #[test]
 #[ignore = "draws pictures to look at"]
 fn pictures() {
@@ -263,9 +263,16 @@ fn pictures() {
             .set_view([x, y], zoom, lean, turn, [wide, high])
             .unwrap();
         let size = [wide, high].map(|v| (v * density) as u32);
-        gpu.picture(&mut board, size)
-            .save(folder.join(format!("{name}.png")))
-            .unwrap();
+        let Ok(times) = std::env::var("LEGATUM_SECONDS") else {
+            let still = gpu.picture(&mut board, size);
+            still.save(folder.join(format!("{name}.png"))).unwrap();
+            continue;
+        };
+        for time in times.split_whitespace() {
+            gpu.picture_at(&mut board, size, time.parse().unwrap())
+                .save(folder.join(format!("{name}-{time}.png")))
+                .unwrap();
+        }
     }
 }
 
@@ -1050,6 +1057,47 @@ fn a_wood_sways_only_in_sight() {
         assert_eq!(look([x, y, 0.05], 6.).1, 0, "too far off");
         assert_eq!(look([x + 9000., y, 2.4], 6.).1, 0, "out of view");
     }
+}
+
+/// Now and then snow blows off a high peak in sight. It asks for the slow clock while it does, and for one frame a second in
+/// between. Nothing moves on a remembered peak, nor while the clock stands at 0.
+#[test]
+fn snow_blows_off_a_peak_only_in_sight() {
+    let Some(gpu) = gpu() else {
+        return eprintln!("skipped: no graphics here");
+    };
+    let count = SIZE[0] * SIZE[1];
+    let known: Vec<bool> = (0..count).map(|i| i > 0).collect();
+    let (size, _) = shores(&known, 4., [0; 4]);
+    let inland = [255, 0, 90, 58].repeat((size[0] * size[1]) as usize);
+    let peak = 5 * SIZE[0] + 5;
+    let [x, y] = middle(peak);
+    let [seen, remembered] = [true, false].map(|live| {
+        let land = |t| if t == peak { "Mountains" } else { "Tundra" };
+        let tiles: Vec<_> = (0..count).map(|t| (land(t), live, 0)).collect();
+        let packet = serde_json::json!({"format": FORMAT, "seat": 0, "size": SIZE, "tiles": tiles, "wonders": []});
+        // Without the plants, which sway.
+        let mut board = bare_board(&gpu, &packet.to_string(), (size, inland.clone()));
+        board.set_view([x, y - 20.], 1.25, 50., 0., [180., 120.]).unwrap();
+        let still = gpu.picture(&mut board, [360, 240]);
+        assert_eq!(board.ambient(), 0, "a stopped clock");
+        // Two rounds of it.
+        (1..150).map(|s| {
+            let then = gpu.picture_at(&mut board, [360, 240], s as f32);
+            let changed = still.pixels().zip(then.pixels()).filter(|(a, b)| a != b);
+            (changed.count(), board.ambient())
+        })
+        .collect::<Vec<_>>()
+    });
+    println!("{seen:?}");
+    assert!(remembered.iter().all(|&f| f == (0, 0)), "{remembered:?}");
+    let blows = seen.iter().filter(|f| f.0 > 100).count();
+    assert!((8..40).contains(&blows), "{blows}");
+    assert!(
+        seen.iter()
+            .all(|&(n, asked)| n == 0 && asked == 1 || asked == 8)
+    );
+    assert!(seen.iter().filter(|&&f| f == (0, 1)).count() > 100);
 }
 
 /// Near the sea the third number of a river's texels turns from a bearing into the depth of the water. A river that runs

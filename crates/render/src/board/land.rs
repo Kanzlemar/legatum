@@ -894,6 +894,13 @@ impl Land {
         inland > 4. && river > 2.8 && rock.is_some_and(|&r| r < 20)
     }
 
+    /// Bare rock, up to half, then the snow on it, up to 1.
+    pub fn rocky(&self, x: f32, y: f32) -> f32 {
+        let (i, j) = ((x + MARGIN) as usize, (y + MARGIN) as usize);
+        let rock = self.rock.get(j * self.grid[0] + i);
+        rock.map_or(0., |&r| f32::from(r) / 255.)
+    }
+
     /// Whether a mountain stands on this hex or runs out into it.
     pub fn mountainous(&self, tile: u32) -> bool {
         self.mountains.contains_key(&tile)

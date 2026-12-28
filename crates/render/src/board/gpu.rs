@@ -212,11 +212,13 @@ pub fn module(d: &Device, label: &str, parts: &[&str]) -> ShaderModule {
     })
 }
 
-/// How a pipeline draws: into the sun's depth, into the multisampled picture, or over a whole flat texture.
+/// How a pipeline draws: into the sun's depth, into the multisampled picture, thinly over what is there already,
+/// or over a whole flat texture.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Into {
     Sun,
     Picture,
+    Over,
     Flat(TextureFormat),
 }
 
@@ -242,7 +244,17 @@ impl Draw<'_> {
             Into::Flat(format) => format,
             _ => PICTURE,
         };
-        let targets = [Some(format.into())];
+        let over = into == Into::Over;
+        // The picture's alpha says how deep the fog lies there (finish.wgsl).
+        let targets = [Some(wgpu::ColorTargetState {
+            format,
+            blend: over.then_some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: if over {
+                wgpu::ColorWrites::COLOR
+            } else {
+                wgpu::ColorWrites::ALL
+            },
+        })];
         let topology = if self.strip {
             wgpu::PrimitiveTopology::TriangleStrip
         } else {
@@ -263,13 +275,13 @@ impl Draw<'_> {
             },
             depth_stencil: (!matches!(into, Into::Flat(_))).then(|| wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(true),
+                depth_write_enabled: Some(!over),
                 depth_compare: Some(CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: if into == Into::Picture {
+                count: if over || into == Into::Picture {
                     crate::gpu::SAMPLES
                 } else {
                     1
