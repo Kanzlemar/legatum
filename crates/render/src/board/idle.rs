@@ -6,7 +6,7 @@ use crate::noise::hash3;
 use std::f32::consts::TAU;
 
 /// The upper body tips about the waist. Keep the pelvis, legs and stone exactly as authored.
-/// Guns (including the crew), vehicles, aircraft and the rigid chariot have no such rig, and every rider has a clip of his own.
+/// Guns (including the crew), vehicles and aircraft have no such rig, and every rider and the chariot have clips of their own.
 pub fn prepare(name: &str, bend: &mut Bend) -> Option<[u16; 2]> {
     if !name.starts_with("unit-") || name == "unit-gun" {
         return None;
@@ -137,11 +137,16 @@ mod tests {
     fn standing_keeps_the_base_and_legs_of_each_rig() {
         for piece in cast::PIECES {
             let name = format!("unit-{piece}");
-            let mut b = pack::Pack::read(&pack::files(&name)).unwrap().bend.unwrap();
+            let pack = pack::Pack::read(&pack::files(&name)).unwrap();
+            let walks = pack.manifest.get("gait").is_some();
+            let mut b = pack.bend.unwrap();
             let size = b.bones as usize * 12;
             let original = b.poses.len();
             let Some(rows) = prepare(&name, &mut b) else {
-                assert!(!(20..=25).contains(&b.bones) || piece == "gun");
+                // Whatever else has as many bones as a person says how it goes, or is named here, so that no person slips through.
+                let named = ["ship", "tank", "panzer", "landship"].contains(&piece);
+                let known = b.bones < 20 || b.bones == 32 || walks || named;
+                assert!(known, "{piece} has {} bones", b.bones);
                 assert_eq!(original, b.poses.len());
                 continue;
             };
@@ -164,7 +169,7 @@ mod tests {
     }
 
     /// The pieces with a clip of their own, with each hand that holds something and a bone of what it holds.
-    const OWN: [(&str, &[[usize; 2]]); 23] = [
+    const OWN: &[(&str, &[[usize; 2]])] = &[
         ("foot", &[[15, 19], [9, 20]]),
         ("archer", &[[9, 19], [15, 19], [15, 24]]),
         ("rifleman", &[[9, 19], [15, 19]]),
@@ -180,6 +185,7 @@ mod tests {
         ("warakaq", &[[15, 19], [15, 21], [9, 20]]),
         ("composite-archer", &[[9, 19], [15, 19], [15, 24]]),
         ("barbarian-archer", &[[9, 19], [15, 19], [15, 24]]),
+        ("barbarian-spearman", &[[15, 19], [9, 20]]),
         ("crossbowman", &[[15, 19], [9, 22]]),
         ("arquebusier", &[[15, 19]]),
         ("musketman", &[[9, 19], [15, 19]]),
@@ -192,7 +198,7 @@ mod tests {
 
     /// The animals with a clip of their own, and the walking machine, with the bones that carry their weight.
     const BEASTS: [(&str, std::ops::RangeInclusive<usize>); 8] = [
-        ("elephant", 1..=2),
+        ("elephant", 1..=13),
         ("horseman", 6..=18),
         ("cataphract", 6..=18),
         ("cavalry", 6..=18),
@@ -272,8 +278,21 @@ mod tests {
             let Some((pack, clip, _)) = own(piece) else {
                 continue;
             };
-            let gait: Gait = serde_json::from_value(pack.manifest["gait"].clone()).expect(piece);
             let b = pack.bend.as_ref().unwrap();
+            if *piece == "ship" {
+                // Only her crew move: the stone and the hull lie still, and the swell rocks both.
+                for row in clip.first..clip.first + clip.count {
+                    for bone in [0, 1] {
+                        assert_eq!(
+                            pose(b, row, bone),
+                            pose(b, 0, bone),
+                            "row {row} bone {bone}"
+                        );
+                    }
+                }
+                continue;
+            }
+            let gait: Gait = serde_json::from_value(pack.manifest["gait"].clone()).expect(piece);
             // A leg may give above the sole, the last of its bones.
             let still: Vec<usize> = (gait.feet.iter().filter_map(|f| f.bones.last().copied()))
                 .chain(gait.wheels.iter().map(|w| w.bone as usize))
@@ -287,7 +306,7 @@ mod tests {
                 }
             }
         }
-        for (piece, held) in OWN {
+        for &(piece, held) in OWN {
             let (pack, clip, _) = own(piece).expect(piece);
             let b = pack.bend.as_ref().unwrap();
             let pose = |row, bone| pose(b, row, bone);
