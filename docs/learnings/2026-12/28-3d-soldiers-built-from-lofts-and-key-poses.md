@@ -11,9 +11,12 @@ and his strike and fall from key poses. `pikes.py` uses it for four units. Faces
 - **A model must not shoot its own arrow.** The map draws the shot. The Crossbowman's own bolt flew 157 units as well, so two were seen.
   Now the string pushes it on and it shrinks to nothing at its point. Hide a thing first and move it later: the map blends between rows, so
   one that shrinks and moves in the same step is seen flying back to his belt.
-- **Work a tool out from what touches it.** The Crossbowman's hook hung 3 units behind the string he seemed to pull with it. Posed by eye, it
-  looked right from the front. Now the bow's lean and the string's place are worked out from the hook, row by row, and the builder stops if
-  the string leaves it by more than 0.1. Look at such a contact from the side, and measure it.
+- **Work a tool out from what touches it.** The Crossbowman's hook hung 3 units behind the string he seemed to pull with it, which looked
+  right from the front. Now the bow's lean, the string and how low he squats are worked out from the hook, row by row, and the builder
+  stops if the string leaves it by more than 0.1. Look at such a contact from the side, and measure it.
+- **Then measure what the tool passes through.** The first cure put the stock through his chest. Bending over a bow does that: he keeps his
+  back straight, squats, and the hook hangs on a strap. Counting where the stock's edges cut the triangles of hood, coat and legs, and
+  letting a small random search move the poses, found a clear way in minutes that hours of posing by eye did not.
 - **A bolt that waits in a belt case is not held.** In `idle.py` it goes with the parts that follow the body, not with the hand's.
 - **Polished plate needs a painted reflection.** Shaded grey reads as clay under the map's light. A light sky, a dark band at the horizon
   and a glint, chosen by the way the metal faces, make it steel.

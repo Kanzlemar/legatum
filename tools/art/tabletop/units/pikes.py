@@ -772,7 +772,7 @@ def crossbow(fig, level, q, f, top):
     a bone of its own, and the tips of the bow follow it a quarter of the way."""
     side, n = np.cross(f, top), (8, 6, 4)[level]
     spot = lambda a, b=0.0, c=0.0: q + f * a + top * b + side * c
-    ts = [(-2.6, 0.42, 0.62), (-2.5, 0.5, 0.75), (0, 0.5, 0.72), (6.5, 0.55, 0.78), (8.5, 0.62, 0.86), (12, 0.56, 0.78), (16.6, 0.55, 0.72), (17.1, 0.45, 0.55)]
+    ts = [(-1.7, 0.42, 0.62), (-1.6, 0.5, 0.75), (0, 0.5, 0.72), (6.5, 0.55, 0.78), (8.5, 0.62, 0.86), (12, 0.56, 0.78), (16.6, 0.55, 0.72), (17.1, 0.45, 0.55)]
     ts = ts if level == 0 else ts[1::2]
 
     def tiller(u, v):
@@ -878,7 +878,8 @@ def crossbowman():
     case_top = hip[0] + out_[0] * 3.9 + along[0] * 2.0 + Z * 0.3
     slope = unit((0.18, 0.12, -1.0))
     ready = case_top - slope * 2.6 + out_[0] * 0.05
-    hook = hip[0] + out_[0] * 3.75 - along[0] * 0.6 + Z * 2.6
+    hung = hip[0] + out_[0] * 3.45 - along[0] * 0.6 + Z * 3.4  # A strap from his belt, and the claw at its end.
+    hook = hung + out_[0] * 1.3 - Z * 5.3
     catch = hook - Z * 2.27 + out_[0] * 0.45  # Where the string lies in the claw.
     nut = None
     for level in range(3):
@@ -907,6 +908,7 @@ def crossbowman():
         belt = [(24.3, 3.78, 3.2, 3.05), (24.2, 4.0, 3.42, 3.27), (23.3, 4.05, 3.47, 3.32), (23.2, 3.85, 3.27, 3.12)]
         fig.shell("belt", belt[1:3] if level else belt, (18, 12, 8)[level], leather("6a4226", 7, True, 0.42), None, 30)
         if level == 0:  # The claw that spans the bow.
+            fig.rod("strap", [hung, hung + out_[0] * 0.35 - Z * 1.0, hook + Z * 1.6, hook - Z * 0.1], [(0.42, 0.09)] * 4, 4, B["pelvis"], leather("5f3a22", 160, True), up=out_[0], size=(1.6, 6))
             for x in (-0.28, 0.28):
                 fig.rod("claw", [hook + along[0] * x, hook + along[0] * x - Z * 2.0 + out_[0] * 0.1, hook + along[0] * x - Z * 2.5 + out_[0] * 0.45, hook + along[0] * x - Z * 2.1 + out_[0] * 0.8], [0.14, 0.14, 0.13, 0.07], (5, 4)[level], B["pelvis"], steel("8a8f96", 153), 110, size=(1, 3))
         fig.rod("case", [case_top, case_top + slope * 0.1, case_top + slope * 5.4, case_top + slope * 5.5], [(0.75, 0.55), (0.98, 0.72), (0.72, 0.52), (0.1, 0.1)], (8, 6, 4)[level], B["pelvis"], leather("6e4729", 154, True), up=out_[0], size=(5, 6))
@@ -944,12 +946,11 @@ def crossbowman():
     # Each place his hands go to, for one moment's trunk and things.
     spots = {
         "butt": lambda s, m, w: fig.grip(s, at(w[WEAPON], q), w[WEAPON][:, :3] @ f, m["spine_03"]),
-        "stock": lambda s, m, w: fig.grip(s, at(w[WEAPON], q + f * 7.3 - top * 0.15), w[WEAPON][:, :3] @ f, m["spine_03"]),
-        "tiller": lambda s, m, w: fig.grip(s, at(w[WEAPON], q + f * 4.2 - top * 0.15), w[WEAPON][:, :3] @ f, m["spine_03"]),
+        "stock": lambda s, m, w: fig.grip(s, at(w[WEAPON], q + f * 5.6 - top * 0.15), w[WEAPON][:, :3] @ f, m["spine_03"]),
+        "tiller": lambda s, m, w: fig.grip(s, at(w[WEAPON], q + f * 2.7 - top * 0.15), w[WEAPON][:, :3] @ f, m["spine_03"]),
         "groove": lambda s, m, w: fig.grip(s, at(w[WEAPON], nut + top * 0.7 + f * 0.6), w[WEAPON][:, :3] @ f, m["spine_03"]),
         "case": lambda s, m, w: fig.grip(s, at(m["pelvis"], ready + slope * 0.4), m["pelvis"][:, :3] @ slope, m["spine_03"]),
         "pavise": lambda s, m, w: w[PAVISE],
-        "string": lambda s, m, w: fig.grip(s, at(after(w[WEAPON], shot(1 - w["drawn"])), nut + side * (1.7 if s == "l" else -1.7) * SIDE), w[WEAPON][:, :3] @ side * (-SIDE if s == "l" else SIDE), m["spine_03"]),
     }  # fmt: skip
     SLACK = 5.6
 
@@ -964,17 +965,17 @@ def crossbowman():
         one, two = spots[stops[i][1]], spots[stops[i + 1][1]]
         return lambda m, w: one(s, m, w) if stops[i][1] == stops[i + 1][1] or u == 0 else two(s, m, w) if u == 1 else between(one(s, m, w), two(s, m, w), u, fig.hold[s][0])
 
-    # He sets a bolt, aims and shoots (0.35). Then the stirrup goes to the ground and his foot into it, he bends, takes the string,
-    # and stands up with it.
+    # He sets a bolt, aims and shoots (0.35). Then the stirrup goes to the ground and his foot into it, he squats, the claw at his belt
+    # takes the string, and he stands up with it, both hands on the stock.
     LOOSE, HOOKED, NOCKED = 0.35, 0.60, 0.74
-    lefts = [(0, "pavise"), (0.09, "case"), (0.115, "case"), (0.20, "groove"), (0.215, "groove"), (0.27, "stock"), (0.39, "stock"), (0.54, "tiller"), (0.77, "tiller"), (0.93, "pavise"), (1, "pavise")]
-    rights = [(0, "butt"), (0.44, "butt"), (0.58, "string"), (NOCKED, "string"), (0.75, "string"), (0.86, "butt"), (1, "butt")]
+    lefts = [(0, "pavise"), (0.09, "case"), (0.115, "case"), (0.205, "groove"), (0.21, "groove"), (0.235, "stock"), (0.39, "stock"), (0.54, "tiller"), (0.70, "tiller"), (0.93, "pavise"), (1, "pavise")]
+    rights = [(0, "butt"), (1, "butt")]
 
     def draw(t):
         return 1.0 if t < LOOSE or t > NOCKED else 0.0 if t < HOOKED else float(np.interp(t, *drawn))
 
     def act(t, k):
-        w = {WEAPON: bow(k), "drawn": draw(t)}
+        w, slack = {WEAPON: bow(k)}, 1 - draw(t)
         gone = 0.0 if LOOSE < t < 0.97 else 1.0
 
         def shaft_at(m):
@@ -987,34 +988,51 @@ def crossbowman():
                 place = between(m["pelvis"], lie, float(step(t, 0.10, 0.21)), ready + slope * 2)
             size, point = max(gone, 1e-3), ready + slope * 6.6
             return np.c_[place[:, :3] * size, at(place, point) - place[:, :3] @ point * size]
-        things = {WEAPON: w[WEAPON], STRING: after(w[WEAPON], shot(1 - w["drawn"])), BOLT: shaft_at, PAVISE: np.eye(3, 4)}
-        hands = {s: (lambda go: lambda m, v: go(m, {**v, "drawn": w["drawn"]}))(hand(s, stops, t)) for s, stops in (("l", lefts), ("r", rights))}
+        things = {WEAPON: w[WEAPON], STRING: after(w[WEAPON], shot(slack)), BOLT: shaft_at, PAVISE: np.eye(3, 4)}
+        hands = {"l": hand("l", lefts, t), "r": hand("r", rights, t)}
         return fig.pose(k, hands, things, f"strike {t:.2f}")
 
-    SIDE = 1.0 if side[0] > 0 else -1.0
     floor = STONE + 0.03 + 19.95
-    planted = np.array([catch[0] + 3.0, -0.3, STONE + 0.5])  # The stirrup's end. The tiller leans out past his right shoulder.
+    planted = catch * [1, 0, 0] + [-0.44, -2.32, STONE + 0.5]  # The stirrup's end. The tiller leans away from his chest.
+    along_nut, over = (nut - q) @ f, (nut - q) @ top
+    longest = 19.8 - along_nut
+    knee_r, knee_l, back_l = (-7, 1.8, 0), (5, 1.4, 0), (1.35, -1.75, 0)  # His knees go out past the bow.
+    # He squats with his back straight and lifts with his legs. For each end of the draw: hips, waist, and how far ahead.
+    LOW, HIGH = (-31.2, -38, 0.0), (-20.2, -20, -2.0)
+
+    def squat(hips, waist, ahead, reach):
+        """Where his hips are when the string in the claw lies `reach` above the stirrup's end."""
+        v = at(fig.trunk({"shift": (0, ahead, 0), "hips": (hips, 0, 0)}, fig.K)["pelvis"], catch) - planted
+        return 0, ahead, float(np.sqrt(reach**2 + over**2 - v[0] ** 2 - v[1] ** 2) - v[2])
+    in_stirrup = (planted[0] + 5.85, planted[1] - 0.5, 0.65)
+    low, high = squat(*LOW, longest - SLACK), squat(*HIGH, longest)
+    # Up to his shoulder, and down in front of him: the ways the stock goes clear of his hood.
+    raised, lifted, laying = np.array([(-7.7, 6.6, 25.5), (-9.0, 4.5, 30.1), (-6.7, 0.2, 34.4)])
+    aim, down_, out = np.array([(-6.9, 1.8, 34.2), (-7.6, 3.0, 33.9), (-5.7, 9.2, 23.2)])
+    points = [(-0.18, 0.77, -0.67), (0.04, 1.12, -0.3)]
+    swing = {0.11: raised, 0.155: lifted, 0.20: laying, 0.27: aim, 0.35: aim, 0.37: aim + [-0.1, -0.8, 0.4], 0.42: down_, 0.48: out}
+    leave = (-7.9, 5.8, 5.0)
     strike = {
-        "at": {0: q, 0.11: (-9.0, 1.6, 25.6), 0.20: (-5.8, 0.9, 30.8), 0.27: (-5.4, 1.5, 32.2), 0.35: (-5.4, 1.5, 32.2), 0.37: (-5.5, 0.7, 32.6), 0.42: (-5.0, 1.2, 30.2), 0.91: (-8.0, 3.2, floor + 0.9), 1: q},
-        "muzzle": {0: f, 0.11: (0.05, 0.75, -0.66), 0.20: (0.02, 1, -0.10), 0.28: (0, 1, 0), 0.35: (0, 1, 0), 0.37: (0, 1, 0.05), 0.42: (0, 1, -0.05), 0.90: (0.05, 0.1, -1), 1: f},
-        "groove": {0: top, 0.11: (0, 0.7, 0.7), 0.22: (0, 0, 1), 0.42: (0, 0, 1), 0.48: (-0.8, -0.1, 0.5), 0.86: (-1, -0.2, 0), 0.93: (-0.7, 0.8, 0), 1: top},
-        "shift": {0: (0, 0, 0), 0.25: (0.2, -0.6, -0.4), 0.35: (0.2, -0.5, -0.4), 0.38: (0.1, -1.0, -0.5), 0.54: (0, -2.4, -9.5), 0.585: (0, -2.4, -10.17), 0.60: (0, -2.4, -10.1), NOCKED: (0, -2.2, -4.6), 0.79: (0, -2.2, -4.95), 0.88: (0, -0.3, -0.4), 1: (0, 0, 0)},
-        "hips": {0: (0, 0, 0), 0.25: (0, 0, 14), 0.38: (2, 0, 15), 0.55: (-28, 0, 0), 0.61: (-29, 0, 0), NOCKED: (-22, 0, 0), 0.79: (-18, 0, 0), 0.89: (0, 0, 0), 1: (0, 0, 0)},
-        "waist": {0: (0, 0, 0), 0.25: (-3, 0, 12), 0.35: (-3, 0, 12), 0.38: (2, 0, 12), 0.55: (-28, 0, 0), 0.61: (-28, 0, 0), NOCKED: (-24, 0, 0), 0.79: (-18, 0, 0), 0.89: (-3, 0, 0), 1: (0, 0, 0)},
+        "at": {0: q, **swing, 0.91: (-8.0, 3.2, floor + 0.9), 1: q},
+        "muzzle": {0: f, 0.11: points[0], 0.155: points[1], 0.20: (0.02, 1, -0.10), 0.28: (0, 1, 0), 0.35: (0, 1, 0), 0.37: (0, 1, 0.05), 0.42: (0, 1, -0.05), 0.90: (0.05, 0.1, -1), 1: f},
+        "groove": {0: top, 0.11: (0, 0.7, 0.7), 0.22: (0, 0, 1), 0.42: (0, 0, 1), 0.48: (-0.8, -0.1, 0.5), 0.88: (-1, -0.2, 0), 0.93: (-0.7, 0.8, 0), 1: top},
+        "shift": {0: (0, 0, 0), 0.25: (0.2, -0.6, -0.4), 0.35: (0.2, -0.5, -0.4), 0.38: (0.1, -1.0, -0.5), 0.54: np.add(low, (0, 0, 0.5)), 0.585: low, 0.60: low, NOCKED: high, 0.79: np.subtract(high, (0, 1.6, 0.5)), 0.88: (0, -0.3, -0.4), 1: (0, 0, 0)},
+        "hips": {0: (0, 0, 0), 0.25: (0, 0, 14), 0.38: (2, 0, 15), 0.55: (LOW[0], 0, 0), 0.60: (LOW[0], 0, 0), NOCKED: (HIGH[0], 0, 0), 0.79: (HIGH[0], 0, 0), 0.89: (0, 0, 0), 1: (0, 0, 0)},
+        "waist": {0: (0, 0, 0), 0.25: (-3, 0, 12), 0.35: (-3, 0, 12), 0.38: (2, 0, 12), 0.55: (LOW[1], 0, 0), 0.60: (LOW[1], 0, 0), NOCKED: (HIGH[1], 0, 0), 0.79: (HIGH[1], 0, 0), 0.89: (-3, 0, 0), 1: (0, 0, 0)},
         "head": {0: (0, 0, 0), 0.10: (-14, 0, -4), 0.25: (-4, -9, -26), 0.35: (-4, -9, -26), 0.54: (12, 0, 0), 0.60: (14, 0, 0), 0.78: (4, 0, 0), 1: (0, 0, 0)},
-        "foot_r": {0: (0, 0, 0), 0.42: (0, 0, 0), 0.50: (2.7, -0.3, 1.7), 0.56: (5.3, -0.8, 0.65), 0.79: (5.3, -0.8, 0.65), 0.85: (2.7, -0.4, 1.2), 0.91: (0, 0, 0), 1: (0, 0, 0)},
-        "foot_l": {0: (0, 0, 0), 0.38: (0, 0, 0), 0.43: (1.1, -2.0, 1.1), 0.48: (2.3, -4.0, 0), 0.83: (2.3, -4.0, 0), 0.89: (1.1, -2.0, 1.1), 0.95: (0, 0, 0), 1: (0, 0, 0)},
+        "foot_r": {0: (0, 0, 0), 0.42: (0, 0, 0), 0.50: (in_stirrup[0] / 2, in_stirrup[1] / 2, 1.7), 0.56: in_stirrup, 0.79: in_stirrup, 0.85: (in_stirrup[0] / 2, in_stirrup[1] / 2, 1.2), 0.91: (0, 0, 0), 1: (0, 0, 0)},
+        "foot_l": {0: (0, 0, 0), 0.38: (0, 0, 0), 0.43: (1.1, -2.0, 1.1), 0.48: back_l, 0.83: back_l, 0.89: (1.1, -2.0, 1.1), 0.95: (0, 0, 0), 1: (0, 0, 0)},
         "tilt_r": {0: (0, 0, 0), 0.42: (0, 0, 0), 0.55: (0, 0, -24), 0.78: (0, 0, -24), 0.91: (0, 0, 0), 1: (0, 0, 0)},
         "elbow_r": {0: (0, 0, 0), 0.27: (-4, 0, 2), 0.38: (-4, 0, 2), 0.54: (-3, -3, 0), 0.76: (-3, -3, 0), 1: (0, 0, 0)},
         "elbow_l": {0: (0, 0, 0), 0.1: (2, 0, -4), 0.27: (1, 0, -8), 0.38: (1, 0, -8), 0.54: (3, -3, 0), 0.76: (3, -3, 0), 1: (0, 0, 0)},
+        "knee_r": {0: (0, 0, 0), 0.40: (0, 0, 0), 0.55: knee_r, 0.79: knee_r, 0.92: (0, 0, 0), 1: (0, 0, 0)},
+        "knee_l": {0: (0, 0, 0), 0.40: (0, 0, 0), 0.55: knee_l, 0.79: knee_l, 0.92: (0, 0, 0), 1: (0, 0, 0)},
         "heel_l": {0: 0, 0.48: 0, 0.56: 10, 0.62: 10, 0.74: 0, 1: 0},
     }  # fmt: skip
 
     # While he spans, the tiller leans so that the string lies in the claw, and the claw carries it up to the nut as he stands up.
     times = np.arange(33, 48) / (STRIKE - 1)
     tracks = {n: pchip(list(strike[n]), np.array(list(strike[n].values()), float), times) for n in ("shift", "hips")}
-    along_nut, over = (nut - q) @ f, (nut - q) @ top
-    longest = 19.8 - along_nut
     pulled = []
     for i, t in enumerate(times):
         v = at(fig.trunk({n: x[i] for n, x in tracks.items()}, fig.K)["pelvis"], catch) - planted
@@ -1023,6 +1041,8 @@ def crossbowman():
         strike["at"][t], strike["muzzle"][t], strike["groove"][t] = planted + up * 19.8, -up, v - reach * up
         pulled.append((reach - longest) / SLACK + 1)
     drawn = times, np.clip(pulled, 0, 1)
+    strike["at"][0.83] = strike["at"][times[-1]] + leave  # Off the hook, and clear of his legs.
+    strike["muzzle"][0.83], strike["groove"][0.83] = strike["muzzle"][times[-1]], strike["groove"][times[-1]]
     lost = max(abs(p - draw(t)) * SLACK for t, p in zip(times, pulled) if HOOKED - 0.02 < t <= NOCKED)  # From the row before he pulls.
     if lost > 0.1:
         raise SystemExit(f"the string leaves the claw by {lost:.2f}: " + " ".join(f"{p:.2f}" for p in pulled))
