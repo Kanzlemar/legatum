@@ -209,7 +209,7 @@ export function CommandBar({ close, places }: { close(): void; places?: { menu(p
         <p>Leave out private details. You can change this in Settings.</p></>}
       {typedAsk && !typedAsk.consent && reply === undefined && <p>Thinking…</p>}
       {typedAsk?.trouble && <p>{typedAsk.trouble}</p>}
-      {answer && <>{question && !reply && <h3>{question.ask(context!)}</h3>}{answer.text.map((t) => <p key={t}><Amounts text={t} /></p>)}
+      {answer && <>{question && !reply && plain(question.ask(context!)) !== plain(typedAsk?.text) && <h3>{question.ask(context!)}</h3>}{answer.text.map((t) => <p key={t}><Amounts text={t} /></p>)}
         {reply && <p className="command-by">Answered by Claude. It can be wrong.</p>}</>}
       {unanswered && <p>I don’t know that one yet. You can ask me these.</p>}
     </div>
@@ -230,3 +230,5 @@ export function AskBar() {
   return <>{bar.visible && <CommandBar close={bar.close} />}<AskRing /></>;
 }
 const noMenu = () => {};
+/** The question as typed is already the heading, so its written twin is not repeated. */
+const plain = (t = '') => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

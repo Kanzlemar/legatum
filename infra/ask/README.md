@@ -29,8 +29,13 @@ Privacy section is the promise to players.
    or invoicing. Make a key for this Worker alone.
 2. Limit what hosting can cost. On the Workers Free plan nothing is billed. On Workers Paid, open Billing, then Spend
    Management in the Cloudflare dashboard and set a spending limit for Workers and one for Durable Objects. They count
-   only use beyond what the plan includes. They are not exact, leave out stored data, and stop every Worker on the
-   account when reached (the relay, accounts and game uploads too) until the next billing period.
+   only use beyond what the plan includes, and are not exact. Each lasts until the next billing period, or until it is
+   raised or removed.
+   - The [Workers limit](https://developers.cloudflare.com/workers/platform/spend-management/) stops new calls to every
+     Worker on the account: the relay, accounts and game uploads too.
+   - The [Durable Objects limit](https://developers.cloudflare.com/durable-objects/platform/spend-management/) stops new
+     calls to every Durable Object and their stored data's reads and writes. WebSockets already open keep working, and
+     data already stored is still billed.
 3. Set the repository variable `LEGATUM_ASK_DEPLOY` to `on` and run **Typed questions** on `master`. Until then nothing
    deploys.
 4. `npx wrangler secret put ANTHROPIC_API_KEY`.
@@ -49,16 +54,17 @@ closest written answer.
 
 | `error` | Meaning |
 | --- | --- |
-| `today` | the day's questions are used up, for this player or for everyone; the bar says in how many hours to ask again |
-| `credit` | the Anthropic account has no credit, or is at a spending limit |
-| `key` | Anthropic refused the key |
+| `today` | the day's questions are used up, for this address, its network or everyone; the bar says in how many hours to ask again |
+| `credit` | Anthropic reported a billing problem: no credit, a payment, or a spending limit that may have to reset |
+| `key` | Anthropic refused the key, or what the key may do |
 | `busy` | Anthropic was rate limited, overloaded, slow or out of reach |
-| `answer` | the reply failed `check`, or was not usable |
+| `answer` | the reply failed `check` |
+| `failed` | anything else: a request Anthropic refused, or a reply that was not usable |
 | `rules` | the game is on other rules than the Guide here |
 | `off` | there is no key |
 
 Once a day `.github/workflows/ask-check.yml` asks the live Worker one question. If no answer comes in three tries, it opens
-an issue for the maintainer with the reason and what to do, and closes it when Claude answers again. It starts once
+an issue for the maintainer with the last reason and what to check first, and closes it when Claude answers again. It starts once
 `LEGATUM_ASK_URL` is set.
 
 ## Check it

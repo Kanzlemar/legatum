@@ -56,11 +56,11 @@ const TROUBLE: Record<string, string> = {
   credit: 'Claude’s questions are used up for now.',
   busy: 'Claude is busy. Try again in a minute.',
   answer: 'Claude’s answer failed a check, so it isn’t shown. Try other words.',
-  rules: 'Claude can’t answer in a game from an earlier version.',
+  rules: 'Claude can’t answer for this version of the game.',
   off: 'Claude’s answers are turned off for now.',
 };
 const troubleOf = (error: unknown, retryAfter: unknown) => {
-  if (error !== 'today') return TROUBLE[String(error)] ?? NO_ANSWER;
+  if (error !== 'today') return (Object.hasOwn(TROUBLE, String(error)) && TROUBLE[String(error)]) || NO_ANSWER;
   const hours = Math.ceil(Number(retryAfter) / 3600);
   return `No questions left for Claude today. Ask again in ${hours > 1 ? `${hours} hours` : 'an hour'}.`;
 };

@@ -47,7 +47,7 @@ async function ask(request: Request, env: Env): Promise<Response> {
   } catch (e) {
     // Not logged: the SDK's error can hold the request.
     const error = troubleOf(e);
-    return json({ error }, error === "answer" ? 502 : 503);
+    return json({ error }, error === "failed" ? 502 : 503);
   }
 }
 

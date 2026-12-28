@@ -258,15 +258,25 @@ it.each([
   [{ error: 'credit' }, 503, 'Claude’s questions are used up for now.'],
   [{ error: 'busy' }, 503, 'Claude is busy. Try again in a minute.'],
   [{ error: 'answer', why: 'too long' }, 502, 'Claude’s answer failed a check'],
-  [{ error: 'rules' }, 409, 'a game from an earlier version'],
+  [{ error: 'rules' }, 409, 'Claude can’t answer for this version of the game.'],
   [{ error: 'off' }, 503, 'turned off for now'],
   [{ error: 'key' }, 503, 'Claude can’t answer right now.'],
+  [{ error: 'failed' }, 502, 'Claude can’t answer right now.'],
+  [{ error: 'constructor' }, 500, 'Claude can’t answer right now.'],
 ])('says why when the server gives %o, then the written answer', async (body, code, words) => {
   reply(body, code);
   start();
   await type('how do my units heal?{Enter}');
   await waitFor(() => expect(status()).toContain(words));
   expect(status()).toContain('Leave the unit alone');
+});
+
+it.each([['how do i heal my units', 1], ['how do my units heal?', 2]])('heads the written answer to %s with %i question(s)', async (typed, headings) => {
+  reply({ error: 'busy' }, 503);
+  start();
+  await type(typed + '{Enter}');
+  await waitFor(() => expect(status()).toContain('Leave the unit alone'));
+  expect(document.querySelectorAll('.command-answer h3')).toHaveLength(headings);
 });
 
 it.each([
