@@ -1065,7 +1065,7 @@ export interface WarFront {
 /** Limited wars (Beta): core `limited_wars::LimitedWarsView`. */
 export interface LimitedWarsView {
   conquests?: { team: TeamId; points: number }[];
-  /** Points at which the neighbours may unite, and the turns a conquest is remembered. */
+  /** Points at which the neighbors may unite, and the turns a conquest is remembered. */
   target: number; memory: number;
   wars?: WarFront[];
   /** Percent of the viewer's city Gold lost to weariness. */

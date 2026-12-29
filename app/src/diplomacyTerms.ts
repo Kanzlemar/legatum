@@ -12,7 +12,7 @@ import { withThe } from './resources';
 import { allianceTerms, TREATY_TERMS } from './treaties';
 import { isNoGoldPlayer } from './data';
 import { peaceScope, peaceScopeForAction } from './peaceScope';
-import { settlementTerms } from './limitedWars';
+import { limitedWarLines, settlementTerms } from './limitedWars';
 import type { DiplomaticAction, Order, PeaceProposal, PlayerView, Relation, TeamId, WarCall } from './types';
 
 export const treatyName = (p: Pick<PeaceProposal, 'kind'>) => treatyLabel(p.kind);
@@ -214,7 +214,11 @@ export function peaceBorders(relation: Relation, view: PlayerView): string {
 
 /** Where you stand with an empire, in one or two plain sentences. */
 /** `security: false` leaves out an Alliance's leaving terms, for a page that says them once on Leave the Alliance. */
-export function relationText(relation: Relation, view: PlayerView, { security = true }: { security?: boolean } = {}): string[] {
+export function relationText(relation: Relation, view: PlayerView, options: { security?: boolean } = {}): string[] {
+  return [...stateText(relation, view, options), ...limitedWarLines(view, relation.a === view.team ? relation.b : relation.a)];
+}
+
+function stateText(relation: Relation, view: PlayerView, { security = true }: { security?: boolean }): string[] {
   if (relation.state === 'War') {
     const other = relation.a === view.team ? relation.b : relation.a;
     return [`War since turn ${relation.effective_turn}. Combat, captures and entry into this team’s territory are allowed.`,

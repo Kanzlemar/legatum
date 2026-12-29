@@ -99,7 +99,7 @@ export interface CoalitionTarget extends RivalWin { lead: number }
 export function coalitionTarget(view: PlayerView): CoalitionTarget | null {
   const leader = raceLead(view);
   const near = nearestRival(view);
-  // Limited wars: a conqueror unites its neighbours before a mere leader does, as in the core's `pact_target`.
+  // Limited wars: a conqueror unites its neighbors before a mere leader does, as in the core's `pact_target`.
   const conqueror = view.diplomacy?.pact?.conquest != null ? view.diplomacy.pact.target : null;
   const rival = near ?? (conqueror !== null ? rivalWin(view, conqueror) : leader && leader.lead >= COALITION_LEAD ? rivalWin(view, leader.team) : null);
   if (!rival || relationWith(view, rival.team)?.state === 'Alliance') return null;

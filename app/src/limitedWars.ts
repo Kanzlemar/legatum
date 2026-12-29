@@ -33,14 +33,14 @@ export function backlash(view: PlayerView, front: WarFront, cities: readonly Cit
   });
 }
 
-/** "Your conquests: 1 → 3. At 3, neighbours may unite against you: the Celts and Rome." */
+/** "Your conquests: 1 → 3. At 3, neighbors may unite against you: the Celts and Rome." */
 export function backlashText(view: PlayerView, b: Backlash): string {
   const mine = b.team === view.team;
   const whose = mine ? 'Your conquests' : `Conquests of ${headNameIfMet(view, b.team)}`;
   const them = mine ? 'you' : 'them';
   const names = headNamesIfMet(view, b.joiners, 'you');
-  const risk = b.after < b.target ? `Neighbours may unite against ${them} at ${b.target}.`
-    : names.length ? `Neighbours may unite against ${them}: ${list(names)}.` : `Enough to unite the neighbours against ${them}, but none can reach ${them}.`;
+  const risk = b.after < b.target ? `Neighbors may unite against ${them} at ${b.target}.`
+    : names.length ? `Neighbors may unite against ${them}: ${list(names)}.` : `Enough to unite the neighbors against ${them}, but none can reach ${them}.`;
   return `${whose}: ${b.before} → ${b.after}. ${risk}`;
 }
 
@@ -90,6 +90,17 @@ export function noDealText(front: WarFront): string {
 export function warWearinessLine(view: PlayerView, front: WarFront): string {
   const gold = limitedWars(view)?.gold_percent ?? 0;
   return `War weariness: you ${front.mine.total}, they ${front.theirs.total} of 100.${gold > 0 ? ` It costs you ${gold}% of your cities’ Gold.` : ''}`;
+}
+
+/** Limited wars: an empire's own lines in the Diplomacy panel: its War with you, and the conquests its neighbors count. */
+export function limitedWarLines(view: PlayerView, team: TeamId): string[] {
+  const limited = limitedWars(view);
+  if (!limited) return [];
+  const front = warFront(view, team), points = conquestPoints(view, team);
+  return [
+    ...(front ? [warWearinessLine(view, front), noDealText(front)] : []),
+    ...(points > 0 ? [`Conquests in the last ${limited.memory} turns: ${points}. At ${limited.target}, its neighbors may unite against it.`] : []),
+  ];
 }
 
 /** Who a city belongs to while another army holds it: "Occupied: belongs to France until Peace". */
