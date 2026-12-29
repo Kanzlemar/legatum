@@ -40,7 +40,6 @@ export function EmpirePage({ view, team, onBack, onAnswer }: { view: PlayerView;
   const seat = useGame((s) => s.seat);
   const [giving, setGiving] = useState(false);
   const [refusalsOpen, setRefusalsOpen] = useState(false);
-  // The painting's title has scrolled up to the back control: the bar behind that control takes over the name.
   const [titleGone, setTitleGone] = useState(false);
   const title = useRef<HTMLHeadingElement>(null), bar = useRef<HTMLDivElement>(null);
   useEffect(() => { setGiving(false); setRefusalsOpen(false); }, [team, view.turn]);
@@ -108,7 +107,11 @@ export function EmpirePage({ view, team, onBack, onAnswer }: { view: PlayerView;
     <button type="button" className="m-ep-back" aria-label="Back to the Victory race" data-testid="empire-back" onClick={() => { onBack(); feel.select(); }}>
       <Icon name="ui-chevron-down" size={20} className="m-chev-l" />
     </button>
-    <div className="m-vr-body m-ep-body" onScroll={(e) => setTitleGone(e.currentTarget.scrollTop > 0 && title.current!.getBoundingClientRect().top < bar.current!.getBoundingClientRect().bottom)}>
+    <div className="m-vr-body m-ep-body" onScroll={({ currentTarget: body }) => {
+      // A connection banner pushes the scrolling body below the back bar.
+      const edge = Math.max(body.getBoundingClientRect().top, bar.current!.getBoundingClientRect().bottom);
+      setTitleGone(body.scrollTop > 0 && title.current!.getBoundingClientRect().top < edge);
+    }}>
       <header className="m-ep-hero">
         {art ? <img className="m-ep-art" src={art} alt="" draggable={false} /> : <span className="m-ep-art blank"><Portrait faction={lead?.faction} size={96} /></span>}
         <div className="m-ep-title">

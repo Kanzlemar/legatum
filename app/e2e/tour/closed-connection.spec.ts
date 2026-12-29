@@ -147,6 +147,17 @@ for (const size of [...SIZES, { name: '390x664', width: 390, height: 664 }, { na
         }
         expect(bar.y + bar.height, `${name} banner ends above the page (${open})`).toBeLessThanOrEqual(below.y);
         expect(title.y + title.height, `the title shows without scrolling (${name}, ${open})`).toBeLessThanOrEqual(below.y + below.height);
+        if (open === 'empire' && name === 'closed') {
+          const pinned = page.getByTestId('empire-bar');
+          await expect(pinned).toBeHidden();
+          // Stop just past the body's edge, while the heading is still well below the back bar.
+          await contents.evaluate((el, y) => el.scrollTop = y, title.y + title.height - below.y + 2);
+          await expect(pinned).toBeVisible();
+          await expect(pinned).toHaveText(await contents.locator('h1').innerText());
+          await shot(page, size as (typeof SIZES)[number], 'c08-closed-empire-scrolled');
+          await contents.evaluate((el) => el.scrollTop = 0);
+          await expect(pinned).toBeHidden();
+        }
         await page.evaluate(() => (window as unknown as GameWindow).legatum.setState({ diplomacyOpen: false, diplomacyTeam: null, diplomacyTakeover: null }));
         await expect(contents).toBeHidden();
       }
