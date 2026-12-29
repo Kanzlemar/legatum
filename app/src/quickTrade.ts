@@ -50,6 +50,8 @@ export interface TradeRow {
   /** True when one-click Offer (or Peace talks) is immediately actionable. */
   canQuickOffer: boolean;
   /** True when the player can jump to the empire's deal builder to negotiate manually. */
+  /** Limited wars: this Peace opens the peace table, which settles cities instead of a price. */
+  settlesCities?: boolean;
   canOpenDeal: boolean;
   replaces: string | null;
   joinWar: string | null;
@@ -290,7 +292,7 @@ export function buildQuickTradeRows(
     // Limited wars: this Peace is about cities, so there is no Gold price to quote.
     if (kind === 'Peace' && settlementFront(view, team)) {
       return {
-        team, relation, action, status: 'unavailable', gold: null, reason: 'Choose who keeps each city.', queuedOrder: undefined,
+        team, relation, action, status: 'unavailable', gold: null, reason: 'Choose who keeps each city.', settlesCities: true, queuedOrder: undefined,
         canQuickOffer: false, canOpenDeal: !view.finished, replaces: null, joinWar: null,
       };
     }

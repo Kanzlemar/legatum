@@ -109,7 +109,7 @@ export function noDealText(view: PlayerView, front: WarFront, draft?: readonly C
   }
   const most = Math.max(front.mine.total, front.theirs.total);
   const returns = !!draft && (front.cities ?? []).some((c) => c.holder !== c.legal && ours(view, c.holder) && !draft.includes(c.city));
-  return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies${returns ? ', less what its open offer gives back' : ''}.`;
+  return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies${returns ? ', except what its open offer returns' : ''}.`;
 }
 
 /** The War's place in the Diplomacy panel: how tired each side is, and what it costs you. */
