@@ -98,11 +98,16 @@ pub fn walled(walls: u8) -> bool {
 }
 
 /// The lots a city of this age and size has, as places in its pack's list: those of `town`, and those that a city of the same
-/// look has only in some ages (`early` in the Industrial Age, `late` after it). Two sizes share each look, and its edge tells
+/// look has only in some ages: where two ages share it, `early` in the first and `late` in the second. An Ancient city has no
+/// theatre yet, and an Industrial one no gasworks. Two sizes share each look, and its edge tells
 /// them apart: `less` at the smaller (gardens, and small houses), `more` at the larger (close houses there instead, and in a
 /// city a second landmark).
 pub fn chosen(lots: &[Lot], age: usize, population: u32) -> Vec<usize> {
-    let swap = if age > INDUSTRIAL { "late" } else { "early" };
+    let swap = if age == 1 || age > INDUSTRIAL {
+        "late"
+    } else {
+        "early"
+    };
     let edge = ["less", "more"][size(population) % 2];
     // A late city has one of the landmarks for its size.
     let peak = format!("peak-{}", size(population));
