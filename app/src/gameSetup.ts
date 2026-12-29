@@ -55,3 +55,6 @@ const SOLO_VP_TARGET = 10;
 export function teamTarget(members: number): number {
   return SOLO_VP_TARGET * Math.max(1, members);
 }
+
+export const AI_ALLIANCE_WEIGHT_BOOST = 1.25;
+
