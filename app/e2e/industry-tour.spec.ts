@@ -152,6 +152,13 @@ for (const vp of VIEWPORTS) {
       await page.locator('.tree-node[data-tech="Rifling"]').click();
       await expect(page.locator('.tree-inspector')).toContainText('Uses 1 Munitions');
       await shot(page, `industry-rifling-${vp.name}`);
+      await page.locator('.tree-node[data-tech="AirPower"]').click();
+      const bomber = page.locator('.tree-inspector .era-unlock').filter({ hasText: 'Bomber' });
+      await expect(bomber).toContainText('Uses 1 Machines · 1 Munitions');
+      await expect(page.locator('.tree-inspector .era-unlock').filter({ hasText: 'Fighter' })).not.toContainText('Munitions');
+      await bomber.scrollIntoViewIfNeeded();
+      await bomber.hover();
+      await shot(page, `industry-bomber-${vp.name}`);
     });
 
     test('Machine-Age HUD, CityPanel Factory/corridor/Egypt, UnitPanel unsupplied_steel, and road-corridor map overlay', async ({ page }) => {
