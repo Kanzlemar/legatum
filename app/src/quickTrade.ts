@@ -50,9 +50,9 @@ export interface TradeRow {
   /** True when one-click Offer (or Peace talks) is immediately actionable. */
   canQuickOffer: boolean;
   /** True when the player can jump to the empire's deal builder to negotiate manually. */
+  canOpenDeal: boolean;
   /** Limited wars: this Peace opens the peace table, which settles cities instead of a price. */
   settlesCities?: boolean;
-  canOpenDeal: boolean;
   replaces: string | null;
   joinWar: string | null;
   /** Gold a turn you would pay while it lasts (an Alliance's upkeep); absent when there is none. */

@@ -2,8 +2,8 @@
 mod common;
 
 use common::{at, brain, found_city_at};
-use legatum_ai::Brain;
-use legatum_core::diplomacy::{RelationState, pair};
+use legatum_ai::{Brain, DealSuggestion};
+use legatum_core::diplomacy::{RelationState, TreatyKind, pair};
 use legatum_core::game::{blank_game, spawn_unit};
 use legatum_core::limited_wars::{self, Conquest, WarToll};
 use legatum_core::rules::battle::capture_city;
@@ -368,4 +368,51 @@ fn an_offer_stops_before_the_conquest_that_unites_the_neighbours() {
     s.cities.get_mut(&athens).unwrap().owner = A;
     take(&mut s, b[0], A);
     assert!(volunteers(&s, b[0]));
+}
+
+#[test]
+fn a_tired_side_signs_any_peace_that_asks_nothing_and_the_quote_says_so() {
+    let accepts = |quote: &DealSuggestion, gold: i32| matches!(quote, DealSuggestion::Accepted { gold: least, .. } if gold >= *least);
+    let mut signed = 0;
+    // A is at 54, 57 and 60 weariness when quoted: the last two are tired by the answer.
+    for since in [23, 22, 21, 1] {
+        let World { mut s, .. } = world(true);
+        s.setup.deals = true;
+        s.player_mut(B).gold = 150;
+        s.diplomacy.as_mut().unwrap().limited.tolls[0].since = since;
+        let (s, _) = resolve_turn(&s, &Default::default());
+        for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+            let quote = brain(&s, A, level).suggest_deal_gold(
+                &player_view(&s, A),
+                TeamId(1),
+                TreatyKind::Peace,
+                0,
+                150,
+                0,
+            );
+            for gold in [0, 10, 100] {
+                let offer = Order::ProposeTreaty {
+                    to: TeamId(0),
+                    kind: TreatyKind::Peace,
+                    gold,
+                    gold_per_turn: 0,
+                    food_per_turn: 0,
+                    resources: Vec::new(),
+                };
+                assert_eq!(validate_orders(&s, B, std::slice::from_ref(&offer)), []);
+                let (s, _) = resolve_turn(&s, &[(B, vec![offer])].into());
+                let yes = brain(&s, A, level)
+                    .orders(&player_view(&s, A))
+                    .iter()
+                    .any(|o| matches!(o, Order::RespondToProposal { accept: true, .. }));
+                assert_eq!(
+                    accepts(&quote, gold),
+                    yes,
+                    "since {since}, {level:?}, {gold}: {quote:?}"
+                );
+                signed += i32::from(yes);
+            }
+        }
+    }
+    assert!(signed >= 27, "{signed}");
 }

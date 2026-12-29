@@ -791,7 +791,6 @@ pub fn build_setup_with(
     setup.industry = true;
     setup.rule_experiments.provinces = !l.blitz && l.provinces;
     setup.rule_experiments.limited_wars = !l.blitz && l.limited_wars;
-    setup.rule_experiments.missions = true;
     Ok(setup)
 }
 
@@ -1522,7 +1521,6 @@ mod tests {
         let std_setup = build_setup(&all).unwrap();
         assert!(std_setup.industry);
         assert!(std_setup.rule_experiments.provinces);
-        assert!(std_setup.rule_experiments.missions);
 
         let resized = set_map_size(&all, MapSizeId::Large);
         assert!(resized.provinces);
@@ -1536,6 +1534,5 @@ mod tests {
         assert!(blitz_setup.industry);
         assert!(build_setup(&set_blitz(&blitz, false)).unwrap().industry);
         assert!(!blitz_setup.rule_experiments.provinces);
-        assert!(blitz_setup.rule_experiments.missions);
     }
 }

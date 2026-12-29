@@ -19,7 +19,8 @@ it('default setups and room configs carry no rule experiments', () => {
   act(() => root.render(<Settings lobby={lobby} onChange={() => {}} />));
   expect(host.querySelector('[data-testid=rule-experiments]')).toBeNull();
   expect(host.textContent).not.toContain('World Ages (experiment)');
-  expect(buildSetup(lobby).rule_experiments).toMatchObject({ missions: true });
+  expect(host.textContent).not.toContain('Mission trees');
+  expect(buildSetup(lobby).rule_experiments).toBeUndefined();
   expect('rule_experiments' in configFromLobby(newLobby('host', '42'))).toBe(false);
 });
 
@@ -52,14 +53,6 @@ it('flags Blitz mode with a clear Beta badge in solo setup', () => {
   expect(host.querySelector('[data-testid=seg-tag-standard]')).toBeNull();
 });
 
-it('has no Mission trees switch: every game plays them', () => {
-  const lobby = newLobby('solo', '42');
-  act(() => root.render(<Settings lobby={lobby} onChange={vi.fn()} />));
-  expect(host.textContent).not.toContain('Mission trees');
-  expect(buildSetup(lobby).rule_experiments).toMatchObject({ missions: true });
-  expect(buildSetup(setBlitz(lobby, true)).rule_experiments).toMatchObject({ missions: true });
-});
-
 it('offers Limited wars as a beta, off by default and off in Blitz', () => {
   let lobby = newLobby('solo', '42');
   const render = () => act(() => root.render(<Settings lobby={lobby} onChange={(next) => { lobby = next; render(); }} />));
@@ -68,7 +61,7 @@ it('offers Limited wars as a beta, off by default and off in Blitz', () => {
   expect(input.checked).toBe(false);
   expect(buildSetup(lobby).rule_experiments?.limited_wars).toBeFalsy();
   act(() => { input.click(); });
-  expect(buildSetup(lobby).rule_experiments).toMatchObject({ missions: true, limited_wars: true });
+  expect(buildSetup(lobby).rule_experiments).toMatchObject({ limited_wars: true });
   expect(buildSetup(setBlitz(lobby, true)).rule_experiments?.limited_wars).toBeFalsy();
 });
 
@@ -79,7 +72,7 @@ it('offers Provinces & Outposts in Advanced settings', () => {
   expect(host.querySelector('[data-testid=beta-tag-provinces]')?.textContent).toBe('Beta');
   const provInput = host.querySelector<HTMLInputElement>('[data-testid=beta-toggle-provinces] input')!;
   expect(provInput.checked).toBe(false);
-  expect(buildSetup(lobby).rule_experiments).toMatchObject({ missions: true });
+  expect(buildSetup(lobby).rule_experiments).toBeUndefined();
 
   expect(lobby.provinces).toBeFalsy();
   expect(buildSetup(lobby).industry).toBe(true);
@@ -92,7 +85,7 @@ it('offers Provinces & Outposts in Advanced settings', () => {
   // Turning Provinces off keeps Industry.
   act(() => { provInput.click(); });
   expect(buildSetup(lobby).industry).toBe(true);
-  expect(buildSetup(lobby).rule_experiments).toMatchObject({ missions: true });
+  expect(buildSetup(lobby).rule_experiments).toBeUndefined();
 });
 
 it('gates beta rules to Standard games and clears them when switching to Blitz', () => {
@@ -112,7 +105,7 @@ it('gates beta rules to Standard games and clears them when switching to Blitz',
   expect(provInput.disabled).toBe(true);
   expect(provInput.checked).toBe(false);
   expect(buildSetup({ ...lobby, provinces: true }).industry).toBe(true);
-  expect(buildSetup({ ...lobby, provinces: true }).rule_experiments).toMatchObject({ missions: true });
+  expect(buildSetup({ ...lobby, provinces: true }).rule_experiments).toBeUndefined();
 
   // Switching back to Standard re-enables Provinces.
   lobby = setBlitz(lobby, false);

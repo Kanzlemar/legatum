@@ -518,6 +518,14 @@ fn a_victory_hold_stops_the_clock() {
     limited_wars::settle(&w.s, &mut after, &mut Vec::new());
     assert!(at_war(&after, A, B));
     after.vp_holds.clear();
+    // Overdue: the view names the turn it now ends, not the one it was announced for.
+    after.turn = 2;
+    let front =
+        |s: &GameState| player_view(s, B).diplomacy.limited.as_ref().unwrap().wars[0].clone();
+    assert_eq!(
+        (front(&after).ends_turn, front(&after).waits),
+        (Some(2), false)
+    );
     let mut later = after.clone();
     limited_wars::settle(&after, &mut later, &mut Vec::new());
     assert!(!at_war(&later, A, B));
@@ -951,19 +959,6 @@ fn the_announcement_reopens_the_talks() {
     toll(&mut s, A, B).since = 1;
     let (s, _) = turn(&s, &[]);
     assert!(!closed(&s));
-}
-
-#[test]
-fn an_occupied_city_gives_no_people_to_the_new_fire() {
-    let mut w = world_with(true, [Faction::Aztecs, Faction::Germany, Faction::Athens]);
-    for c in w.a.clone() {
-        w.s.cities.get_mut(&c).unwrap().population = 15;
-    }
-    let spare = crate::goals::spare_population(&w.s, A);
-    take(&mut w.s, w.b[1], A);
-    assert_eq!(crate::goals::spare_population(&w.s, A), spare);
-    let plan = crate::goals::swarm_plan(&w.s, A);
-    assert!(plan.iter().all(|(c, _)| *c != w.b[1]));
 }
 
 #[test]

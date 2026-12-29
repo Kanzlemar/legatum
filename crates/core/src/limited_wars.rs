@@ -1034,7 +1034,8 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
                 enemy,
                 mine: weariness_of(state, t, team, enemy, state.turn),
                 theirs: weariness_of(state, t, enemy, team, state.turn),
-                ends_turn: t.countdown.as_ref().map(|c| c.ends_turn),
+                // Overdue once a victory hold that stopped the clock breaks: then it is this turn.
+                ends_turn: t.countdown.as_ref().map(|c| c.ends_turn.max(state.turn)),
                 due_turn: due
                     .countdown
                     .as_ref()

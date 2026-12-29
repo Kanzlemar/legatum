@@ -8,7 +8,7 @@
 //! Nothing here is reached unless `DiplomacyView::limited` is set.
 use crate::scripted::Planner;
 use legatum_core::diplomacy::{PeaceProposal, TreatyKind};
-use legatum_core::limited_wars::{CONQUEST_TARGET, ClaimView, WarFront};
+use legatum_core::limited_wars::{CONQUEST_TARGET, ClaimView, WEARY_PER_TURN, WarFront};
 use legatum_core::view::{CityView, PlayerView};
 use legatum_core::{CityId, Order, TeamId};
 use std::cmp::Reverse;
@@ -291,11 +291,14 @@ impl Planner<'_> {
         }
         let o = self.outlook(&front, self.view().team);
         if s.claims.is_empty() {
-            let plain = p.gold == 0
-                && p.gold_per_turn == 0
-                && p.food_per_turn == 0
-                && p.resources.is_empty();
-            return (plain && o.weariness >= TIRED_AT).then(|| !self.settlement_vetoed(other));
+            let asks_nothing = p.gold >= 0
+                && p.gold_per_turn >= 0
+                && p.food_per_turn >= 0
+                && p.resources.iter().all(|r| r.amount >= 0);
+            // A quote is answered next turn, one turn wearier.
+            let wait = p.created_turn.saturating_sub(self.view().turn) as i32;
+            let tired = o.weariness + wait * WEARY_PER_TURN >= TIRED_AT;
+            return (asks_nothing && tired && !self.settlement_vetoed(other)).then_some(true);
         }
         Some(known && !self.settlement_vetoed(other) && self.accepts(&o, &cities))
     }
