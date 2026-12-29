@@ -61,7 +61,7 @@ export { worldToScreen } from './view';
 import { drawClosedLand } from './sakokuLand';
 import { drawStationBadge, drawStationLand, stationBadgeAt, stationSites } from './yamRelayStation';
 import { type BadgeSpot, drawBehindTowns, drawWonderArt, drawWonderBadges, builtBoxes, wonderBoxes } from './wonderArt';
-import { deathPos, hpAt, type CombatPlan, type FxDeath, type FxGhost, type FxUnitMotion } from './combatFx';
+import { deathPos, hpAt, type CombatPlan, type FxDeath, type FxGhost, type FxUnitMotion, type Pt } from './combatFx';
 import { aircraftPassProgress, drawCombatFx, drawSiegeAmbient, drawTownFires, siegeAmbientBox, townFiresBox, type FxView } from './combatFxDraw';
 import { drawTableFx, groundUnder } from './combatFxTable';
 import { smoulderVisible } from './smoulder';
@@ -79,6 +79,7 @@ import { drawImproveHot, drawImproveTiles, drawKeptChip, drawPlaceTiles, drawPri
 import { type ConfirmMark, drawConfirmMark } from './confirmMark';
 import { drawAirCandidates, drawAirLabels, drawAirOffscreen, drawAirRings, drawTileCandidates, type AirOverlay } from './airOverlay';
 import { shownPlane } from './aircraftHud';
+import { isOut, middleOf, seenIn, type AirLook } from './airFlights';
 import { standardBox, traceStandard } from './unitStandard';
 import { bySeal, badgeRadius, badgeRect, drawPieceBadge, drawPlateStem, leftMark, pieceHeight, pieceRank, pieceSpot, placePlates, plateStem, restingBadges, shotStart, slidePlate, townBox, townCore, type PieceBox, type PlateSide, type PlateSlide, uncoverPieces, weaponSpot } from './tableMarks';
 import { unworkedClaimIndexes } from './unworkedClaims';
@@ -208,6 +209,8 @@ export interface RenderInput {
   modeledUnits?: ReadonlyMap<number, { x: number; y: number; home?: number }>;
   /** The same for the units that have no solid piece there: they stand as their paintings. */
   paintedUnits?: ReadonlyMap<number, { x: number; y: number }>;
+  /** How the aircraft of the fight on screen are drawn, by their numbers in `airFlights.ts` (3D only). */
+  flyers?: ReadonlyMap<number, AirLook>;
   /** The 3D board's trees did not come, so its woods are painted. */
   paintedWoods?: boolean;
   /** The solid ruins are still being fetched for this presented surface, so none is painted for a moment only. */
@@ -689,7 +692,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const spriteEpoch = `${fontEpoch()}|${iconEpoch()}`;
   const solidTowns = table ? inp.modeledCities : undefined, solidWorks = table ? inp.modeledImprovements : undefined, solidLandmarks = table ? inp.modeledLandmarks : undefined;
   // On the table, what plates and medallions step aside for.
-  const plane = table ? shownPlane(inp) : null, planeAlarm = !!plane && view.cities.some((c) => siege.has(c.id) && hexEq(c.pos, plane.pos));
+  const plane = table ? shownPlane(inp, true) : null, planeAlarm = !!plane && view.cities.some((c) => siege.has(c.id) && hexEq(c.pos, plane.pos));
   const pieces = table && !isFar(hexPx) ? restingBadges(view, cam, w, h, vc.factionOf, vc.byTile, inp.selectedUnit ?? plane?.id, plane) : [];
   let platesSlide = false;
   const { banners, bannerCovers, liftCovers } = (() => {
@@ -1114,7 +1117,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     if (!isFar(hexPx)) p.y -= liftOf(selUnit, p.x, p.y);
     drawSelection(ctx, p.x, p.y, hexPx, pulse, orbit, burst);
     ringAt(p.x, p.y);
-  } else if (inp.selectedAir != null && !inp.fx?.plan.shots.some((s) => s.shooter === inp.selectedAir && aircraftPassProgress(s, inp.fx!.t) != null)) {
+  } else if (inp.selectedAir != null && !inp.fx?.plan.shots.some((s) => s.shooter === inp.selectedAir && aircraftPassProgress(s, inp.fx!.t) != null) && !(table && inp.fx && isOut(inp.fx.plan, inp.selectedAir, inp.fx.t))) {
     const plane = view.aircraft?.find((a) => a.id === inp.selectedAir);
     const home = plane && view.cities.find((c) => c.id === plane.city);
     if (home) { const p = S2(home.pos); drawSelection(ctx, p.x, p.y, hexPx, pulse, orbit, burst); ringAt(p.x, p.y); }
@@ -1172,7 +1175,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
 
   // Units. Sharing a tile, they fan out side by side (military right, civilian left) so both
   // tokens read; three or more also carry a count badge.
-  const airUnit = shownPlane(inp);
+  const airUnit = shownPlane(inp, !!table);
   let byTile: Map<string, TileUnitStack>;
   if (!airUnit) {
     byTile = vc.byTile;
@@ -1591,7 +1594,8 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const spots = spreadCues(figures, cueSize, bannerCovers);
 
   // Combat playback: missiles, clashes, losses and captures over the units and banners, under the damage cues.
-  if (inp.fx) {
+  // The 3D map shows none of a fight of another seat or turn: its board casts nobody for it, and its marks could tell what this seat may not see.
+  if (inp.fx && (!table || inp.fx.plan.seat === view.me && inp.fx.plan.turn === view.turn)) {
     const f0 = performance.now();
     const fxView: FxView = { toScreen: (p) => worldToScreen(cam, w, h, p.x, p.y), hexPx, far, w, h, colorOf: mapPlayerColor, plates: bannerCovers, figures: figures.map((f, i) => cueBox(f.text, cueSize, spots[i])),
       cityGround: (id) => {
@@ -1610,8 +1614,13 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
         return { ...worldToScreen(cam, w, h, tip.x, tip.y, start.high), tail: start.tail };
       },
     };
+    const { plan } = inp.fx, up = (p: Pt, rise: number) => worldToScreen(cam, w, h, p.x, p.y, rise);
+    if (table) fxView.plane = (of, which, t) => {
+      const { solid, share, spot } = seenIn(plan, view, inp.flyers, of, which, t);
+      return { solid, share, at: solid && spot ? middleOf(cam, w, h, spot) : null };
+    };
     const fell = (d: FxDeath) => deathPos(inp.fx!.plan, d);
-    if (table) drawTableFx(ctx, inp.fx.plan, inp.fx.t, { ...fxView, plates: bannerCovers, up: (p, rise) => worldToScreen(cam, w, h, p.x, p.y, rise),
+    if (table) drawTableFx(ctx, inp.fx.plan, inp.fx.t, { ...fxView, plates: bannerCovers, up,
       ground: (p) => groundUnder(view.tiles[tileIndex(pixelToHex(p.x, p.y, HEX_SIZE), view.width, view.height)]?.terrain) }, fell);
     else drawCombatFx(ctx, inp.fx.plan, inp.fx.t, fxView, fell);
     const fms = performance.now() - f0;
