@@ -669,7 +669,8 @@ fn funding_passes_skip_mission_closed_wonder() {
     assert_no_mission_order_failed(&state, &p.orders, "fund_production_runway");
 
     // 2. `fund_campaign_clock`: idle `isolated` after stopping 3/1 with an active campaign
-    //    deadline must not pick closed `GrandCanal` (+2 Gold).
+    //    deadline and 390 banked Production on `GrandCanal` (so `GrandCanal` quotes 1 turn vs
+    //    2 turns for Farm at the same current city Gold) must not pick closed `GrandCanal`.
     let (mut state_clk, isolated_clk, _) = mongols_wonder_mission_state(false, false);
     add_buildings(
         &mut state_clk,
@@ -680,8 +681,33 @@ fn funding_passes_skip_mission_closed_wonder() {
             BuildingKind::StockExchange,
         ],
     );
+    state_clk
+        .cities
+        .get_mut(&isolated_clk)
+        .unwrap()
+        .production_banked
+        .push(legatum_core::state::BankedProduction {
+            item: grand_canal,
+            progress: 390,
+        });
     finish_exploration(&mut state_clk);
     let view_clk = player_view(&state_clk, ME);
+    // Confirm Grand Canal quotes 1 turn (strictly faster than Farm's 2 turns at equal city Gold),
+    // so the campaign-clock check independently fails if `gold_swap_allows` drops `mission_closed`.
+    let gc_clk_turns = view_clk
+        .cities
+        .iter()
+        .find(|c| c.id == isolated_clk)
+        .unwrap()
+        .detail
+        .as_ref()
+        .unwrap()
+        .options
+        .iter()
+        .find(|o| o.item == grand_canal)
+        .expect("Grand Canal option")
+        .turns;
+    assert_eq!(gc_clk_turns, 1, "banked Grand Canal must quote 1 turn");
     let rival_city = state_clk.cities_of(RIVAL).next().expect("rival city").id;
     let mut p_clk = hard_planner(&view_clk, Faction::Mongols);
     p_clk.orders.push(Order::PursueMission {
@@ -887,4 +913,94 @@ fn stored_projected_missions_matches_core_after_queued_mission_orders() {
             }
         }
     }
+}
+
+/// Fail-first test for `score_race::finish_for_score` after #3891 enabled missions in Blitz/score
+/// games: near the turn limit with a nearly finished closed Wonder (`GrandCanal`) already under
+/// way and a legal fallback chosen in `plan_cities`, `finish_for_score` must not delete the
+/// fallback or reselect the closed Wonder, while keeping normal legal score choices elsewhere.
+#[test]
+fn score_race_skips_mission_closed_wonder_near_turn_limit() {
+    let (mut state, isolated, _) = mongols_wonder_mission_state(false, false);
+    state.setup.rule_experiments.score_victory = true;
+    state.setup.turn_limit = Some(state.turn + 6);
+    // Pre-build every non-wonder building in `isolated` except `AirDefence` (zero routine value
+    // with no enemy air), so `plan_cities` picks a non-scoring fallback while `finish_for_score`
+    // sees both nearly-finished closed `GrandCanal` (1 turn) and legal `AirDefence` (<= 6 turns).
+    {
+        let c = state.cities.get_mut(&isolated).unwrap();
+        for b in BuildingKind::ALL {
+            if !data::is_great_work(b)
+                && !matches!(
+                    b,
+                    BuildingKind::YamRelayStation
+                        | BuildingKind::ImperialDiwan
+                        | BuildingKind::WallsOfConstantinople
+                        | BuildingKind::UpgradeWalls
+                        | BuildingKind::AirDefence
+                )
+            {
+                c.buildings.insert(b);
+            }
+        }
+    }
+    let grand_canal = ProductionItem::Wonder {
+        building: BuildingKind::GrandCanal,
+        tile: off(23, 8),
+    };
+    {
+        let c = state.cities.get_mut(&isolated).unwrap();
+        c.producing = Some(grand_canal);
+        c.production_stored = 390;
+    }
+    finish_exploration(&mut state);
+
+    let orders = assert_clean_hard_turn(&state, isolated, "score_race closed wonder near limit");
+    assert!(
+        orders.contains(&Order::PursueMission {
+            chapter: 3,
+            route: 1,
+            city: None,
+        }),
+        "expected Hard to stop 3/1 in score game, orders={orders:?}"
+    );
+    assert!(
+        orders.iter().any(|o| matches!(
+            o,
+            Order::SetProduction { city, item } if *city == isolated && *item != grand_canal
+        )),
+        "finish_for_score must preserve a legal non-GrandCanal SetProduction for {isolated:?}, orders={orders:?}"
+    );
+
+    // Control: when the wonder mission stays open in a healthy host near the turn limit,
+    // `finish_for_score` keeps the nearly-finished legal Grand Canal unchanged.
+    let mut state_open = mission_game(Faction::Mongols, 28, 16, 120, false, Terrain::Plains);
+    state_open.setup.rule_experiments.score_victory = true;
+    state_open.setup.turn_limit = Some(state_open.turn + 3);
+    let cap = add_city(&mut state_open, ME, off(4, 8), 8);
+    let connected = add_city(&mut state_open, ME, off(9, 8), 8);
+    add_city(&mut state_open, RIVAL, off(25, 2), 6);
+    add_garrison_army(&mut state_open, ME, off(4, 8), 6);
+    finish_chapters_before(&mut state_open, 3, cap);
+    begin_mission(&mut state_open, slot(3, 1), connected, 118);
+    {
+        let c = state_open.cities.get_mut(&connected).unwrap();
+        c.producing = Some(ProductionItem::Wonder {
+            building: BuildingKind::GrandCanal,
+            tile: off(10, 8),
+        });
+        c.production_stored = 380;
+    }
+    finish_exploration(&mut state_open);
+    let view_open = player_view(&state_open, ME);
+    let mut brain_open =
+        ScriptedBrain::with_difficulty(Faction::Mongols, 42, ME, AiDifficulty::Hard);
+    let orders_open = brain_open.orders(&view_open);
+    assert_no_mission_order_failed(&state_open, &orders_open, "score_race open control");
+    assert!(
+        !orders_open
+            .iter()
+            .any(|o| matches!(o, Order::SetProduction { city, .. } if *city == connected)),
+        "open nearly-finished Grand Canal should still be kept in score game, orders={orders_open:?}"
+    );
 }

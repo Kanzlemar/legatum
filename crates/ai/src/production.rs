@@ -3379,7 +3379,11 @@ impl Planner<'_> {
             c.detail.as_ref().and_then(|d| {
                 d.options
                     .iter()
-                    .filter(|o| !matches!(o.item, ProductionItem::Building { .. }) && o.turns >= 0)
+                    .filter(|o| {
+                        !matches!(o.item, ProductionItem::Building { .. })
+                            && !self.mission_closed(c.id, o.item)
+                            && o.turns >= 0
+                    })
                     .max_by_key(|o| (self.item_value(ci, c, o, tally), -o.turns))
                     .map(|o| o.item)
             })

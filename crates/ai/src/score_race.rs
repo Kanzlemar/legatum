@@ -75,6 +75,7 @@ impl Planner<'_> {
             .or(d.producing.filter(|item| bought != Some(*item)));
         let in_time = d.options.iter().filter(|o| {
             scores(o.item)
+                && !self.mission_closed(c.id, o.item)
                 && bought != Some(o.item)
                 && (0..=left).contains(&o.turns)
                 && o.resource_blocker.is_none()
