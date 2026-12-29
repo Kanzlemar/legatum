@@ -932,6 +932,7 @@ mod tests {
         v.standings = standings.into();
         v.diplomacy.commercial_partners = vec![PlayerId(1)];
         v.diplomacy.pact = Some(PactView {
+            conquest: None,
             target: TeamId(1),
             members: vec![TeamId(2)],
             launched: None,

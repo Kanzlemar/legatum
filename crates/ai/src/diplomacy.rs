@@ -392,7 +392,7 @@ fn order_counterparty(v: &PlayerView, order: &Order) -> Option<TeamId> {
     match order {
         Order::DeclareWar { against, .. } => Some(*against),
         Order::BreakTreaty { with, .. } => Some(*with),
-        Order::ProposeTreaty { to, .. } => Some(*to),
+        Order::ProposeTreaty { to, .. } | Order::ProposeSettlement { to, .. } => Some(*to),
         Order::RespondToProposal { proposal, .. } | Order::WithdrawProposal { proposal } => {
             let d = &v.diplomacy;
             d.proposals
@@ -827,9 +827,13 @@ impl Planner<'_> {
             } else {
                 score
             };
+            // Limited wars: a Peace that settles cities is judged by its cities.
+            let agreed = self
+                .settlement_answer(p, other)
+                .unwrap_or_else(|| score.is_some_and(|s| s >= 0));
             let order = Order::RespondToProposal {
                 proposal: p.id,
-                accept: self.diplomatic_action_legal(&accept) && score.is_some_and(|s| s >= 0),
+                accept: self.diplomatic_action_legal(&accept) && agreed,
                 explanation: explanation
                     .map(|details| self.explain_response(p, other, base, score, &accept, details)),
             };
@@ -930,6 +934,25 @@ impl Planner<'_> {
             })
             .map(|p| v.diplomacy.counterparty(p, v.team))
             .collect();
+        if v.diplomacy.limited.is_some() {
+            for &enemy in &wars {
+                if handled.contains(&enemy) {
+                    continue;
+                }
+                if let Some(order) = self.settlement_offer(enemy) {
+                    decisions.push(order);
+                    handled.insert(enemy);
+                } else if v.cities.iter().any(|c| {
+                    c.occupied_from.is_some_and(|legal| {
+                        [(v.team, enemy), (enemy, v.team)]
+                            .contains(&(v.team_of(c.owner), v.team_of(legal)))
+                    })
+                }) {
+                    // An ordinary Peace would give every city back.
+                    handled.insert(enemy);
+                }
+            }
+        }
         let mut offers = Vec::new();
         let mut declarations = Vec::new();
         // Deals (rules 61): Open Borders partners that have become a threat.
@@ -4410,6 +4433,7 @@ mod multifront_tests {
 
     fn peace_proposal_from(from: TeamId, gold: i32) -> legatum_core::diplomacy::PeaceProposal {
         legatum_core::diplomacy::PeaceProposal {
+            settlement: None,
             id: legatum_core::diplomacy::ProposalId(1),
             kind: TreatyKind::Peace,
             from,

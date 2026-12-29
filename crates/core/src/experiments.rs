@@ -489,6 +489,12 @@ impl RuleExperiments {
         }
     }
 
+    /// Whether a city can stand outside its holder's economy: an outpost of the Provinces beta or
+    /// a city occupied in a limited war (`provinces::is_unannexed_outpost`).
+    pub fn outposts(self) -> bool {
+        self.provinces || self.limited_wars
+    }
+
     /// Whether `rule` is switched off.
     pub fn rule_off(self, rule: FactionRule) -> bool {
         self.faction_rules_off.contains(rule)

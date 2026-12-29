@@ -191,7 +191,11 @@ fn each_vp(state: &GameState, p: PlayerId, mut add: impl FnMut(VpSource, u32)) {
     }
     let team = state.team_of(p);
     for c in state.cities.values() {
-        if c.owner == p && c.original_capital && state.team_of(c.founder) != team {
+        if c.owner == p
+            && c.original_capital
+            && state.team_of(c.founder) != team
+            && !crate::limited_wars::is_occupied(state, c)
+        {
             add(VpSource::CapitalTaken { capital: c.id }, CAPITAL_VP);
         }
     }
@@ -235,7 +239,12 @@ pub fn capitals_held(state: &GameState, p: PlayerId) -> Vec<(CityId, String)> {
     state
         .cities
         .values()
-        .filter(|c| c.owner == p && c.original_capital && state.team_of(c.founder) != team)
+        .filter(|c| {
+            c.owner == p
+                && c.original_capital
+                && state.team_of(c.founder) != team
+                && !crate::limited_wars::is_occupied(state, c)
+        })
         .map(|c| (c.id, c.name.clone()))
         .collect()
 }
@@ -250,6 +259,7 @@ pub(crate) fn capital_holders(state: &GameState) -> BTreeMap<CityId, (PlayerId, 
             c.original_capital
                 && !c.owner.is_barbarian()
                 && state.team_of(c.founder) != state.team_of(c.owner)
+                && !crate::limited_wars::is_occupied(state, c)
         })
         .map(|c| (c.id, (c.owner, c.name.clone())))
         .collect()
@@ -630,10 +640,11 @@ fn update_vp_holds(
 /// capitals victory before that empire has had a capital.
 pub fn capital_stands(state: &GameState, member: PlayerId) -> bool {
     let team = state.team_of(member);
-    let standing = state
-        .cities
-        .values()
-        .any(|c| c.original_capital && c.founder == member && state.team_of(c.owner) == team);
+    let standing = state.cities.values().any(|c| {
+        c.original_capital
+            && c.founder == member
+            && state.team_of(crate::limited_wars::legal_owner(state, c)) == team
+    });
     let founded = state.cities.values().any(|c| c.founder == member)
         || state.history.chronicle.iter().any(|entry| {
             matches!(entry, crate::history::Chronicle::Founded { player, .. } if *player == member)

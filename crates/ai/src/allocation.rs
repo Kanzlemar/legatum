@@ -281,6 +281,7 @@ pub(crate) mod tests {
             Order::DeclareWar { .. }
             | Order::BreakTreaty { .. }
             | Order::ProposeTreaty { .. }
+            | Order::ProposeSettlement { .. }
             | Order::Coalition { .. }
             | Order::RespondToProposal { .. }
             | Order::WithdrawProposal { .. }
@@ -1343,6 +1344,7 @@ pub(crate) mod tests {
         v.diplomacy
             .proposals
             .push(legatum_core::diplomacy::PeaceProposal {
+                settlement: None,
                 explanation: None,
                 proposer: ENEMY,
                 respond_by: 99,

@@ -40,6 +40,7 @@ fn order_tag(order: &Order) -> &'static str {
         Order::DeclareWar { .. } => "DeclareWar",
         Order::BreakTreaty { .. } => "BreakTreaty",
         Order::ProposeTreaty { .. } => "ProposeTreaty",
+        Order::ProposeSettlement { .. } => "ProposeSettlement",
         Order::Coalition { .. } => "Coalition",
         Order::RespondToProposal { .. } => "RespondToProposal",
         Order::WithdrawProposal { .. } => "WithdrawProposal",
@@ -98,6 +99,7 @@ const ALL_ORDER_TAGS: &[&str] = &[
     "DeclareWar",
     "BreakTreaty",
     "ProposeTreaty",
+    "ProposeSettlement",
     "Coalition",
     "RespondToProposal",
     "WithdrawProposal",
@@ -1184,6 +1186,10 @@ fn generate_exhaustive_fuzz_orders(
             gold_per_turn: pick(&mut rng, &extreme_ints),
             food_per_turn: pick(&mut rng, &extreme_ints),
             resources,
+        });
+        list.push(Order::ProposeSettlement {
+            to: pick_team(&mut rng),
+            cities: vec![sample_city],
         });
         list.push(Order::Coalition {
             against: pick_team(&mut rng),

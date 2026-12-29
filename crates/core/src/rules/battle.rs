@@ -1596,7 +1596,20 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     super::air::lose_city_aircraft(state, city, events);
     // Occupation lock: the new record is the civ just taken from; none for a city its captor's
     // team is retaking, and barbarians never lock.
+    // Limited wars: the record is the legal owner, so it survives a change of occupier, and a
+    // city retaken for its legal owner's team goes straight back to that empire.
+    let limited = crate::limited_wars::enabled(state);
+    let legal = state
+        .cities
+        .get(&city)
+        .and_then(|c| c.occupied_from.filter(|_| limited));
+    let occupied_before = legal.is_some();
+    let liberated = legal.filter(|legal| state.team_of(captor) == state.team_of(*legal));
+    let keeper = liberated.unwrap_or(captor);
     let occupied_from = state.cities.get(&city).and_then(|c| {
+        if occupied_before {
+            return legal.filter(|_| liberated.is_none());
+        }
         (!captor.is_barbarian()
             && !c.owner.is_barbarian()
             && c.occupied_from
@@ -1632,24 +1645,27 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     }
     c.walls_breached_by = None;
     c.occupied_from = occupied_from;
-    c.owner = captor;
+    c.owner = keeper;
     c.razing = false;
     c.province_seat = false;
     c.province_programme = None;
     c.province_pattern.clear();
     c.province_manual_override = false;
-    c.disposition =
-        if state.setup.rule_experiments.provinces && c.founder != captor && !c.original_capital {
-            crate::provinces::CityDisposition::Pending
-        } else {
-            crate::provinces::CityDisposition::Annexed
-        };
+    c.disposition = if state.setup.rule_experiments.provinces
+        && !limited
+        && c.founder != captor
+        && !c.original_capital
+    {
+        crate::provinces::CityDisposition::Pending
+    } else {
+        crate::provinces::CityDisposition::Annexed
+    };
     c.build_automation = None;
     c.last_auto_pick = None;
     c.auto_queued = None;
     // A captured city loses half its population (rounded down, never below 1); one coming home
-    // to its founder keeps it all.
-    if c.founder != captor {
+    // to its founder keeps it all, and in a limited war only the first capture costs it.
+    if c.founder != captor && !occupied_before {
         c.population = (c.population / 2).max(1);
     }
     c.food_stored = 0;
@@ -1665,8 +1681,11 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     for i in 0..state.map.tiles.len() {
         if state.map.tiles[i].city == Some(city) {
             // A captured city keeps its improved land: the captor inherits it.
-            state.map.tiles[i].owner = Some(captor);
+            state.map.tiles[i].owner = Some(keeper);
         }
+    }
+    if liberated.is_some() {
+        crate::limited_wars::restore_capital(state, city);
     }
     let doomed: Vec<UnitId> = state
         .units_at(pos)

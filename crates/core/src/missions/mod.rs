@@ -455,7 +455,10 @@ pub fn home_among(cities: impl Iterator<Item = HomeCandidate>) -> Option<CityId>
 
 /// `home_among` `p`'s cities.
 pub fn home(state: &GameState, p: PlayerId) -> Option<&City> {
-    home_among(state.cities_of(p).map(|c| HomeCandidate {
+    let own = state
+        .cities_of(p)
+        .filter(|c| !crate::limited_wars::is_occupied(state, c));
+    home_among(own.map(|c| HomeCandidate {
         city: c.id,
         is_capital: c.is_capital,
         first_capital: c.original_capital && c.founder == p,
@@ -469,7 +472,7 @@ pub fn home_in_view(view: &crate::view::PlayerView) -> Option<CityId> {
     home_among(
         view.cities
             .iter()
-            .filter(|c| c.owner == view.me)
+            .filter(|c| c.owner == view.me && c.occupied_from.is_none())
             .map(|c| HomeCandidate {
                 city: c.id,
                 is_capital: c.is_capital,
@@ -564,6 +567,9 @@ pub fn city_blocker(state: &GameState, p: PlayerId, slot: Slot, city: CityId) ->
     let Some(c) = state.cities.get(&city).filter(|c| c.owner == p) else {
         return Some("No such city of yours".into());
     };
+    if crate::limited_wars::is_occupied(state, c) {
+        return Some(crate::limited_wars::occupied_refusal(&c.name));
+    }
     if record(state, p, slot).is_some_and(|r| r.scoring && !(r.active && r.city == city)) {
         return Some("Already done".into());
     }

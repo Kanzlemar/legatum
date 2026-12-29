@@ -1860,6 +1860,9 @@ pub fn pending_supply(view: &PlayerView, orders: &[Order], errors: &[OrderError]
         })
     };
     let deposit_suppressed = |c: &legatum_core::view::CityView| -> bool {
+        if c.occupied_from.is_some() {
+            return true;
+        }
         if !view.rule_experiments.provinces {
             return false;
         }

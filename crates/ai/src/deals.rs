@@ -2271,6 +2271,7 @@ impl Planner<'_> {
         let eval = |gold: i32| -> Result<i32, TreatyVeto> {
             if deals {
                 let proposal = PeaceProposal {
+                    settlement: None,
                     id: synthetic_id,
                     kind,
                     from: from_team,
@@ -2395,6 +2396,7 @@ mod tests {
 
     fn peace_from_enemy_with_gpt(gold: i32, gold_per_turn: i32) -> PeaceProposal {
         PeaceProposal {
+            settlement: None,
             explanation: None,
             id: ProposalId(1),
             kind: TreatyKind::Peace,
@@ -2822,6 +2824,7 @@ mod tests {
             .find(|r| r.between(from, TeamId(0)))
             .map_or(0, |r| r.version);
         d.proposals.push(PeaceProposal {
+            settlement: None,
             id: pid,
             kind,
             from,
@@ -5534,6 +5537,7 @@ mod tests {
         );
 
         let proposal_from = |from: TeamId| PeaceProposal {
+            settlement: None,
             id: ProposalId(1),
             kind: TreatyKind::Trade,
             from,
@@ -5907,6 +5911,7 @@ mod tests {
         inca_mate.alive = true;
         v_mixed.players.push(inca_mate);
         let gpt_food_offer = PeaceProposal {
+            settlement: None,
             id: ProposalId(99),
             kind: TreatyKind::Trade,
             from: TeamId(0),
@@ -6005,6 +6010,7 @@ mod tests {
             unreachable!()
         };
         let seller_offer = PeaceProposal {
+            settlement: None,
             id: ProposalId(100),
             kind: TreatyKind::Trade,
             from: TeamId(1),

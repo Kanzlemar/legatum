@@ -21,6 +21,8 @@ import { treatyDefinition } from '../../../treaties';
 import type { Faction, PeaceProposal, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from '../../../types';
 import { Icon } from '../../../ui/index';
 import { PageNav, Portrait, TreatyMark } from './parts';
+import { SettlementPage } from './SettlementPage';
+import { warFront } from '../../../limitedWars';
 
 /** What would it take? and Use their price put Offer deal under the finger that tapped them: it ignores taps for this long after. */
 const SWAP_GUARD_MS = 400;
@@ -28,11 +30,18 @@ const SWAP_GUARD_MS = 400;
 /** The first `n` sentences of a definition: the phone shows the rule, the Guide the rest. */
 export const firstSentences = (text: string, n = 2) => text.split(/(?<=[.!?])\s+/).slice(0, n).join(' ');
 
-export function DealPage({ view, team, kind, gold, gpt, resources, offer: theirs, onClose }: {
+type DealPageProps = {
   view: PlayerView; team: TeamId; kind?: TreatyKind | null; gold?: number; gpt?: number; resources?: ResourceTerm[];
   /** Their open offer to you: the page opens on its terms, and sending changed ones is a counter-offer that ends it. */
   offer?: PeaceProposal; onClose: (sent: boolean) => void;
-}) {
+};
+/** Limited wars: at War the deal is a Peace about cities, on its own page. */
+export function DealPage(props: DealPageProps) {
+  const front = warFront(props.view, props.team);
+  return front ? <SettlementPage view={props.view} front={front} offer={props.offer} onClose={props.onClose} /> : <TermsPage {...props} />;
+}
+
+function TermsPage({ view, team, kind, gold, gpt, resources, offer: theirs, onClose }: DealPageProps) {
   const d = useDealDraft(view, team, { kind, gold, gpt, resources, offer: theirs });
   const name = dealName(view, team);
   const they = dealSubject(view, team);

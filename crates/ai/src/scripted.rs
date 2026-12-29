@@ -1235,6 +1235,29 @@ impl ScriptedBrain {
 /// Add the air planner's orders, except for a plane the ground planner already ordered (gene
 /// `breach`), which keeps that order.
 impl ScriptedBrain {
+    /// `Brain::would_settle`, judged as a live offer would be (`Planner::settlement_answer`).
+    pub fn would_settle(
+        &self,
+        view: &PlayerView,
+        offer: &legatum_core::diplomacy::PeaceProposal,
+    ) -> Option<bool> {
+        if view.finished {
+            return None;
+        }
+        let affordable = crate::supply::affordable(view);
+        let mut copy = self.quote_copy();
+        copy.assess_opponents(&affordable);
+        let starting_campaigns = copy
+            .planning_campaigns
+            .as_ref()
+            .filter(|(turn, _)| *turn == affordable.turn)
+            .map_or_else(|| copy.campaigns.clone(), |(_, memory)| memory.clone());
+        copy.planning_campaigns = Some((affordable.turn, starting_campaigns.clone()));
+        copy.campaigns = starting_campaigns;
+        let p = copy.planner_through_plan(&affordable, false);
+        p.settlement_answer(offer, offer.from)
+    }
+
     /// Keep this turn's strike orders, to learn next turn which were intercepted.
     fn remember_strikes(&self, view: &PlayerView, orders: &[Order]) {
         if self.difficulty == AiDifficulty::Hard && self.decisions.bomber_avoid_cover > 0 {
@@ -1733,6 +1756,14 @@ impl Brain for ScriptedBrain {
             max_payer_gold,
             max_receiver_gold,
         )
+    }
+
+    fn would_settle(
+        &self,
+        view: &PlayerView,
+        offer: &legatum_core::diplomacy::PeaceProposal,
+    ) -> Option<bool> {
+        ScriptedBrain::would_settle(self, view, offer)
     }
 
     /// Quote a deal including Food per turn, signed like Gold per turn.

@@ -2075,7 +2075,17 @@ pub fn check_elimination(state: &mut GameState, events: &mut Vec<Event>) {
         if !state.players[i].alive {
             continue;
         }
-        if state.cities_of(p).next().is_none() {
+        // Limited wars: an empire lives while it owns a city by law, held or not.
+        let fallen = if crate::limited_wars::enabled(state) {
+            !state
+                .cities
+                .values()
+                .any(|c| crate::limited_wars::legal_owner(state, c) == p)
+        } else {
+            state.cities_of(p).next().is_none()
+        };
+        if fallen {
+            crate::limited_wars::release_occupations(state, p, events);
             state.player_mut(p).alive = false;
             // An unpaid Food Tribute dies with the empire: no VP, nothing returned.
             state.player_mut(p).food_tribute = None;

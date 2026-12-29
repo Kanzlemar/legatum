@@ -53,6 +53,8 @@ struct CityKey {
     freeze: Option<PlayerId>,
     /// Conquest disposition (`provinces::CityDisposition`): `Occupied`/`Pending` outposts yield 0.
     disposition: crate::provinces::CityDisposition,
+    /// Limited wars: held but not owned, so it pays nothing.
+    occupied: bool,
     /// The owner's decadence, the cut taken from every yield when enabled.
     decadence: i32,
     buildings: KindSet<BuildingKind>,
@@ -130,6 +132,7 @@ impl CityKey {
             && self.resistance == city.resistance
             && self.freeze == crate::rules::occupation::city_freeze(state, city)
             && self.disposition == city.disposition
+            && self.occupied == crate::limited_wars::is_occupied(state, city)
             && self.decadence == crate::scoring::decadence_percent(state, owner.id)
             && self.buildings == city.buildings
             && self.idle
@@ -181,6 +184,7 @@ impl CityKey {
             resistance: city.resistance,
             freeze: crate::rules::occupation::city_freeze(state, city),
             disposition: city.disposition,
+            occupied: crate::limited_wars::is_occupied(state, city),
             decadence: crate::scoring::decadence_percent(state, owner.id),
             buildings: city.buildings.clone(),
             idle: crate::resources::idle_tiers_in(state.setup.rule_experiments, owner, city),

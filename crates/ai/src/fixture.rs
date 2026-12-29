@@ -253,6 +253,7 @@ impl ViewBuilder {
                 diplomacy: legatum_core::diplomacy::DiplomacyView {
                     replies: Vec::new(),
                     coalition: None,
+                    limited: None,
                     pact: None,
                     exploration: Default::default(),
                     betrayals: Vec::new(),
@@ -625,6 +626,7 @@ impl ViewBuilder {
             has_air_defence: false,
             revenue_office_upkeep_savings: None,
             occupation_lock: foreign_team.then_some(owner),
+            occupied_from: None,
             construction: None,
             walls_building: false,
             constantinople_walls: false,
@@ -960,6 +962,7 @@ pub fn assert_valid(view: &PlayerView, orders: &[Order]) {
             Order::BreakTreaty { .. }
             | Order::DeclareWar { .. }
             | Order::ProposeTreaty { .. }
+            | Order::ProposeSettlement { .. }
             | Order::RespondToProposal { .. }
             | Order::WithdrawProposal { .. } => {
                 assert!(

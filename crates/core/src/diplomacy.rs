@@ -294,6 +294,9 @@ pub struct PeaceProposal {
     /// Peace only: the teams that have agreed so far, the proposer first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consents: Vec<TeamId>,
+    /// Limited wars (Beta), Peace only: which cities change owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<crate::limited_wars::Settlement>,
     /// Filled in views only: the teams whose answer is still awaited (always empty in the saved
     /// state, where it is derived from the two parties and their consents).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -425,6 +428,12 @@ pub struct DiplomacyState {
     /// The coalition pact against the race leader, if one has formed (rules 97, `pact`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pact: Option<pact::CoalitionPact>,
+    /// Limited wars (Beta): war tolls and conquest points.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::limited_wars::LimitedWars::is_empty"
+    )]
+    pub limited: crate::limited_wars::LimitedWars,
     /// What one player's running deals deliver at the start of the turn, on the copy a view or a
     /// plan works on (`deal_start`). Never set on the game itself, and never saved.
     #[serde(skip)]
@@ -435,6 +444,10 @@ pub struct DiplomacyState {
 pub const WAR_ENDS_OFFERS: &str = "War was declared";
 /// Why an offer ended when the empire it was made to sent its own terms instead (rules 178).
 pub const COUNTERED: &str = "A counter-offer replaced it";
+
+/// Limited wars: a Peace with other terms can't leave occupied cities unsettled.
+const SETTLE_CITIES_FIRST: &str =
+    "While cities are occupied, a Peace offer decides only who owns them";
 
 /// Why an Alliance can't be offered or accepted yet. Clients name the empire.
 pub const NOT_MET: &str = "You haven't met this empire yet: offers need contact first (see one of their units, cities or borders)";
@@ -475,6 +488,7 @@ impl DiplomacyState {
             food_deals: Vec::new(),
             resource_deals: Vec::new(),
             pact: None,
+            limited: Default::default(),
             deal_start: None,
         }
     }
@@ -846,6 +860,7 @@ pub fn is_diplomatic(order: &Order) -> bool {
         order,
         Order::DeclareWar { .. }
             | Order::ProposeTreaty { .. }
+            | Order::ProposeSettlement { .. }
             | Order::RespondToProposal { .. }
             | Order::WithdrawProposal { .. }
             | Order::BreakTreaty { .. }
@@ -869,7 +884,7 @@ fn order_slot(state: &GameState, team: TeamId, order: &Order) -> Result<OrderSlo
     let other = match order {
         Order::DeclareWar { against, .. } => *against,
         Order::BreakTreaty { with, .. } => *with,
-        Order::ProposeTreaty { to, .. } => *to,
+        Order::ProposeTreaty { to, .. } | Order::ProposeSettlement { to, .. } => *to,
         Order::RespondToProposal { proposal, .. } | Order::WithdrawProposal { proposal } => {
             let d = state.diplomacy.as_ref();
             if let Some(call) = d
@@ -1162,6 +1177,16 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
                 );
             }
             check_kind_in(d, r, *kind)?;
+            if *kind == TreatyKind::Peace
+                && crate::limited_wars::enabled(state)
+                && (*gold != 0
+                    || *gold_per_turn != 0
+                    || *food_per_turn != 0
+                    || !resources.is_empty())
+                && !crate::limited_wars::occupations(state, team, other).is_empty()
+            {
+                return Err(SETTLE_CITIES_FIRST.into());
+            }
             if *gold > 0 {
                 afford(state, player, *gold, "This offer")?;
             }
@@ -1183,6 +1208,13 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
                 }
             }
             // Their open offer to us is no bar: ours is a counter-offer and replaces it.
+            if d.proposals.iter().any(|p| p.from == team && p.to == other) {
+                return Err("You already have an open offer with them".into());
+            }
+        }
+        Order::ProposeSettlement { cities, .. } => {
+            check_kind_in(d, r, TreatyKind::Peace)?;
+            crate::limited_wars::check_settlement(state, player, other, cities)?;
             if d.proposals.iter().any(|p| p.from == team && p.to == other) {
                 return Err("You already have an open offer with them".into());
             }
@@ -1220,6 +1252,9 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
             }
             check_kind_in(d, rp, p.kind)?;
             let accept = matches!(order, Order::RespondToProposal { accept: true, .. });
+            if accept && let Some(reason) = crate::limited_wars::stale(state, p, &BTreeSet::new()) {
+                return Err(reason);
+            }
             if accept && p.kind == TreatyKind::Alliance {
                 check_alliance(d, state, p.from, p.to, state.turn, Some(team))?;
             }
@@ -1623,6 +1658,9 @@ pub struct DiplomacyView {
     /// The coalition pact against the race leader (rules 97): standing, or open to start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pact: Option<pact::PactView>,
+    /// Limited wars (Beta): conquest points, weariness and the cities each War could settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<crate::limited_wars::LimitedWarsView>,
     #[serde(default)]
     pub exploration: coalition::ExplorationView,
     /// Public: every betrayal still refusing Alliances, for every team's row.
@@ -1735,6 +1773,7 @@ pub(crate) fn tactical_view(state: &GameState) -> DiplomacyView {
         replies: Vec::new(),
         coalition: None,
         pact: None,
+        limited: None,
         exploration: coalition::ExplorationView {
             native_land: 0,
             borrowed_current: 0,
@@ -1916,6 +1955,7 @@ pub(crate) fn view_detail_with_public(
             replies: Vec::new(),
             coalition: None,
             pact: None,
+            limited: None,
             exploration: if full {
                 coalition::exploration(state, me)
             } else {
@@ -2294,6 +2334,7 @@ pub(crate) fn view_detail_with_public(
             None => coalition::from_state(state),
         },
         pact: pact::view_with_target(state, d, me, public.map(|p| p.pact_target)),
+        limited: crate::limited_wars::view(state, me),
         exploration: if full {
             coalition::exploration(state, me)
         } else {
@@ -2717,6 +2758,71 @@ fn make_peace(d: &mut DiplomacyState, a: TeamId, b: TeamId, turn: u32) -> Vec<Re
     changed
 }
 
+/// Limited wars: a War nobody settled ends by itself. The caller moves the cities.
+pub(crate) fn end_weary_war(
+    d: &mut DiplomacyState,
+    after: &mut GameState,
+    a: TeamId,
+    b: TeamId,
+    turn: u32,
+    events: &mut Vec<Event>,
+) {
+    for relation in make_peace(d, a, b, turn) {
+        clear_breaches(after, a, b);
+        events.push(Event::PeaceEstablished { relation });
+    }
+    for p in std::mem::take(&mut d.proposals) {
+        if pair(p.from, p.to) == pair(a, b) {
+            events.push(Event::ProposalInvalidated {
+                proposal: proposal_for_event(d, p),
+                effective_turn: turn,
+                reason: "The War ended".into(),
+            });
+        } else {
+            d.proposals.push(p);
+        }
+    }
+}
+
+/// Peace between two teams heals the breaches each made in the other's Walls.
+fn clear_breaches(after: &mut GameState, ta: TeamId, tb: TeamId) {
+    let teams: Vec<(PlayerId, TeamId)> = after.players.iter().map(|x| (x.id, x.team)).collect();
+    let team_of = |p: PlayerId| {
+        teams
+            .iter()
+            .find(|(id, _)| *id == p)
+            .map_or(TeamId::BARBARIAN, |(_, t)| *t)
+    };
+    let clear: Vec<crate::types::CityId> = after
+        .cities
+        .values()
+        .filter(|c| {
+            c.walls_breached_by.is_some_and(|by| {
+                let (o, b) = (team_of(c.owner), team_of(by));
+                (o == ta && b == tb) || (o == tb && b == ta)
+            })
+        })
+        .map(|c| c.id)
+        .collect();
+    for id in clear {
+        if let Some(c) = after.cities.get_mut(&id) {
+            c.walls_breached_by = None;
+        }
+    }
+    for pl in &mut after.players {
+        for mem in pl.tile_memory.iter_mut().flatten() {
+            if let Some(cm) = mem.city.as_mut()
+                && cm.walls_breached_by.is_some_and(|by| {
+                    let (o, b) = (team_of(cm.owner), team_of(by));
+                    (o == ta && b == tb) || (o == tb && b == ta)
+                })
+            {
+                cm.walls_breached_by = None;
+            }
+        }
+    }
+}
+
 /// Attach the core's current treaty parties to a report event, without storing a derived list
 /// in the save. For Peace this lets every participant see who the offer would have bound.
 fn proposal_for_event(d: &DiplomacyState, mut p: PeaceProposal) -> PeaceProposal {
@@ -3069,6 +3175,8 @@ fn resolve_boundary_pass(
         .chain(std::iter::once(None))
         .chain(commerce.into_iter().map(Some));
     let mut replaced_leases: Vec<ReplacedExpiringLease> = Vec::new();
+    // Limited wars: the cities this turn's settlements already gave away.
+    let mut promised: BTreeSet<crate::types::CityId> = BTreeSet::new();
     for action in actions {
         let Some((player, team, other, order)) = action else {
             // Defenders join at once and the aggressors' allies are called.
@@ -3107,6 +3215,21 @@ fn resolve_boundary_pass(
                 fund.diplomacy = None;
             }
             continue;
+        };
+        // A settlement is a Peace offer with city terms.
+        let (order, demanded) = match order {
+            Order::ProposeSettlement { to, cities } => (
+                Order::ProposeTreaty {
+                    to,
+                    kind: TreatyKind::Peace,
+                    gold: 0,
+                    gold_per_turn: 0,
+                    food_per_turn: 0,
+                    resources: Vec::new(),
+                },
+                cities,
+            ),
+            order => (order, Vec::new()),
         };
         match order {
             Order::BreakTreaty {
@@ -3269,7 +3392,7 @@ fn resolve_boundary_pass(
                 } else if p.kind == TreatyKind::OpenBorders || p.kind == TreatyKind::Trade {
                     check_kind_in(&d, r, p.kind).err()
                 } else {
-                    None
+                    crate::limited_wars::stale(after, &p, &promised)
                 };
                 // Deals: the payer must still have the Gold, GPT and spare resources after this
                 // turn's purchases. A Peace pays only when it is made, below.
@@ -3325,6 +3448,9 @@ fn resolve_boundary_pass(
                             prior_sales: d.food_deals.len(),
                         });
                     }
+                    if let Some(s) = &p.settlement {
+                        promised.extend(&s.cities);
+                    }
                     let ended = make_peace(&mut d, p.from, p.to, effective_turn);
                     let res_terms = p.resources.clone();
                     let proposer = p.proposer;
@@ -3337,43 +3463,7 @@ fn resolve_boundary_pass(
                     d.food_deals.extend(food_deal);
                     add_deal_resources(&mut d, proposer, player, &res_terms, &mut replaced_leases);
                     for relation in ended {
-                        let (ta, tb) = (relation.a, relation.b);
-                        let teams: Vec<(PlayerId, TeamId)> =
-                            after.players.iter().map(|x| (x.id, x.team)).collect();
-                        let team_of = |p: PlayerId| {
-                            teams
-                                .iter()
-                                .find(|(id, _)| *id == p)
-                                .map_or(TeamId::BARBARIAN, |(_, t)| *t)
-                        };
-                        let clear: Vec<crate::types::CityId> = after
-                            .cities
-                            .values()
-                            .filter(|c| {
-                                c.walls_breached_by.is_some_and(|by| {
-                                    let (o, b) = (team_of(c.owner), team_of(by));
-                                    (o == ta && b == tb) || (o == tb && b == ta)
-                                })
-                            })
-                            .map(|c| c.id)
-                            .collect();
-                        for id in clear {
-                            if let Some(c) = after.cities.get_mut(&id) {
-                                c.walls_breached_by = None;
-                            }
-                        }
-                        for pl in &mut after.players {
-                            for mem in pl.tile_memory.iter_mut().flatten() {
-                                if let Some(cm) = mem.city.as_mut()
-                                    && cm.walls_breached_by.is_some_and(|by| {
-                                        let (o, b) = (team_of(cm.owner), team_of(by));
-                                        (o == ta && b == tb) || (o == tb && b == ta)
-                                    })
-                                {
-                                    cm.walls_breached_by = None;
-                                }
-                            }
-                        }
+                        clear_breaches(after, relation.a, relation.b);
                         events.push(Event::PeaceEstablished { relation });
                     }
                     continue;
@@ -3493,6 +3583,8 @@ fn resolve_boundary_pass(
                     continue;
                 }
                 let version = r.version;
+                let commercial =
+                    gold != 0 || gold_per_turn != 0 || food_per_turn != 0 || !resources.is_empty();
                 if requires_route(kind, gold, gold_per_turn, food_per_turn, &resources) {
                     let fund = funding.as_mut().unwrap_or(after);
                     fund.diplomacy = Some(std::mem::replace(
@@ -3523,8 +3615,28 @@ fn resolve_boundary_pass(
                         reason: COUNTERED.into(),
                     });
                 }
+                let settlement = if kind == TreatyKind::Peace && crate::limited_wars::enabled(after)
+                {
+                    match crate::limited_wars::terms(after, player, other, &demanded) {
+                        Ok(s) if commercial && !s.claims.is_empty() => {
+                            events.push(Event::OrderFailed {
+                                player,
+                                reason: SETTLE_CITIES_FIRST.into(),
+                            });
+                            continue;
+                        }
+                        Ok(s) => Some(s),
+                        Err(reason) => {
+                            events.push(Event::OrderFailed { player, reason });
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 d.next_proposal_id += 1;
                 let p = PeaceProposal {
+                    settlement,
                     explanation: None,
                     id: ProposalId(d.next_proposal_id),
                     kind,
@@ -3617,7 +3729,7 @@ fn resolve_boundary_pass(
             // accept would give, so nobody is shown an offer they cannot take.
             check_alliance(&d, after, p.from, p.to, effective_turn, None).err()
         } else {
-            None
+            crate::limited_wars::stale(after, &p, &promised)
         };
         if let Some(reason) = reason {
             events.push(Event::ProposalInvalidated {
@@ -4548,6 +4660,9 @@ fn close_lapsed_borders(
 }
 
 fn cooldown(d: &mut DiplomacyState, p: &PeaceProposal, turn: u32) {
+    if p.kind == TreatyKind::Peace && crate::limited_wars::counting_down(d, p.from, p.to) {
+        return;
+    }
     let wait = match p.kind {
         TreatyKind::Peace => PEACE_OFFER_COOLDOWN_TURNS,
         TreatyKind::OpenBorders | TreatyKind::Alliance | TreatyKind::Trade => {

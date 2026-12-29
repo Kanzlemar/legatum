@@ -12,6 +12,7 @@ import { withThe } from './resources';
 import { allianceTerms, TREATY_TERMS } from './treaties';
 import { isNoGoldPlayer } from './data';
 import { peaceScope, peaceScopeForAction } from './peaceScope';
+import { settlementTerms } from './limitedWars';
 import type { DiplomaticAction, Order, PeaceProposal, PlayerView, Relation, TeamId, WarCall } from './types';
 
 export const treatyName = (p: Pick<PeaceProposal, 'kind'>) => treatyLabel(p.kind);
@@ -303,9 +304,11 @@ export function offerForecast(p: PeaceProposal, view: PlayerView, accept: Diplom
     const closest = near[0];
     if (closest) lines.push({ tone: 'cost', text: `You can’t attack their ${closest.unit} ${closest.tiles <= 1 ? 'next to' : `${closest.tiles} tiles from`} ${closest.near}${near.length > 1 ? ` (or their ${near.length - 1} other unit${near.length > 2 ? 's' : ''} nearby)` : ''}`, icon: 'unit-spearman' });
   }
+  // Limited wars: the cities come first, they are what this Peace is about.
+  lines.unshift(...settlementTerms(view, p));
   const gold = goldTerm(p, view);
   if (gold.length) lines.push(...gold);
-  else if (!noGold) lines.push({ tone: 'note' as const, text: 'Costs no Gold' });
+  else if (!noGold && !p.settlement) lines.push({ tone: 'note' as const, text: 'Costs no Gold' });
   lines.push({ tone: 'gain', text: `Peace guaranteed through turn ${view.turn + TREATY_TERMS.guaranteeTurns}; after that either side may declare War`, icon: 'fortify' });
   return lines;
 }

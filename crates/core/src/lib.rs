@@ -31,6 +31,7 @@ pub mod improvements;
 pub mod industry;
 pub mod kind_set;
 pub mod landmarks;
+pub mod limited_wars;
 pub mod los;
 pub mod mapgen;
 pub mod missions;
@@ -234,6 +235,8 @@ mod eras_tests;
 mod faction_rules_tests;
 #[cfg(test)]
 mod keshig_tests;
+#[cfg(test)]
+mod limited_wars_tests;
 #[cfg(test)]
 mod modern_era_tests;
 #[cfg(test)]

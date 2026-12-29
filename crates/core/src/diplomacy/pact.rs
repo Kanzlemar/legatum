@@ -73,6 +73,9 @@ pub struct PactView {
     /// The target's army.
     pub target_strength: i32,
     pub launch_percent: i32,
+    /// Limited wars (Beta): the conquest points that made this team the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conquest: Option<i32>,
     /// Why the viewer's team can't join (`None` when it may, or is a member).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_blocked: Option<String>,
@@ -138,6 +141,9 @@ pub fn pact_target(state: &GameState) -> Option<TeamId> {
         });
     if let Some((t, _, _)) = near {
         return Some(*t);
+    }
+    if let Some(t) = crate::limited_wars::conquest_target(state) {
+        return Some(t);
     }
     // Scores in hundredths of a VP on a 10-VP race: targets are 10 per seat, so exact.
     let mut scored: Vec<(u32, TeamId)> = teams
@@ -412,6 +418,11 @@ pub fn check_pledge(
     if against == team || !state.team_alive(against) {
         return Err("No such rival".into());
     }
+    if pact_target(state) != Some(against) && crate::limited_wars::enabled(state) {
+        return Err(format!(
+            "A coalition forms only against a conqueror, a leader {PACT_LEAD} VP ahead or near victory"
+        ));
+    }
     if pact_target(state) != Some(against) {
         return Err(format!(
             "A coalition forms only against a leader {PACT_LEAD} VP ahead or near victory"
@@ -625,6 +636,8 @@ pub(crate) fn view_with_target(
         strength: strength_of(state, pact.target, standing.into_iter()),
         target_strength: team_army(state, pact.target),
         launch_percent: LAUNCH_PERCENT,
+        conquest: (crate::limited_wars::conquest_target(state) == Some(pact.target))
+            .then(|| crate::limited_wars::conquest_points(state, pact.target)),
         join_blocked,
         parts,
     })

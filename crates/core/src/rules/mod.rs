@@ -603,7 +603,11 @@ pub fn resolve_turn(
     }
     // 11. Scoring, then diplomacy (so an eliminated team or ended game cannot activate treaties,
     // and coalition dissolution sees final VP standings).
-    scoring::update_with_capture_snapshot(&mut s, &mut events, &capture_vp);
+    // Limited wars settle first: a treaty moves cities, so victory is judged once, below.
+    let limited = crate::limited_wars::enabled(&s);
+    if !limited {
+        scoring::update_with_capture_snapshot(&mut s, &mut events, &capture_vp);
+    }
     let had_resource_deals = s
         .diplomacy
         .as_ref()
@@ -622,6 +626,10 @@ pub fn resolve_turn(
     };
     let sight_before = sight_shares(&s);
     crate::diplomacy::resolve_boundary(state, &mut s, &orders, pre_sale.as_ref(), &mut events);
+    let settled = crate::limited_wars::settle(state, &mut s, &mut events);
+    if limited {
+        scoring::update_with_capture_snapshot(&mut s, &mut events, &capture_vp);
+    }
     if had_resource_deals
         || s.diplomacy
             .as_ref()
@@ -640,7 +648,7 @@ pub fn resolve_turn(
     // update_explored records borrowed tiles without awarding native exploration credit.
     let need_seen_end = units::has_sleeping_units(&s);
     let public_end_dirty =
-        had_city_buys || raze_outcome.ticked || raze_outcome.destroyed || walls_changed;
+        had_city_buys || raze_outcome.ticked || raze_outcome.destroyed || walls_changed || settled;
     let sight_changed = sight_before != sight_shares(&s);
     let seen_end = if public_end_dirty || sight_changed {
         let seen = visibility::update_explored_and_seen_incremental(

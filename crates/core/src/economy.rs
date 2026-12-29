@@ -944,7 +944,9 @@ fn yields_base<const FULL: bool, const NEED_WORKED: bool>(
         return y.y;
     }
     if crate::provinces::is_unannexed_outpost(state, city) {
-        if city.disposition == crate::provinces::CityDisposition::Pending {
+        if crate::limited_wars::is_occupied(state, city) {
+            y.note("Occupied: it pays nobody until Peace settles who owns it");
+        } else if city.disposition == crate::provinces::CityDisposition::Pending {
             y.note("Awaiting conquest disposition: choose Annex, Occupy, or Raze");
         } else {
             y.note("Occupied outpost: zero yields (resource & road outpost only)");
@@ -1828,6 +1830,15 @@ fn base_player_income_inner(
             ),
             -interest_cut,
         );
+    }
+    if !data::no_gold_rules(
+        state.setup.rule_experiments.faction_rules_off,
+        state.player(p).faction,
+    ) {
+        let cut = crate::limited_wars::gold_cut(state, p, cities.gold);
+        if cut > 0 {
+            gold.add("War weariness", -cut);
+        }
     }
     let treaties = treaty_upkeep(state, p);
     let feed_camps = warband_feed_camps(state, p);
@@ -2990,6 +3001,12 @@ pub(crate) fn buy_check_cached<R: Reason>(
             R::word(|| format!("{} is resisting occupation", city.name)),
         ));
     }
+    if crate::limited_wars::is_occupied(state, city) {
+        return Some((
+            BuyBlock::Resistance,
+            R::word(|| crate::limited_wars::occupied_refusal(&city.name)),
+        ));
+    }
     if crate::provinces::is_occupied_outpost(state, city) {
         return Some((
             BuyBlock::Resistance,
@@ -3240,7 +3257,11 @@ impl ProductionCheckEnv for CoreProductionEnv<'_> {
         &self.city.name
     }
     fn disposition(&self) -> crate::provinces::CityDisposition {
-        self.city.disposition
+        if crate::limited_wars::is_occupied(self.state, self.city) {
+            crate::provinces::CityDisposition::Occupied
+        } else {
+            self.city.disposition
+        }
     }
     fn population(&self) -> i32 {
         self.city.population
@@ -3637,6 +3658,11 @@ pub fn production_item_check<R: Reason>(
     let rules = env.rules();
     let faction = env.faction();
     let era = env.era();
+    if rules.limited_wars && env.disposition() == crate::provinces::CityDisposition::Occupied {
+        return Some(R::word(|| {
+            crate::limited_wars::occupied_refusal(env.city_name())
+        }));
+    }
     if rules.provinces && env.disposition() == crate::provinces::CityDisposition::Occupied {
         return Some(R::word(|| {
             format!(

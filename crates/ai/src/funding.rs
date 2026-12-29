@@ -602,6 +602,7 @@ mod tests {
         let partner = TeamId(1);
         let proposal_id = ProposalId(42);
         view.diplomacy.proposals.push(PeaceProposal {
+            settlement: None,
             explanation: None,
             id: proposal_id,
             kind: TreatyKind::Alliance,

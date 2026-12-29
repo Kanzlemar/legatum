@@ -632,6 +632,17 @@ impl Planner<'_> {
     pub(crate) fn coalition_pledge(&self) -> Option<Order> {
         let v = self.view();
         let pact = v.diplomacy.pact.as_ref()?;
+        // Limited wars: a neighbour of a conqueror knows who is next, at every difficulty.
+        if pact.conquest.is_some()
+            && !pact.members.contains(&v.team)
+            && pact.join_blocked.is_none()
+            && self.helper_reach_percent(v.team, pact.target) > 0
+        {
+            return Some(Order::Coalition {
+                against: pact.target,
+                join: true,
+            });
+        }
         if self.difficulty != AiDifficulty::Hard
             || pact.members.contains(&v.team)
             || pact.join_blocked.is_some()

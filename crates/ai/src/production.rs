@@ -1426,7 +1426,7 @@ impl Planner<'_> {
         }
         for (ci, c) in cities {
             let d = c.detail.as_ref().expect("own city detail");
-            if self.view().rule_experiments.provinces
+            if self.view().rule_experiments.outposts()
                 && d.disposition != legatum_core::CityDisposition::Annexed
             {
                 continue;
@@ -2704,7 +2704,7 @@ impl Planner<'_> {
         let mut active_raze_cities = Vec::new();
         for (i, city) in self.ctx.own_cities.iter().enumerate() {
             let Some(detail) = &city.detail else { continue };
-            if self.view().rule_experiments.provinces
+            if self.view().rule_experiments.outposts()
                 && detail.disposition != legatum_core::CityDisposition::Annexed
             {
                 continue;
