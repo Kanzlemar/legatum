@@ -30,6 +30,9 @@ impl Planner<'_> {
     }
 
     fn goal_chain(&self, city: &CityView, item: ProductionItem) -> GoalNeed {
+        if self.mission_closed(city.id, item) {
+            return GoalNeed::Wait;
+        }
         let d = city.detail.as_ref().expect("own city");
         if let ProductionItem::Building { building: b } = item
             && data::has_building(&d.buildings, b)

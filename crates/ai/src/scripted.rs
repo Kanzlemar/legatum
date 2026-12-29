@@ -2076,6 +2076,8 @@ pub(crate) struct Planner<'a> {
         RefCell<BTreeMap<legatum_core::CityId, Option<crate::plan::CampaignOutlook>>>,
     /// Read through `work_plan()`: many planners never ask for it.
     pub(crate) work_plan: std::cell::OnceCell<Option<crate::investment::WorkPlan>>,
+    /// Projected mission state after `choose_missions` queues a stop or move; `None` otherwise.
+    pub(crate) projected_missions: Option<legatum_core::missions::ProjectedMissions>,
     /// `ctx.threat` as the planner was built, once `prepare_hard_defense` has replaced it: the
     /// Great Work plan is made from these scores.
     pub(crate) first_threat: Option<Vec<i32>>,
@@ -2299,6 +2301,7 @@ impl<'a> Planner<'a> {
             ctx,
             opponents: None,
             work_plan: Default::default(),
+            projected_missions: None,
             first_threat: None,
             difficulty: AiDifficulty::Normal,
             strategy: None,

@@ -1432,13 +1432,17 @@ impl Planner<'_> {
                 continue;
             }
             let defend_city = self.defend_controls_production(c.id);
-            let abandon_wonder = !defend_city
-                && d.producing.is_some_and(data::is_great_work_item)
-                && !self.work_plan().is_some_and(|plan| {
-                    plan.host == c.id && matches!(d.producing,
-                        Some(ProductionItem::Building { building } | ProductionItem::Wonder { building, .. })
-                        if building == plan.building)
-                });
+            let closed_build = d
+                .producing
+                .is_some_and(|item| self.mission_closed(c.id, item));
+            let abandon_wonder = closed_build
+                || (!defend_city
+                    && d.producing.is_some_and(data::is_great_work_item)
+                    && !self.work_plan().is_some_and(|plan| {
+                        plan.host == c.id && matches!(d.producing,
+                            Some(ProductionItem::Building { building } | ProductionItem::Wonder { building, .. })
+                            if building == plan.building)
+                    }));
             let reconsider = !defend_city
                 && self.decisions.modernization_value > 0
                 && matches!(d.producing, Some(ProductionItem::Unit { unit }) if composition::is_combat(unit))
@@ -4163,6 +4167,10 @@ impl Planner<'_> {
                 opt.item,
             ) {
                 self.record_option_gate(opt.item, "faction or era availability");
+                continue;
+            }
+            if self.mission_closed(c.id, opt.item) {
+                self.record_option_gate(opt.item, "closed by this turn's mission change");
                 continue;
             }
             if matches!(opt.item, ProductionItem::Project { .. }) {
@@ -7399,6 +7407,7 @@ impl Planner<'_> {
                 }
                 if let Some(option) = detail.options.iter().find(|option| {
                     data::is_great_work_item(option.item)
+                        && !self.mission_closed(city.id, option.item)
                         && (work_wins || self.work_plan().is_some_and(|plan| {
                             plan.host == city.id && matches!(option.item,
                                 ProductionItem::Wonder { building, .. } | ProductionItem::Building { building }
@@ -7491,6 +7500,7 @@ impl Planner<'_> {
                 }
                 if let Some((item, cost)) = detail.options.iter()
                     .filter(|o| matches!(o.item, ProductionItem::Wonder { building: b, .. } if b == building)
+                        && !self.mission_closed(city, o.item)
                         && o.turns > 1 && o.buy_block.is_none())
                     .filter_map(|o| o.buy_cost.map(|cost| (o, cost)))
                     .filter(|(_, cost)| self.gold_left - *cost >= reserve)
@@ -7540,6 +7550,7 @@ impl Planner<'_> {
                     if matches!(opt.item, ProductionItem::Unit { unit } if unit != UnitKind::Settler)
                         || opt.turns <= 1
                         || legatum_core::data::is_great_work_item(opt.item)
+                        || self.mission_closed(c.id, opt.item)
                         || (matches!(
                             opt.item,
                             ProductionItem::Building {

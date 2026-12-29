@@ -973,6 +973,7 @@ impl<'a> Planner<'a> {
                         building,
                         BuildingKind::WallsOfConstantinople | BuildingKind::UpgradeWalls
                     ) || o.buy_block.is_some()
+                        || self.mission_closed(city.id, o.item)
                     {
                         return None;
                     }

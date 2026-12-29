@@ -232,6 +232,26 @@ impl Planner<'_> {
             && !self.view().missions.is_empty()
     }
 
+    /// Whether this turn's queued mission stop or move closed `item` in `city`.
+    pub(crate) fn mission_closed(&self, city: CityId, item: Item) -> bool {
+        let Some(projected) = self.projected_missions.as_ref() else {
+            return false;
+        };
+        let (Item::Building { building } | Item::Wonder { building, .. }) = item else {
+            return false;
+        };
+        if data::is_great_work(building) {
+            !projected.wonder_allowed(city, building)
+        } else if matches!(
+            building,
+            B::YamRelayStation | B::ImperialDiwan | B::WallsOfConstantinople
+        ) {
+            !projected.great_deed_allowed()
+        } else {
+            false
+        }
+    }
+
     // Keep just one candidate for the existing founder and combat advisers.
     // Once a veteran qualifies, leave the rest of the army to its other jobs.
     pub(crate) fn colonia_student(&self) -> Option<legatum_core::UnitId> {
@@ -1010,6 +1030,20 @@ impl Planner<'_> {
                 route: s.route,
                 city,
             });
+        }
+        if stop.is_some() || moved.is_some() {
+            let mut projected = missions::ProjectedMissions::from_view(v, self.faction);
+            for order in &self.orders {
+                if let Order::PursueMission {
+                    chapter,
+                    route,
+                    city,
+                } = *order
+                {
+                    projected.apply_order(chapter, route, city, |_, _| true);
+                }
+            }
+            self.projected_missions = Some(projected);
         }
         if self.mission_need(|d| matches!(d, Deed::Treasury(_))) > 0 {
             self.age_card_savings = v.economy.gold;

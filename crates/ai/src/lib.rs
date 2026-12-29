@@ -147,6 +147,8 @@ mod hollow_tests;
 #[cfg(test)]
 mod intel_tests;
 #[cfg(test)]
+mod mission_production_tests;
+#[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
 mod reaim_tests;

@@ -558,6 +558,9 @@ impl Planner<'_> {
                 continue;
             }
             for opt in &d.options {
+                if self.mission_closed(c.id, opt.item) {
+                    continue;
+                }
                 // An investment must not become a second defensive buying path that bypasses
                 // the emergency forecast.
                 if self.ctx.threat[ci] > self.local_defense(c) {
