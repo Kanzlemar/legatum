@@ -660,9 +660,8 @@ fn existing_cover_changes_both_directions_and_leaves_city_assault_unchanged() {
     let enemy = PlayerId(1);
 
     // --- A: 0 Iron / 2 Steel on force of 6 where 4 already have built-in Siege (Riflemen) ---
-    // Using Riflemen (built-in Siege, 0 Steel used; Munitions does not touch Steel) or pre-owned
-    // Siege units with 4 extra Forges: built-in Riflemen keep the exact 0 Iron / 2 Steel balance!
-    // Wait: Riflemen need Munitions (Niter + Coal), which does NOT consume Steel or Iron.
+    // Riflemen have built-in Siege and use Munitions (Niter + Coal), consuming neither Iron nor
+    // Steel, so adding four Riflemen preserves the exact 0 Iron / 2 Steel balance.
     {
         let (mut state, me_cap, enemy_city) = new_six_civ_state(BASE_SEED, me, enemy, true, true);
         configure_industry_iron_and_steel(&mut state, me, me_cap, 0, 2);
@@ -1366,16 +1365,18 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
         }
     }
 
-    // --- Sub-case D: Full ScriptedBrain::order_diagnosis pipeline (non-vacuous) ---
+    // --- Sub-case D: Full ScriptedBrain::order_diagnosis pipeline (plain Hard, search off) ---
     // Explicitly distinguishes direct `Planner` pass calls (Sub-cases A-C) from the full
-    // `ScriptedBrain::order_diagnosis` pipeline on the exact same `BASE_SEED = 1_531_001`:
-    //   D1) Minimal 2-Spearman border force: asserts the exact live strategic-plan refusal
+    // plain scripted Hard `ScriptedBrain::order_diagnosis` pipeline (`search: None`, not
+    // `SearchConfig::live_hard()`) on the exact same `BASE_SEED = 1_531_001`:
+    //   D1) Minimal 2-Spearman border force: asserts the exact plain-Hard strategic-plan refusal
     //       (`CampaignEnd::PlanChanged` -> 0 Siege proposed).
-    //   D2) Full 6-Pikeman war force on a 3-city empire (`2 Iron / 1 Steel`, unseeded fresh
-    //       `ScriptedBrain`): requires BOTH `UpgradeSiege` orders in `trace.proposed`, EXACTLY ONE
-    //       rejected at stage `"budget"`, and the OTHER surviving in the final executed batch.
+    //   D2) 5-unit assault force (3 supplied Riflemen + 2 uncovered Pikemen) on a 3-city empire
+    //       (`2 Iron / 1 Steel`, fresh unseeded plain-Hard `ScriptedBrain`, search off): requires
+    //       BOTH `UpgradeSiege` orders in `trace.proposed`, EXACTLY ONE rejected at stage
+    //       `"budget"`, and the OTHER surviving in the final executed batch.
     {
-        // D1: 2-Spearman minimal border force -> live strategic planner refuses the campaign.
+        // D1: 2-Spearman minimal border force -> plain scripted Hard (search off) refuses the campaign.
         let (mut state, me_cap, enemy_city) = new_six_civ_state(BASE_SEED, me, enemy, true, true);
         configure_industry_iron_and_steel(&mut state, me, me_cap, 2, 1);
         let _force = spawn_frontline_spearmen(&mut state, me, 2);
@@ -1395,7 +1396,7 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
         assert_eq!(trace.executed, orders);
         assert!(
             siege_order_units(&trace.proposed).is_empty(),
-            "D1: live plan drops the 2-Spearman campaign before Siege buys"
+            "D1: plain scripted Hard (search off) drops the 2-Spearman campaign before Siege buys"
         );
         assert!(brain.campaigns.active.is_none());
         assert!(
@@ -1412,13 +1413,15 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
     {
         // D2: Real 5-unit assault force (3 supplied Riflemen with built-in Siege + 2 uncovered
         // Pikemen) on the exact same unconditioned `BASE_SEED = 1_531_001` with `2 Iron / 1 Steel`
-        // and a fresh unseeded `ScriptedBrain`.
-        // `enemy` leads with 3 developed cities (pop-12 walled capital at (12, 8) + Iron deposit)
-        // while `me` stages at col 10 (distance 2). `Rifling` is omitted so Pikemen do not have a
-        // built-in-Siege refit (`wall_proof_refits` is empty). Raw Iron=2 over-promises cover for
-        // both uncovered Pikemen (`3 real + 2 planned = 5 == wanted`), driving the fresh
-        // `ScriptedBrain` to choose `Campaign`, propose BOTH `UpgradeSiege` orders in
-        // `trace.proposed`, drop EXACTLY ONE at stage `"budget"`, and execute the OTHER.
+        // and a fresh unseeded plain scripted Hard `ScriptedBrain` (`search: None`).
+        // `enemy` leads with 3 developed cities (damaged pop-8 walled capital at (12, 8) with 25 HP,
+        // Great Library, and Iron/Oil deposits, plus two pop-10 rear cities) while `me` stages at
+        // col 10 (distance 2). `Rifling` is omitted so Pikemen do not have a built-in-Siege refit
+        // (`wall_proof_refits` is empty). Under the resulting `Campaign` plan, `plan_siege_buys`
+        // reads raw Iron=2 and proposes BOTH `UpgradeSiege` orders in `trace.proposed`, stage
+        // `"budget"` drops EXACTLY ONE, and the OTHER survives in the final executed batch.
+        // Note: this exercises the purchase over-commitment on the full plain-Hard pipeline and
+        // does not claim that the forecast Iron/Steel mismatch caused `Campaign` to be chosen.
         let (mut state, me_cap, enemy_city) = new_six_civ_state(BASE_SEED, me, enemy, true, true);
         let shared_techs = [
             TechId::BronzeWorking,
@@ -1561,7 +1564,7 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
         assert_eq!(
             brain.campaigns.active.as_ref().map(|c| c.target),
             Some(enemy_city),
-            "D2: fresh ScriptedBrain must commit to the live campaign against enemy_city"
+            "D2: fresh plain scripted Hard (search off) must commit to the campaign against enemy_city"
         );
 
         assert_eq!(
