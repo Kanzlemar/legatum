@@ -242,7 +242,7 @@ fn a_city_byzantium_buys_is_taken() {
     assert_eq!(r.counts, [1]);
 }
 
-/// A level 2 veteran is enough here (level 3 without missions), only while the mission is under
+/// A level 2 veteran is enough here, only while the mission is under
 /// way, and even one waiting on the spot cannot finish it on the turn it begins.
 #[test]
 fn a_level_two_veteran_founds_the_colonia_and_not_on_the_turn_it_begins() {
@@ -260,8 +260,7 @@ fn a_level_two_veteran_founds_the_colonia_and_not_on_the_turn_it_begins() {
     let c = s.cities.get_mut(&host).unwrap();
     (c.walls_level, c.walls_upgrades) = (1, 1);
     let id = crate::game::spawn_unit(&mut s, P0, UnitKind::Spearman, at(8, 14));
-    s.units.get_mut(&id).unwrap().xp =
-        rules::promotion::threshold(goals::MISSION_COLONIA_LEVEL).unwrap();
+    s.units.get_mut(&id).unwrap().xp = rules::promotion::threshold(goals::COLONIA_LEVEL).unwrap();
     assert!(goals::colonia_site(&s, P0, at(8, 14)));
     assert!(!goals::founds_colonia(&s, &s.units[&id]), "no mission yet");
     crate::visibility::update_explored(&mut s);
@@ -281,8 +280,63 @@ fn a_level_two_veteran_founds_the_colonia_and_not_on_the_turn_it_begins() {
 
     begin(&mut s, x, host);
     assert!(goals::founds_colonia(&s, &s.units[&id]));
-    s.setup.rule_experiments.missions = false;
-    assert!(!goals::founds_colonia(&s, &s.units[&id]));
+}
+
+#[test]
+fn muster_counts_each_unit_in_its_era_and_keeps_earlier_credit() {
+    let (mut s, _, town) = game();
+    s.cities.get_mut(&town).unwrap().population = 5;
+    let (mut r, m) = hand_made(&s, town, &[MELEE]);
+    let old = trained(town, UnitKind::Spearman);
+    let current = trained(town, UnitKind::Phalangite);
+    let enter = |player| Event::EraEntered {
+        player,
+        era: 2,
+        first: false,
+    };
+    s.player_mut(P0).techs.extend(crate::eras::era_techs(0));
+    assert_eq!(s.era_of(P0), 1);
+    // A purchase, then a free technology, then production of the same kind.
+    let events = [old.clone(), enter(P0), old.clone(), enter(P1)];
+    count(&s, P0, &mut r, &m, &events);
+    assert_eq!(r.counts[0], 1);
+    // No technology or Iron. Do not recommend another Spearman.
+    assert_eq!(auto::next_item(&s, P0, &r, &m, None, &[]), None);
+    count(&s, P0, &mut r, &m, &[old]);
+    assert_eq!(r.counts[0], 1);
+    count(&s, P0, &mut r, &m, &[current]);
+    assert_eq!(r.counts[0], 2);
+    assert!(qualifies_for_muster(UnitKind::Pikeman, UnitClass::Melee, 1));
+    assert!(!qualifies_for_muster(
+        UnitKind::Horseman,
+        UnitClass::Mounted,
+        7
+    ));
+    assert!(qualifies_for_muster(
+        UnitKind::AutonomousArmour,
+        UnitClass::Mounted,
+        8
+    ));
+}
+
+#[test]
+fn muster_hint_uses_the_games_unlock_and_materials() {
+    let (mut s, _, town) = game();
+    let (_, m) = hand_made(&s, town, &[MELEE]);
+    for era in 0..3 {
+        s.player_mut(P0).techs.extend(crate::eras::era_techs(era));
+    }
+    for (industry, unlock) in [(false, TechId::Gunpowder), (true, TechId::PikeAndShot)] {
+        s.setup.rule_experiments.industry = industry;
+        s.player_mut(P0).techs.remove(&unlock);
+        let (index, hint) = text::muster(&s, P0, &m).unwrap();
+        assert_eq!(index, 0);
+        assert!(
+            hint.contains(data::tech_name_in(s.setup.rule_experiments, unlock)),
+            "{hint}"
+        );
+        assert!(hint.contains("Niter"), "{hint}");
+    }
 }
 
 #[test]

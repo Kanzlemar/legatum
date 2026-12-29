@@ -115,7 +115,6 @@ fn a_cut_import_advises_no_soldier_that_needs_it() {
         (Faction::Athens, 1),
         (Faction::India, 2),
     ]);
-    s.setup.rule_experiments.missions = true;
     s.setup.deals = true;
     peace(&mut s);
     let war = [s.team_of(P0), s.team_of(P2)];
@@ -136,6 +135,7 @@ fn a_cut_import_advises_no_soldier_that_needs_it() {
             TechId::IronWorking,
             TechId::Mathematics,
         ];
+        s.player_mut(p).techs.extend(crate::eras::era_techs(0));
         s.player_mut(p).techs.extend(techs);
     }
     s.map.get_mut(at(15, 6)).unwrap().resource = Some(Resource::Iron);
@@ -158,7 +158,8 @@ fn a_cut_import_advises_no_soldier_that_needs_it() {
             .find(|m| (m.chapter, m.route) == (x.chapter, x.route))
             .and_then(|m| m.cities.iter().find(|c| c.city == town)?.next);
         let Some(item @ ProductionItem::Unit { unit }) = next else {
-            panic!("{next:?}")
+            assert!(next.is_none());
+            return None;
         };
         let order = Order::SetProduction { city: town, item };
         assert!(rules::validate_orders(s, P0, &[order]).is_empty());
@@ -383,27 +384,6 @@ fn a_project_counts_only_the_turns_it_ran() {
     assert_ne!(s.cities[&town].producing, Some(food));
 }
 
-/// Beside what a mission does, a game without missions must not notice this module at all.
-#[test]
-fn a_game_without_missions_ignores_mission_records() {
-    let (mut s, _, town) = human(Faction::Rome);
-    s.setup.rule_experiments.missions = false;
-    s.player_mut(P0).missions.clear();
-    let c = s.cities.get_mut(&town).unwrap();
-    c.production_queue = vec![SPEARMAN, GRANARY, SPEARMAN];
-    for _ in 0..12 {
-        assert!(player_view(&s, P0).missions.is_empty());
-        assert_eq!(
-            validate_orders(&s, P0, &pursue(slot(1, 1), Some(town))).len(),
-            1
-        );
-        s = play(&s, vec![]);
-        assert!(s.player(P0).missions.is_empty());
-    }
-    let json = serde_json::to_value(&s).unwrap();
-    assert!(json["players"][0].get("missions").is_none());
-}
-
 #[test]
 fn the_factory_points_to_a_later_mission_only_while_the_town_fits() {
     let (mut s, _, town) = human(Faction::Russia);
@@ -482,5 +462,27 @@ fn building_prizes_used_in_later_chapters() {
             }
         }
     }
-    assert_eq!(links, 31, "recheck the prize links when editing a tree");
+    assert_eq!(links, 32, "recheck the prize links when editing a tree");
+}
+
+#[test]
+fn buying_an_old_unit_remains_legal_but_no_longer_advances_muster() {
+    let (mut s, _, town) = human(Faction::Rome);
+    let x = named(Faction::Rome, "Give land to the poor");
+    s.cities.get_mut(&town).unwrap().population = 4;
+    s.player_mut(P0).gold = 2000;
+    begin(&mut s, x, town);
+    let purchase = |s: &GameState| {
+        let next = play(
+            s,
+            vec![Order::BuyItem {
+                city: town,
+                item: SPEARMAN,
+            }],
+        );
+        record(&next, P0, x).unwrap().counts[1]
+    };
+    assert_eq!(purchase(&s), 1);
+    s.player_mut(P0).techs.extend(crate::eras::era_techs(0));
+    assert_eq!(purchase(&s), 0);
 }

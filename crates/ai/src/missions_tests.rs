@@ -22,7 +22,6 @@ fn fixture(test: fn(Deed) -> bool) -> PlayerView {
         .unit(1, ME, UnitKind::Archer, off(3, 3))
         .unit(2, ME, UnitKind::Spearman, off(6, 3))
         .build();
-    v.rule_experiments.missions = true;
     v.players[0].faction_goal_done = false;
     v.diplomacy.legacy = false;
     v.diplomacy.deals = true;
@@ -38,6 +37,7 @@ fn fixture(test: fn(Deed) -> bool) -> PlayerView {
         since: Some(12),
         prize_given: false,
         prize_use: None,
+        muster: None,
         deeds: s
             .mission(f)
             .deeds
@@ -98,7 +98,7 @@ fn choose_one_city_only_and_ignore_the_disabled_tree() {
             ..
         }]
     ));
-    v.rule_experiments.missions = false;
+    v.missions.clear();
     assert!(!hard(&v).plays_missions());
 }
 
@@ -245,6 +245,15 @@ fn muster_trains_what_is_missing_and_lets_the_units_leave() {
     assert!(
         matches!(build(&v),Some(Item::Unit{unit}) if data::unit_class(unit)==Some(UnitClass::Ranged))
     );
+    let mut late = v.clone();
+    late.players.iter_mut().find(|p| p.id == ME).unwrap().era = 9;
+    late.cities[0]
+        .detail
+        .as_mut()
+        .unwrap()
+        .options
+        .retain(|o| !matches!(o.item, Item::Unit { unit } if data::unit_era_tier(unit) >= 8));
+    assert_eq!(build(&late), None, "obsolete options cannot advance Muster");
     // The units need not stay: nobody is called back to the city.
     let mut p = hard(&v);
     p.mission_troops(&[&v.units[0], &v.units[1]]);
@@ -306,7 +315,7 @@ fn peace_partners_gifts_and_savings() {
     let v = fixture(|d| matches!(d, Deed::Treasury(_)));
     let mut p = hard(&v);
     p.choose_missions();
-    assert_eq!(p.age_card_savings, v.economy.gold);
+    assert_eq!(p.mission_savings, v.economy.gold);
     assert_eq!(p.allocation.gold_floor, v.economy.gold);
 }
 
@@ -382,7 +391,7 @@ fn raid_makes_even_a_full_health_farm_pillage_worthwhile() {
     let mut full = hard(&v);
     full.plan_military();
     assert!(full.orders.contains(&Order::Pillage { unit: UnitId(2) }));
-    v.rule_experiments.missions = false;
+    v.missions.clear();
     let mut p = hard(&v);
     p.pillage_standing(&[&v.units[1]]);
     assert!(p.orders.is_empty());
@@ -653,6 +662,7 @@ fn the_first_of_a_pair_is_worth_more_than_a_leftover() {
         since: None,
         prize_given: true,
         prize_use: None,
+        muster: None,
         deeds: vec![],
         stand_in: None,
         next: None,
@@ -756,12 +766,11 @@ fn a_wonder_is_only_ever_the_work_of_a_mission() {
         build(&v),
         Some(Item::Wonder { .. } | Item::Building { .. })
     ));
-    assert_eq!(p.missing_great_work(), 1);
+    assert!(commission(&v).is_some());
     // The mission's own VP is all it pays: standing, it is worth nothing to take.
     v.missions[0].status = Status::Available;
-    let p = hard(&v);
-    assert!(p.work_plan().is_none());
-    assert_eq!(p.missing_great_work(), 0);
+    assert!(hard(&v).work_plan().is_none());
+    assert!(commission(&v).is_none());
 }
 
 #[test]
@@ -839,7 +848,7 @@ fn colonia_saves_one_student_before_the_mission_starts_and_rests_him() {
             .iter()
             .any(|o| matches!(o,Order::MoveUnit{unit,..} if *unit==v.units[1].id))
     );
-    v.units[1].level = legatum_core::goals::MISSION_COLONIA_LEVEL;
+    v.units[1].level = legatum_core::goals::COLONIA_LEVEL;
     assert_eq!(hard(&v).colonia_student(), None);
 }
 

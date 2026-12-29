@@ -170,7 +170,7 @@
     },
     {
      "k": "p",
-     "t": "**Open Borders** let each side’s units enter the other’s land at Peace. They share no sight. Either side can close them for free, and they also end if the two go to War or sign an Alliance. Units left inside may stay, but can’t attack, heal or fortify there. A closed country (Sakoku) never opens its borders."
+     "t": "**Open Borders** let each side’s units enter the other’s land at Peace. They share no sight. Either side can close them for free, and they also end if the two go to War or sign an Alliance. Units left inside may stay, but can’t attack, heal or fortify there."
     },
     {
      "k": "p",
@@ -276,7 +276,7 @@
     },
     {
      "k": "p",
-     "t": "From the planning turn after capture, open a city you hold but did not found, other than an original capital (original capitals cannot be razed), and tap Raze this city. While Raze is on, growth is paused and the city loses 1 population each turn after combat and ownership changes. You gain 10 Gold per population removed (0 for the Inca), and the city is destroyed at 0 population, which releases its tiles. Stop razing stops further losses without restoring lost population; recapturing the city clears Raze and cancels that turn’s loss and Gold payout. World wonders, an Imperial Diwan and a Yam Relay Station in the city are destroyed when it reaches 0 population, along with any VP they give. Anyone who can see the city sees its razing countdown. The Celts instead burn cities automatically on capture for a stronger sack, except original capitals and cities they founded."
+     "t": "From the planning turn after capture, open a city you hold but did not found, other than an original capital (original capitals cannot be razed), and tap Raze this city. While Raze is on, growth is paused and the city loses 1 population each turn after combat and ownership changes. You gain 10 Gold per population removed (0 for the Inca), and the city is destroyed at 0 population, which releases its tiles. Stop razing stops further losses without restoring lost population; recapturing the city clears Raze and cancels that turn’s loss and Gold payout. World wonders, an Imperial Diwan and a Yam Relay Station in the city are destroyed when it reaches 0 population. You lose the VP for any mission that requires you to keep that city. Anyone who can see the city sees its razing countdown. The Celts instead burn cities automatically on capture for a stronger sack, except original capitals and cities they founded."
     },
     {
      "k": "h",
@@ -288,7 +288,7 @@
     },
     {
      "k": "p",
-     "t": "Egypt uses its own Food for construction before sharing. Imported Food cannot build anything. While Egypt builds the Royal Tomb or the Inca pay Tribute in Food, their cities stop sharing Food."
+     "t": "Egypt uses its own Food for construction before sharing. Imported Food cannot build anything. While Egypt builds the Royal Tomb, its cities stop sharing Food."
     },
     {
      "k": "p",
@@ -524,7 +524,7 @@
     },
     {
      "k": "p",
-     "t": "**Steel, Munitions and Machines.** Each working **Forge** (or Germany’s Ruhr Foundry, 180 Production at population 3) converts **1 Iron → 1 Steel**, and keeps making Steel when upgraded to a Factory. Steel equips Siege, Crossbowmen, Knights, Arquebusiers, Cuirassiers, Field Cannons, Cavalry, Howitzers and Artillery. Steam Power adds +2 Iron supply from each improved Iron deposit (+4 for Germany). At Industrialization, a **Munitions Works** (200 Production, population 4) converts **1 Niter + 1 Coal → 1 Munitions** on demand for Riflemen, Trench Infantry, Infantry and Rocket Artillery. A **Factory** needs no Coal. Once you know Combustion, it converts **1 Steel + 1 Oil → 1 Machines** on demand. Armour, Mechanised Infantry, Hunter-Killers and aircraft each use 1 Machines supply and need a working Factory in the city that builds or buys them. Future Autonomous Armour and Stealth aircraft also use 1 Silicon."
+     "t": "**Steel, Munitions and Machines.** Each working **Forge** (or Germany’s Ruhr Foundry, 180 Production at population 3) converts **1 Iron → 1 Steel**, and keeps making Steel when upgraded to a Factory. Steel equips Siege, Crossbowmen, Knights, Arquebusiers, Cuirassiers, Field Cannons, Cavalry, Howitzers and Artillery. Steam Power adds +2 Iron supply from each improved Iron deposit (+4 for Germany). At Industrialization, a **Munitions Works** (200 Production, population 4) converts **1 Niter + 1 Coal → 1 Munitions** on demand for Riflemen, Trench Infantry, Infantry and Rocket Artillery. A **Factory** needs no Coal. Once you know Combustion, it converts **1 Steel + 1 Oil → 1 Machines** on demand. Armour, Mechanised Infantry, Hunter-Killers and aircraft each use 1 Machines supply and need a working Factory in the city that builds or buys them. An aircraft upgrade keeps its Machines supply even at a base without a Factory. Future Autonomous Armour and Stealth aircraft also use 1 Silicon."
     },
     {
      "k": "p",
@@ -1328,7 +1328,7 @@
     },
     {
      "k": "p",
-     "t": "**Deeds.** Buildings, roads and improvements the city already has count. A unit counts at its promotion level even before you choose its perk. Growth, turns, Gold saved and new units count from the turn the mission begins. New units are the ones that city trains or buys, wherever they go next. Growth, Gold and new units stay counted once you reach the number. Gold from gifts, deals and prizes never counts as saved. If you get any, the total you must reach goes up by the same amount. Gifts are Gold you send another empire, not Gold paid in a deal. If that empire’s team gives your team Gold, it is taken off what you have given."
+     "t": "**Deeds.** Buildings, roads and improvements the city already has count. A unit counts at its promotion level even before you choose its perk. Growth, turns, Gold saved and new units count from the turn the mission begins. Only units from your current era or later count when the city trains or buys them. They keep counting when they march away or you enter a new era. Growth, Gold and new units stay counted once you reach the number. Gold from gifts, deals and prizes never counts as saved. If you get any, the total you must reach goes up by the same amount. Gifts are Gold you send another empire, not Gold paid in a deal. If that empire’s team gives your team Gold, it is taken off what you have given."
     },
     {
      "k": "p",

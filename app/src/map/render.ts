@@ -58,7 +58,6 @@ import { drawCorridorCutMarkers, drawCorridorLines } from './corridorOverlay';
 import { layFlat, worldToScreen, type Camera, type Point } from './view';
 export type { Camera } from './view';
 export { worldToScreen } from './view';
-import { drawClosedLand } from './sakokuLand';
 import { drawStationBadge, drawStationLand, stationBadgeAt, stationSites } from './yamRelayStation';
 import { type BadgeSpot, drawBehindTowns, drawWonderArt, drawWonderBadges, wonderBoxes } from './wonderArt';
 import { deathPos, hpAt, type CombatPlan, type FxDeath, type FxGhost, type FxUnitMotion, type Pt } from './combatFx';
@@ -482,7 +481,47 @@ export function terrainLanded(): boolean {
 }
 
 // ---- performance probe (read by tests and the perf script via window.legatumMap.perf) ----
-export const perf = { frames: 0, partialFrames: 0, drawMs: 0, maxMs: 0, workMs: 0, buildMs: 0, updateMs: 0, measureFrames: false, fxFrames: 0, fxMs: 0, fxMaxMs: 0, momentFrames: 0, momentMs: 0, momentMaxMs: 0, reset() { this.frames = 0; this.partialFrames = 0; this.drawMs = 0; this.maxMs = 0; this.workMs = 0; this.fxFrames = 0; this.fxMs = 0; this.fxMaxMs = 0; this.momentFrames = 0; this.momentMs = 0; this.momentMaxMs = 0; } };
+export type SurfaceFrameReason = 'camera' | 'hover' | 'idle' | 'anim' | 'turn' | 'load' | 'other';
+const emptySurfaceReasons = (): Record<SurfaceFrameReason, number> => ({
+  camera: 0, hover: 0, idle: 0, anim: 0, turn: 0, load: 0, other: 0,
+});
+export const perf = {
+  frames: 0,
+  partialFrames: 0,
+  overlayOnlyFrames: 0,
+  surfaceFrames: 0,
+  surfaceDeferred: 0,
+  surfaceReasons: emptySurfaceReasons(),
+  drawMs: 0,
+  maxMs: 0,
+  workMs: 0,
+  buildMs: 0,
+  updateMs: 0,
+  measureFrames: false,
+  fxFrames: 0,
+  fxMs: 0,
+  fxMaxMs: 0,
+  momentFrames: 0,
+  momentMs: 0,
+  momentMaxMs: 0,
+  reset() {
+    this.frames = 0;
+    this.partialFrames = 0;
+    this.overlayOnlyFrames = 0;
+    this.surfaceFrames = 0;
+    this.surfaceDeferred = 0;
+    this.surfaceReasons = emptySurfaceReasons();
+    this.drawMs = 0;
+    this.maxMs = 0;
+    this.workMs = 0;
+    this.fxFrames = 0;
+    this.fxMs = 0;
+    this.fxMaxMs = 0;
+    this.momentFrames = 0;
+    this.momentMs = 0;
+    this.momentMaxMs = 0;
+  },
+};
 
 // ---- movement reach for the selected unit ----
 
@@ -929,8 +968,6 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
 
   // The Yam Relay Station's rhumb lines and compass-rose plaque: above the roads, below banners and units.
   if (!table) drawStationLand(ctx, view, S2, hexPx, w, h);
-  // A closed country (Sakoku): its palisade border.
-  if (!table) drawClosedLand(ctx, view, S2, hexPx, w, h);
 
   // Vignette. The 3D map's fog runs to the edge of the screen, all in one light.
   if (!table && S.vignette > 0) {
@@ -1955,23 +1992,8 @@ function drawLandMarks(ctx: CanvasRenderingContext2D, inp: RenderInput, z: numbe
 
   if (inp.rangedTiles) drawTargets(ctx, view, inp.rangedTiles, S, px, table);
 
-  // Great Migration: released tiles in a translucent red wash with a dashed edge, the shrinking cities
-  // in a heavier red ring (legatum-ui: special actions show where they act; overlays stay translucent).
+  // A great deed's cities in a heavier red ring (legatum-ui: special actions show where they act).
   if (inp.goalPreview) {
-    if (inp.goalPreview.released.length) {
-      ctx.beginPath();
-      for (const hx of inp.goalPreview.released) {
-        const p = hxCenter(hx);
-        hexPath(ctx, p.x, p.y, HEX_SIZE * 0.92);
-      }
-      ctx.fillStyle = rgba(S.tone.bad, 0.2);
-      ctx.fill();
-      ctx.strokeStyle = rgba(S.tone.bad, 0.7);
-      ctx.lineWidth = 1.5 * px;
-      ctx.setLineDash([4 * px, 3 * px]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
     if (inp.goalPreview.cities.length && !inp.goalPreview.camps.length) {
       ctx.beginPath();
       for (const hx of inp.goalPreview.cities) {
@@ -2132,7 +2154,6 @@ export function drawTablePage(ctx: CanvasRenderingContext2D, inp: RenderInput, s
   drawLandMarks(ctx, { ...inp, hover: null }, z, undefined, true);
   screenT();
   drawStationLand(ctx, view, at, hexPx, w, h);
-  drawClosedLand(ctx, view, at, hexPx, w, h);
   const unit = inp.selectedUnit !== null ? view.units.find((u) => u.id === inp.selectedUnit) : undefined;
   const plane = inp.selectedAir != null ? view.aircraft?.find((a) => a.id === inp.selectedAir) : undefined;
   const town = view.cities.find((c) => c.id === (plane ? plane.city : inp.selectedCity));

@@ -188,6 +188,44 @@ pub fn site(whose: Whose, site: Site) -> String {
     }
 }
 
+/// Show an example that qualifies, including the unlock and direct supplies.
+/// Use only the owner's research, never the state of a trade route through fog.
+pub(super) fn muster(state: &GameState, p: PlayerId, mission: &Mission) -> Option<(usize, String)> {
+    let (index, class) = mission
+        .deeds
+        .iter()
+        .enumerate()
+        .find_map(|(i, d)| match d {
+            Deed::Muster { class, .. } => Some((i, *class)),
+            _ => None,
+        })?;
+    let rules = state.setup.rule_experiments;
+    let player = state.player(p);
+    let era = state.era_of(p);
+    let unit = UnitKind::ALL
+        .into_iter()
+        .filter(|&unit| qualifies_for_muster(unit, class, era))
+        .min_by_key(|&unit| data::unit_era_tier(unit))?;
+    let name = data::unit_name_for(player.faction, unit);
+    let mut needs = Vec::new();
+    if let Some(tech) = data::unit_requires(rules, unit)
+        && !player.techs.contains(&tech)
+    {
+        needs.push(data::tech_name_in(rules, tech));
+    }
+    needs.extend(
+        crate::industry::unit_supply_kinds(rules, unit)
+            .into_iter()
+            .map(|k| k.name()),
+    );
+    let hint = if needs.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} needs {}", needs.join(" and "))
+    };
+    Some((index, hint))
+}
+
 /// What must be done.
 pub fn deed(whose: Whose, faction: Faction, deed: Deed) -> String {
     let own = whose.own();
@@ -213,18 +251,14 @@ pub fn deed(whose: Whose, faction: Faction, deed: Deed) -> String {
                 UnitClass::Air => "air",
             };
             format!(
-                "{} {} in the city{}",
+                "{} {} from {own} current era or later in the city{}",
                 // The Inca use no Gold, so they buy nothing.
                 if faction == Faction::Inca {
                     "Train"
                 } else {
                     "Train or buy"
                 },
-                count(
-                    units,
-                    &format!("new {class} unit"),
-                    &format!("new {class} units")
-                ),
+                count(units, &format!("{class} unit"), &format!("{class} units")),
                 // Mass Conscription (`data::is_conscript_unit`).
                 if faction == Faction::Russia {
                     " (1 population each)"
@@ -303,7 +337,7 @@ pub fn deed(whose: Whose, faction: Faction, deed: Deed) -> String {
     }
 }
 
-/// The faction goal (`goals`) as a deed.
+/// The people's great deed (`goals`) as a deed.
 fn great_deed(own: &str, subject: &str, faction: Faction) -> String {
     match goals::default_rule(faction) {
         goals::GoalRule::Hoard => format!(
@@ -338,7 +372,7 @@ fn great_deed(own: &str, subject: &str, faction: Faction) -> String {
         goals::GoalRule::Colonia => {
             format!(
                 "Found a Colonia Victrix with a level {} melee veteran within {} tiles of rival land",
-                goals::MISSION_COLONIA_LEVEL,
+                goals::COLONIA_LEVEL,
                 goals::COLONIA_BORDER_REACH
             )
         }
@@ -350,10 +384,7 @@ fn great_deed(own: &str, subject: &str, faction: Faction) -> String {
             "Make {} more Food a turn than {own} cities and army eat",
             goals::INCA_GRANARIES_NET_FOOD
         ),
-        goals::GoalRule::Swarm
-        | goals::GoalRule::ScorchedEarth
-        | goals::GoalRule::Sakoku
-        | goals::GoalRule::None => String::new(),
+        goals::GoalRule::None => String::new(),
     }
 }
 
@@ -373,7 +404,7 @@ pub struct MissionText {
     /// The same two lists for a rival reading this tree: "their capital" for "your capital".
     pub rival_site: Vec<String>,
     pub rival_deeds: Vec<String>,
-    /// Which of `deeds` is the people's great deed (its old faction goal), if one is.
+    /// Which of `deeds` is the people's great deed, if one is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub great_deed: Option<usize>,
     /// Which of `deeds` is a saving of Gold, if one is: the screens warn where Gold is spent.
