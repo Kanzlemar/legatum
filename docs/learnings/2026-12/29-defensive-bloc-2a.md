@@ -56,20 +56,20 @@ On `261` peaceful pincer pairs (`B` at Peace with mutual threat `T`; full breakd
 
 ### 5. Public Human Gate (`tools/sim/human_bench.py`)
 
-- **Head & command (exact coupled head `863f47764`):**
+- **Head & command (exact post-#4049 + rules-191 + `RelationState::Peace` code head `b56c961ed`, zero Rust changes after):**
   ```sh
   python3 tools/sim/human_bench.py run --mode all \
     --base-params base.json --cand-params cand.json \
     --baseline-label base-1a --candidate-label cand-1a-2a \
-    --out /tmp/hb-2a-coupled/out --threads 4 --sim-bin target/release/legatum-sim
+    --out /tmp/hb-2a-final/out --threads 4 --sim-bin target/release/legatum-sim
   ```
   (`base.json`: `{"schema":1,"name":"base-1a","decisions":{"defensive_bloc":0}}`; `cand.json`: `{"schema":1,"name":"cand-1a-2a","decisions":{"defensive_bloc":2}}`).
-- **Result: `Gate: PASS`**
-  - **Proxy (16/16, 6p random full roster):** `0` panics, `0` stalls, avg turns `238.8 -> 251.8`, VP holds broken `3/25 (12.0%) -> 2/23 (8.7%)`.
-  - **Checkpoints (14/14, 224 runs):** `+0/-0` win rate (`war-india-sparta-t142 +13.8`, `war-hollow-swiss-t76 +9.4`, `germany-defend-essen -1.2`).
-  - **Replay (256 runs):** `0` regressions (`pooled all storm counter 30.9% -> 31.2% [+0.4 pp]`, `rome-3 held_out race cities 5.5 -> 5.7`, `train race cities 3.9 -> 3.7`).
-- *(Earlier pre-1a/Standard head `f8829d2b2` also passed `human_bench.py run --mode all` with `Gate: PASS`, `16/16` Proxy, `+0/-0` checkpoints, `0` replay regressions.)*
+- **Result: `Gate: PASS`** (`3/3` parts: `replay`, `checkpoints`, `proxy`; `Split: all`; `Smoke: no`):
+  - **Proxy (`16/16`, 6p random full roster):** Hard stop rate `16/16 (100.0%) -> 16/16 (100.0%)` (`+0/-0`, `p = 1.0000`), Proxy win rate `0/16 -> 0/16`, `0` panics, `0` stalls, avg turns `246.8 -> 251.2`, VP holds broken `1/20 (5.0%) -> 3/19 (15.8%)`.
+  - **Checkpoints (`14/14`, `224` runs):** pooled WR `118/224 (52.7%) -> 118/224 (52.7%)` (`+0/-0`, `p = 1.0000`; `war-india-sparta-t142 +138.1`, all others `+0.0`).
+  - **Replay (`4` games, `256` runs):** `0` regressions (`pooled all hybrid counter 38.7% -> 39.1% [+0.4 pp]`, `storm counter 30.5% -> 30.9% [+0.4 pp]`, `race cities 4.1 -> 4.0 [-0.1]`, `held_out rome-3` `+0.0` on all 5 metrics).
+- *(Earlier coupled pre-#4049 head `863f47764` and pre-1a/Standard head `f8829d2b2` also passed `human_bench.py run --mode all` with `Gate: PASS`.)*
 
 ## Pin Impact
 
-- `crates/sim/tests/pins.json`: `default_ai_tapes_are_pinned` (Normal scripted and random seats) **unchanged**; Hard-only `scripted_hard_city_fire_tape` refreshed (`13047367036714154056 -> 10364592667720332613`).
+- `crates/sim/tests/pins.json`: **unchanged** on rules 191 (`default_ai_tapes_are_pinned` [Normal scripted and random seats] and `scripted_hard_city_fire_tape` both pass with `origin/master`'s pins).
