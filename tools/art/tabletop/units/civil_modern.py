@@ -408,10 +408,10 @@ def remake_scout(pack, J):
         for a, b, own in old.values():
             gone |= (np.isin(bones, own).sum(1) >= 2) | (np.isin(bones, own).any(1) & ((p - a) @ unit(b - a) > .6))
         return gone & (part == 5)
-    fig.drop([0, 1, 2, 3, 8, 13, 15, 16, 17, 19, 27, 30, 31, 33], cut, far=[11, 15, 18, 24, 25, 26, 29, 32])
+    fig.drop([0, 1, 2, 3, 8, 13, 15, 16, 17, 19, 27, 30, 31, 33], cut, far=[9, 11, 15, 18, 24, 25, 26, 29, 32])
     fig.thin(0, {5: 310, 23: 160})
     fig.thin(1, {14: 310, 5: 150, 22: 150})
-    fig.thin(2, {14: 62, 5: 30, 22: 62, 21: 10, 6: 36, 9: 30, 12: 28, 28: 28, 10: 36, 23: 18})
+    fig.thin(2, {14: 62, 5: 30, 22: 62, 21: 10, 6: 36, 12: 28, 28: 28, 10: 36, 23: 18})
     # A second sheet lay just under his hood and came through it when his arm swung back.
     for k, (body, *_) in enumerate(fig.levels):
         hood = body.f[fig.part[k] == 14]
@@ -431,8 +431,8 @@ def remake_scout(pack, J):
         body.h[c, :4] = np.where(arms, B['spine_03'], body.h[c, :4])  # His tunic stays on his chest when an arm swings.
         p[c, 0] = np.where(p[c, 0] > 5.6, 5.6 + .2 * (p[c, 0] - 5.6), p[c, 0])
         p[c, 1] = np.where(p[c, 1] < -4.2, -4.2 + .2 * (p[c, 1] + 4.2), p[c, 1])
-        p[mine(9)] += [.4, .8, 1.][k] * body.v['n'][mine(9)] / 127.
-        if k:  # The coarser hoods sit a little inside the near one, so that no fold of theirs shades it.
+        p[mine(9)] += [.4, .8, 0][k] * body.v['n'][mine(9)] / 127.
+        if k == 1:  # The middle hood sits a little inside the near one, so that no fold of its own shades it.
             h = mine(14)
             p[h] = [1.2, 0, 0] + (p[h] - [1.2, 0, 0]) * [.91, .91, 1] - Z * .55
     fig.settle(False)
@@ -556,12 +556,9 @@ def remake_settler(pack, J):
     fringe = ~np.isin(fig.part[1], tassels[::2])
     fig.levels[1][0].f, fig.part[1] = fig.levels[1][0].f[fringe], fig.part[1][fringe]
     fig.thin(0, {4: 710, 27: 390} | {k: 12 for k in tassels})
-    fig.thin(1, {4: 300, 27: 130} | {k: 10 for k in tassels})
+    fig.thin(1, {4: 460, 27: 130} | {k: 10 for k in tassels})
     fig.thin(2, {17: 130, 4: 120, 27: 60})
     fig.settle()
-    fig.again(1, 17)  # Her scarf had too few sides for its shape.
-    fig.thin(1, {17: 190})
-    fig.settle(False)
     skin_ = fig.patch('arm', 60, 110, bare([(.42, .03, .25)]))
     hand_ = fig.patch('hand', 150, 72, hand_paint(SKIN))
     foot_, sole_ = fig.patch('foot', 72, 110, sandal), fig.patch('sole', 90, 12, sole)
@@ -1064,7 +1061,7 @@ def trench_clips(pack):
 def build(unit, folder):
     pack = Pack(unit, SOURCE, ROOT)
     UNITS[unit](pack)
-    tuck(pack)
+    tuck(pack, most=(.8, 1.3 if unit == 'scout' else .7))  # The far cloak has long flat sides.
     pack.write(folder)
     roll.repair(folder)
     data, listed = idle.made(folder, unit)

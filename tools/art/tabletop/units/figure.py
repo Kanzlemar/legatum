@@ -74,15 +74,6 @@ class Figure:
                 gone |= where(skin.v['p'][skin.f].mean(1), bone[skin.f], self.part[k])
             skin.f, self.part[k] = skin.f[~gone], self.part[k][~gone]
 
-    def again(self, level, piece):
-        """Make a copy's piece from the next finer copy's, for `thin` to leave as many sides as it needs."""
-        (fine, *_), (skin, *_) = self.levels[level - 1], self.levels[level]
-        more, keep = fine.f[self.part[level - 1] == piece], self.part[level] != piece
-        used, new = np.unique(more, return_inverse=True)
-        skin.f = np.concatenate([skin.f[keep], new.reshape(-1, 3) + len(skin.v)])
-        skin.v, skin.h = np.concatenate([skin.v, fine.v[used]]), np.concatenate([skin.h, fine.h[used]])
-        self.part[level] = np.r_[self.part[level][keep], np.full(len(more), piece)]
-
     def thin(self, level, wanted):
         """Leave a copy's old pieces with fewer sides. `wanted` says how many for some pieces. It draws the corner whose loss shows least
         into a neighbour, again and again. Seams of the paint only shorten, and open edges stay."""
@@ -819,9 +810,22 @@ def suns(r):
     return np.stack([SUN[0] * np.cos(a) - SUN[1] * np.sin(a), SUN[0] * np.sin(a) + SUN[1] * np.cos(a), 0 * a + SUN[2]], 1)
 
 
-def tuck(pack, top=2., rounds=12, pace=.35):
+def lined(places, normals, top=1.6):
+    """A number for each place, the same for cloth and the lining right behind it."""
+    to = places[None] - places[:, None]
+    far = np.linalg.norm(to, axis=2)
+    behind = (normals @ normals.T < -.3) & (far < top) & (np.einsum('ijk,ik->ij', to, normals) < .3 * far)
+    far = np.where(behind | behind.T, far, np.inf)
+    mate = far.argmin(1)
+    own = np.arange(len(places))
+    paired = np.isfinite(far[own, mate]) & (mate[mate] == own)
+    return np.where(paired, np.minimum(own, mate), own)
+
+
+def tuck(pack, top=2., rounds=12, pace=.35, most=(.8, .7)):
     """The renderer casts a figure's shadow from the next coarser copy. Where that one stands out past the finer, it throws hard-edged
-    patches on it. So the coarser copy's corners go in, a piece at a time, for as long as that leaves less false shade over a few poses."""
+    patches on it. So the coarser copy's corners go in, a piece at a time, for as long as that leaves less false shade over a few poses.
+    These copies are drawn too, so no corner goes further than `most`: beyond that bedrolls collapse and helmets shrink."""
     clips = pack.list['clips']
     rows = [pack.poses[0]] + [pack.poses[c['first'] + int(x * (c['count'] - 1))] for name, x in (('march', .3), ('strike', .22), ('strike', .43), ('fall', .57), ('fall', 1))
                               for c in [clips[name]]]
@@ -829,9 +833,17 @@ def tuck(pack, top=2., rounds=12, pace=.35):
     for coarse in (1, 2):
         f, g, own = tris[coarse - 1], tris[coarse], pack.corners(coarse)
         same = np.unique(pack.v['p'][own].round(3), axis=0, return_inverse=True)[1].ravel()
+        # Cloth and its lining move together, or the dark lining would come through.
+        many = np.bincount(same)[:, None]
+        mean = lambda x: np.stack([np.bincount(same, x[own][:, k]) for k in range(3)], 1) / many  # noqa: E731,B023
+        mates = lined(mean(pack.v['p']), unit(mean(pack.v['n'] / 127.) + 1e-9))
+        two_deep = (np.bincount(mates, minlength=len(mates)) > 1)[mates][same]
+        same = np.unique(mates[same], return_inverse=True)[1].ravel()
+        inner = (pack.v['n'][f].mean(1)[:, :2] * pack.v['p'][f].mean(1)[:, :2]).sum(1) < 0
         part = pieces(g, pack.v['p'])
         mine = part[own]
         keep = pack.v['p'][own].copy()
+        first = keep.copy()
         best, stride, last, rays = np.full(len(part), np.inf), np.ones(same.max() + 1), np.full(same.max() + 1, np.inf), {}
         for _ in range(rounds):
             push, many, near_by, shade = np.zeros((same.max() + 1, 3)), np.zeros(same.max() + 1), np.zeros(same.max() + 1), np.zeros(len(part))
@@ -852,6 +864,8 @@ def tuck(pack, top=2., rounds=12, pace=.35):
                 side, way, start, pairs = rays[r]
                 far, which, where = first_hit(start, way, p, g, top, pairs)
                 bad = np.isfinite(far) & (pack.bone[g[which]].min(1) > 0)  # Not the stone he stands on.
+                # The cloth leads and its lining follows: the lining's own shade would push the other way.
+                bad &= ~(inner[side] & two_deep[g[which] - own.start].all(1))
                 hit, where, side, far, way = g[which[bad]], where[bad], side[bad], far[bad], way[bad]
                 np.add.at(shade, part[hit[:, 0]], area[side])
                 out = out[side]
@@ -870,4 +884,6 @@ def tuck(pack, top=2., rounds=12, pace=.35):
             best = np.where(better, shade, best)
             stride, last = np.where(near_by > last, .5 * stride, np.minimum(1, 1.2 * stride)), near_by  # A corner that made it worse goes more slowly.
             pack.v['p'][own] += (move * (stride * np.minimum(1, pace / np.maximum(np.linalg.norm(move, axis=1), 1e-9)))[:, None])[same]
+            gone = pack.v['p'][own] - first
+            pack.v['p'][own] = first + gone * np.minimum(1, most[coarse - 1] / np.maximum(np.linalg.norm(gone, axis=1, keepdims=True), 1e-9))
         pack.v['p'][own] = keep
