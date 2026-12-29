@@ -337,11 +337,11 @@ it('explains healing and Egypt’s research by the rules of the game being playe
 });
 
 /** The Guide beside a game started before missions were the standard. */
-const oldGame = (section: 'victory') => {
+const oldGame = (section: 'victory' | 'turns', phone = false) => {
   const { views, seat } = useGame.getState();
   useGame.setState({ seat: 0, views: [{ rule_experiments: {} } as PlayerView] });
   const host = document.createElement('div'), root = createRoot(host);
-  act(() => root.render(<GuideContent section={section} />));
+  act(() => root.render(<GuideContent section={section} phone={phone} />));
   const html = host.innerHTML.replace(/&nbsp;/g, '\u00a0');
   act(() => root.unmount());
   useGame.setState({ views, seat });
@@ -392,4 +392,14 @@ it('in a game started under the old scoring, teaches Age cards as prices: Pay, t
   for (const gone of ['Monument', 'Patrons', 'Prosperity', 'Frontier', 'Dominion', 'Veterans', 'hold the card', 'holding']) {
     expect(ages).not.toContain(gone);
   }
+});
+
+it('names the phone race page’s own tab for deals in both chapters, in a missions game and an older one', () => {
+  const plain = (html: string) => html.replace(/<[^>]*>/g, '');
+  const phone = (section: 'turns' | 'victory') => plain(renderToStaticMarkup(<GuideContent section={section} phone />));
+  expect(phone('turns')).toContain('open the Victory race and tap Deals. Tap a price to open that deal.');
+  expect(phone('turns')).not.toMatch(/Quick deals|Propose and Customize/);
+  expect(phone('victory')).toContain('open Deals in the Victory race');
+  expect(plain(oldGame('turns', true))).toContain('open the Victory race and tap Quick deals. Tap a price to open that deal.');
+  expect(plain(oldGame('victory', true))).toContain('Quick deals is the Victory race’s third tab');
 });
