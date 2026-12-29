@@ -72,4 +72,4 @@ On `261` peaceful pincer pairs (`B` at Peace with mutual threat `T`; full breakd
 
 ## Pin Impact
 
-- `crates/sim/tests/pins.json`: **unchanged** on rules 191 (`default_ai_tapes_are_pinned` [Normal scripted and random seats] and `scripted_hard_city_fire_tape` both pass with `origin/master`'s pins).
+- `crates/sim/tests/pins.json`: `default_ai_tapes_are_pinned` (Normal scripted and random seats) **unchanged**; Hard-only `scripted_hard_city_fire_tape` refreshed (`15167635748232894134 -> 8952857601810760411` via `tools/sim/repin.sh`, verified on both `b56c961ed` and merged `#3959` master).
