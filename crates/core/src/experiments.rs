@@ -410,6 +410,10 @@ pub struct RuleExperiments {
     /// opt-in city manual override, and Annex/Occupy/Raze conquest disposition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provinces: bool,
+    /// Limited wars (Beta, #4041): a captured city is only occupied until a Peace settles who
+    /// owns it, conquest alarms the neighbours, and long wars wear every side down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_wars: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -614,6 +618,7 @@ impl RuleExperiments {
             "industry" => self.industry = true,
             "missions" => self.missions = true,
             "provinces" => self.provinces = true,
+            "limited-wars" => self.limited_wars = true,
             _ => {
                 let (name, value) = flag
                     .split_once('=')

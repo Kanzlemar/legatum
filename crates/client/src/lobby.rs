@@ -174,6 +174,9 @@ pub struct Lobby {
     /// Provinces & Outposts (Beta) opt-in rule experiment (#3333).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provinces: bool,
+    /// Limited wars (Beta) opt-in rule experiment (#4041).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_wars: bool,
 }
 
 fn default_name(kind: SlotKind, index: usize) -> String {
@@ -236,6 +239,7 @@ pub fn new_lobby_with_search(
         blitz: false,
         blitz_applied: None,
         provinces: false,
+        limited_wars: false,
     };
     let humans = if mode == LobbyMode::Host { 2 } else { 1 };
     let seats = MapSizeId::Standard.spec().4.max(humans);
@@ -458,6 +462,7 @@ pub fn set_blitz(l: &Lobby, on: bool) -> Lobby {
         let mut blitz = l.clone();
         blitz.blitz = true;
         blitz.provinces = false;
+        blitz.limited_wars = false;
         let mut next = set_map_size(&blitz, MapSizeId::Small);
         next.blitz_applied = Some(BlitzApplied {
             map_size: MapSizeId::Small,
@@ -486,6 +491,17 @@ pub fn set_provinces(l: &Lobby, on: bool) -> Lobby {
     }
     let mut next = l.clone();
     next.provinces = want;
+    next
+}
+
+/// Toggle Limited wars (Beta). Standard games only; enabling while Blitz is active is ignored.
+pub fn set_limited_wars(l: &Lobby, on: bool) -> Lobby {
+    let want = on && !l.blitz;
+    if want == l.limited_wars {
+        return l.clone();
+    }
+    let mut next = l.clone();
+    next.limited_wars = want;
     next
 }
 
@@ -769,6 +785,7 @@ pub fn build_setup_with(
     setup.blitz = l.blitz;
     setup.industry = true;
     setup.rule_experiments.provinces = !l.blitz && l.provinces;
+    setup.rule_experiments.limited_wars = !l.blitz && l.limited_wars;
     setup.rule_experiments.missions = true;
     Ok(setup)
 }
@@ -952,6 +969,9 @@ pub enum Change {
     SetProvinces {
         on: bool,
     },
+    SetLimitedWars {
+        on: bool,
+    },
     SetSeed {
         seed: String,
     },
@@ -996,6 +1016,7 @@ pub fn apply(l: &Lobby, change: Change) -> Lobby {
         Change::SetMapSize { size } => set_map_size(l, size),
         Change::SetBlitz { on } => set_blitz(l, on),
         Change::SetProvinces { on } => set_provinces(l, on),
+        Change::SetLimitedWars { on } => set_limited_wars(l, on),
         Change::SetSeed { seed } => {
             let mut next = l.clone();
             next.seed = seed.trim().to_string();

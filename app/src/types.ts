@@ -2035,6 +2035,8 @@ export interface RuleSwitches {
   industry?: boolean;
   /** Beta: Provinces & Outposts (#3333). */
   provinces?: boolean;
+  /** Beta: Limited wars (#4041). */
+  limited_wars?: boolean;
   /** Missions (#3430): on in every new game. */
   missions?: boolean;
 }
