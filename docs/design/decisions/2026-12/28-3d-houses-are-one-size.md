@@ -23,7 +23,7 @@ that they're in". The largest may reach about 40% into the hexes round it, small
   hex, and come back when it leaves, as for the garrison. Only a city that loses or regains a building is put together again.
 - **Towers never hide a unit.** Where a building higher than an ordinary house stands between the viewer and a unit, or its siege gear,
   it opens in a soft round window that goes with the unit. Streets, houses and all shadows stay whole. Only a city with a building
-  over 16 units high has windows, so no city of the packs before the skylines does. A city opens at most 12 at a time, and one frame 64.
+  over 16 units high has windows: mostly those from the Industrial Age on. A city opens at most 12 at a time, and one frame 64.
 - **Caravans** come out at the gate of such a city, not among its houses.
 - **What it costs.** The houses of a walled town came to 21,317 triangles near (an Ancient town) and 7629 far (a Medieval metropolis)
   at the most, over seven hexes and three sets of roads. That is a sample, not a budget the game enforces; the test fails above
