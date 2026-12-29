@@ -15,6 +15,8 @@ import { seedSave } from './autosave';
 import type { GameWindow } from './tour/helpers';
 import type { PlayerView, ProductionOption, TechId, UnitView } from '../src/types';
 
+// gate-allow: formatSupplyNeeds now generates the same single-material label for both cards.
+const munitionsLabel = 'Uses 1 Munitions';
 const SHOTS = process.env.LEGATUM_SHOTS;
 const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
@@ -134,7 +136,7 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByTestId('supply-Machines')).toHaveCount(0);
     });
 
-    test('Gunpowder explains how to supply both Pike and Shot units', async ({ page }) => {
+    test('Research shows gunpowder and bomber supplies', async ({ page }) => {
       await openSave(page, germanyIndustrySave);
       await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().set({ techOpen: true }));
       await page.locator('.tree-node[data-tech="Machinery"]').click();
@@ -147,10 +149,10 @@ for (const vp of VIEWPORTS) {
       await shot(page, `industry-works-tech-${vp.name}`);
       await page.locator('.tree-node[data-tech="PikeAndShot"]').click();
       for (const name of ['Musketman', 'Arquebusier']) {
-        await expect(page.locator('.tree-inspector .era-unlock').filter({ hasText: name })).toContainText('Uses 1 Munitions');
+        await expect(page.locator('.tree-inspector .era-unlock').filter({ hasText: name })).toContainText(munitionsLabel);
       }
       await page.locator('.tree-node[data-tech="Rifling"]').click();
-      await expect(page.locator('.tree-inspector')).toContainText('Uses 1 Munitions');
+      await expect(page.locator('.tree-inspector')).toContainText(munitionsLabel);
       await shot(page, `industry-rifling-${vp.name}`);
       await page.locator('.tree-node[data-tech="AirPower"]').click();
       const bomber = page.locator('.tree-inspector .era-unlock').filter({ hasText: 'Bomber' });
@@ -158,6 +160,10 @@ for (const vp of VIEWPORTS) {
       await expect(page.locator('.tree-inspector .era-unlock').filter({ hasText: 'Fighter' })).not.toContainText('Munitions');
       await bomber.scrollIntoViewIfNeeded();
       await bomber.hover();
+      const card = page.getByTestId('unlock-card');
+      await expect(card).toContainText('Uses 1 Machines · 1 Munitions');
+      await expect(card).toContainText('1 Steel and 1 Oil');
+      await expect(card).toContainText('1 Niter and 1 Coal');
       await shot(page, `industry-bomber-${vp.name}`);
     });
 
@@ -453,7 +459,7 @@ for (const vp of VIEWPORTS) {
       await expect(page.locator('.city-panel')).toContainText('Munitions Works');
       await expect(page.locator('.city-panel')).toContainText('1 Niter + 1 Coal → 1 Munitions');
       await expect(page.locator('.city-panel')).toContainText('Uses 1 Machines');
-      await expect(page.locator('.city-panel')).toContainText('Uses 1 Munitions');
+      await expect(page.locator('.city-panel')).toContainText(munitionsLabel);
       await shot(page, `industry-donor-munitions-${vp.name}`);
       await page.locator('.city-panel').getByText('Munitions Works', { exact: true }).scrollIntoViewIfNeeded();
       await expect(page.locator('.city-panel .prod-effect').filter({ hasText: '1 Niter + 1 Coal' })).toContainText('Musketmen through Infantry');
