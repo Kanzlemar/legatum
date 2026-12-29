@@ -883,6 +883,8 @@ fn play_with_brains(
     telemetry.proxy =
         proxy.map(|(seat, version)| crate::proxy_benchmark::Game::new(seat, &s.state, version));
     let mut vp_race = crate::vp_race::Observer::default();
+    let mut machines_steel =
+        crate::machines_steel_telemetry::Observer::new(&s.state, proxy, &ignore_missions);
     let mut panic = None;
     let mut workable_claims_before = 0;
     let mut workable_claims_after = 0;
@@ -968,6 +970,9 @@ fn play_with_brains(
         if let Some(out) = &mut training_out {
             train_turn(&s, &mut orders, &mut training_tracker, out);
         }
+        if let Some(observer) = &mut machines_steel {
+            observer.observe_pre_step(&s.state, &orders);
+        }
         telemetry.observe_decisions(&s.state, &orders);
         if s.state.turn <= 100 {
             for (id, observer) in &mut romans {
@@ -1044,6 +1049,9 @@ fn play_with_brains(
         }
         played += 1;
         telemetry.observe_resolved_turn(turn, &s.state);
+        if let Some(observer) = &mut machines_steel {
+            observer.observe_post_step(turn, &s.state, &events);
+        }
         vp_race.observe_events(turn, &events);
         vp_race.observe_resolved_turn(turn, &s.state);
         if turn == 75 {
@@ -1099,6 +1107,8 @@ fn play_with_brains(
             .collect();
     }
     game_telemetry.vp_race = Some(vp_race.finish(&s.state));
+    game_telemetry.machines_steel =
+        machines_steel.map(crate::machines_steel_telemetry::Observer::finish);
     Played {
         seat_records,
         telemetry: game_telemetry,

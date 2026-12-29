@@ -7,6 +7,7 @@ mod clock;
 mod goal_city_telemetry;
 mod hold_telemetry;
 mod lobby;
+mod machines_steel_telemetry;
 mod proxy_benchmark;
 mod replay;
 mod rome_opening;
