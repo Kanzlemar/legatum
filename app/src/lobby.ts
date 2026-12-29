@@ -57,7 +57,7 @@ export const MIN_SEATS = 2;
 /** Plain-language summary of Provinces & Outposts (Beta), shared by desktop and phone lobbies. */
 export const PROVINCES_DESCRIPTION = 'Seats manage local builds via standing programmes; conquered cities choose Annex, Occupy, or Raze.';
 /** Plain-language summary of Limited wars (Beta), shared by desktop and phone lobbies. */
-export const LIMITED_WARS_DESCRIPTION = 'You occupy cities in war and settle who owns them at Peace. Taking too much alarms the neighbours, and long wars wear everyone down.';
+export const LIMITED_WARS_DESCRIPTION = 'A captured city is only occupied until Peace settles who owns it. Taking too much unites the neighbors against you, and long wars end by themselves.';
 /**
  * A level a seat can be recorded with. Players are offered Easy, Normal and Hard.
  */

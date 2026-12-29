@@ -2,6 +2,7 @@
 
 # State of the AI (index)
 
+- **Limited wars (Beta, #4041, rules 187, 2026-12-29).** With the beta on, AIs of every level offer and answer city settlements (`settlement.rs`) and pledge against a conqueror (`runaway.rs`). With it off nothing changes. Not yet measured beyond smoke games.
 - **Hard Gift payments (#3888, 2026-12-28).** Hard still sends what it can spare. [Two pilots](../learnings/2026-12/28-hard-gift-payments.md) found no reduction in cities lost during Gift deeds across the whole table.
 - **Hard peacetime city guards (#3890, 2026-12-28).** When a peaceful neighbour could attack, Hard keeps incoming garrisons that can reach empty threatened cities this turn, then fills the remaining centres before recruiting nearby guards. It counts guards already staying beside each city, leaves two spaces for purchases and keeps Scouts, campaign musters and paired settler escorts out of optional ring duty (`hard_defense.rs::stage_supported_defence`). [Regression tests and tradeoffs](../learnings/2026-12/28-peacetime-city-guards.md).
 - **Industry's own technology tree (#3784, rules 184, 2026-12-28).** The AI values Pike and Shot, Scientific Method, Automobile, Penicillin and Semiconductors (`research.rs`), and every lookup of what a unit, building or resource needs reads the game's own tree. In Standard its choices are unchanged.

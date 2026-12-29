@@ -171,6 +171,18 @@ site value by 40% per travel turn after the first city, up from 10%, so both UI 
 value reaching a city before rival borders close (`core::settlement::analyze_sites_with_travel`,
 `ai::civilians::choose_site`).
 
+## Limited wars (Beta, rules 187, #4041, `RuleExperiments::limited_wars`)
+
+Off by default. All of it is in `crates/core/src/limited_wars.rs`; every other game is unchanged.
+
+- **Occupied cities.** `City::owner` is the empire whose army holds a captured city and `City::occupied_from` its legal owner (`limited_wars::legal_owner`). An occupied city has no yields, growth, upkeep, deposits, roads or bases, can't build, buy, be bought or be razed, and an original capital held this way is no VP. The garrison lock stays. Only the first capture halves population. A third team at War with the legal owner that takes the city becomes its occupier; the legal owner's own team gets it straight back; otherwise it goes home at the turn's end. An empire is eliminated, and a last capital lost, by legal ownership.
+- **Settlements.** `Order::ProposeSettlement { to, cities }` is a Peace offer in the ordinary Peace slot, with Deals on or off. Listed occupied cities become the holder's; every other occupied city between the two teams goes home. A listed city nobody occupies goes to the proposer: it must be known to them and not be a capital, and the Celts can't ask for one (they sack). It loses its Walls if a Mongol gets it. A plain `ProposeTreaty` Peace returns everything and can't carry Gold, Food or resources while cities are occupied. The offer is a snapshot (`Settlement::claims`): if a city changes hands first, it lapses with no cooldown.
+- **Weariness**, per War and side: `min(100, 3 x turns + 4 x units lost to that enemy + 15 x (cities they occupy or destroyed))`, or 100 when every city is occupied. An empire loses `city Gold x highest weariness / 200` a turn ("War weariness" in the Gold breakdown). The Inca, who use no Gold, feel only the deadline.
+- **The deadline.** At 100 on either side Peace is announced (`Event::WarWearied`) and comes at the end of the second full turn after. Each side keeps what it held at the announcement and still holds, less anything its own open offer gives back. The clock waits while either side holds its victory target. Peace cooldowns don't apply while it runs.
+- **Conquests.** For 20 turns, each foreign city annexed or destroyed is 1 point, 2 for an original capital, and 1 more if it was asked for and never occupied. At 3 the team is the coalition pact's target, after a team near victory and before a mere VP leader (`pact::pact_target`). An AI of any difficulty that has met it and can reach it pledges at once (`runaway.rs::coalition_pledge`).
+- **Order at the boundary.** Diplomacy, then settlements and eliminations (`limited_wars::settle`), then the single scoring and victory pass.
+- **The AI** (`crates/ai/src/settlement.rs`) values a city at `10 + population`, 30 more for an original capital. It signs when the terms are no worse than what the deadline would leave it, with up to 20 points of give for its own weariness, and it returns cities rather than reach 3 conquests when the last one isn't worth it. It offers from 30 weariness.
+
 ## Commercial roads (rules 176, #3377)
 
 The 3D map shows your own deliveries and passing caravans on road links your team sees now, including other empires sharing Food and trading with one another. Each foreign shipment comes from the sender’s forecast. The full player view carries only the visible stretches, direction, era and a rough traffic rate. It omits the parties, goods, exact amounts and any stretch in fog (`caravans::Traffic`, #3947). This changes no delivery.
