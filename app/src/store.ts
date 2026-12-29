@@ -347,6 +347,8 @@ export interface State {
   citiesTab: 'cities' | 'army';
   diplomacyTab: 'inbox' | 'trade' | 'relations';
   dealsTab: 'treaties' | 'sell' | 'buy';
+  /** Optional strategic resource pre-filtered in Quick deals (e.g. 'Oil' from Find Oil). */
+  dealsResource: import('./types').Resource | null;
   /**
    * The city territory summary and the tile highlighted when the growth bar is hovered.
    */
@@ -494,6 +496,8 @@ export interface State {
   openGameReport(): void;
   /** Resume a won game after victory ("One more turn"): a local single-human game, or the online host for everyone. */
   continueAfterVictory(): void;
+  /** End the game now ("End game") and show its report: a local game, or the online host's for everyone. */
+  endGame(): void;
   /** Watch the staging room (host lobby and join screen). */
   enterStaging(host?: boolean): void;
   exitStaging(leaveSeat?: boolean): void;
@@ -694,6 +698,7 @@ export function resetTransientOverlays(): Partial<State> {
     citiesTab: 'cities',
     diplomacyTab: 'inbox',
     dealsTab: 'treaties',
+    dealsResource: null,
     diplomacyOpen: false,
     diplomacyTeam: null,
     diplomacyTakeover: null,
@@ -2059,6 +2064,8 @@ export const useGame = create<State>((set, get) => {
           reportHistory: [recovered],
           reportOpen: !!missed && hasTeamNews(recovered.lines[0] ?? [], view),
         } : {};
+        // The host just ended the game: every seat goes to the report, even one that had put an earlier win away.
+        const ended = !!view.ended_early && !prev?.[0]?.ended_early;
         if (!prev || get().client !== rc) {
           // First view after joining.
           const importedIntros = hostedIntroHistory ?? [];
@@ -2116,6 +2123,7 @@ export const useGame = create<State>((set, get) => {
             ...emptySeats(1),
             orders,
             busy: null,
+            ...(ended ? { reportOpen: false, outcomeStage: 'report' as const } : {}),
           });
         } else {
           // Same game and turn (a teammate's diplomacy or an observer perspective switch): keep
@@ -2140,6 +2148,7 @@ export const useGame = create<State>((set, get) => {
             orders,
             errors: [rc.validate(seatPlayer, submitted)],
             ...(hex ? { focus: { hex, seq: ++focusSeq } } : {}),
+            ...(ended ? { ...resetTransientOverlays(), ...emptySeats(1), outcomeDismissed: false, outcomeStage: 'report' as const } : {}),
           });
         }
       },
@@ -2399,6 +2408,7 @@ export const useGame = create<State>((set, get) => {
     citiesTab: 'cities',
     diplomacyTab: 'inbox',
     dealsTab: 'treaties',
+    dealsResource: null,
     territory: { open: false, claimHover: false },
     improve: { hover: null, pick: null },
     place: null,
@@ -2718,6 +2728,34 @@ export const useGame = create<State>((set, get) => {
         try { remember(client, client.save()); } catch { /* non-fatal */ }
         queueAutosave(client);
         startPlanningAhead();
+      } catch (e) {
+        set({ error: String(e) });
+      }
+    },
+
+    endGame: () => {
+      const { client, views, humans, observer, busy } = get();
+      if (client instanceof RemoteClient) {
+        // Online: only the host may end it; its finished view (and every guest's) arrives from the game.
+        if (views && hostingHere() && !client.endGame()) set({ error: connectionFirst('open') });
+        return;
+      }
+      if (!client?.endEarly || !views || observer.active || busy || views[0]?.finished) return;
+      stopPlanningAhead();
+      stopTraining();
+      try {
+        client.endEarly();
+        set({
+          ...resetTransientOverlays(),
+          ...emptySeats(humans.length),
+          views: readViews(client, humans),
+          outcomeDismissed: false,
+          outcomeStage: 'report',
+          lastHash: client.hash?.() ?? null,
+          error: null,
+        });
+        try { remember(client, client.save()); } catch { /* non-fatal */ }
+        queueAutosave(client);
       } catch (e) {
         set({ error: String(e) });
       }
