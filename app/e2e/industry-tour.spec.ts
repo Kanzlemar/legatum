@@ -555,6 +555,24 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByTestId('unit-unsupplied-steel')).toContainText('no Machines supply — Working Factories make Machines from Steel and Oil');
       await expect(page.getByTestId('unit-strength-was')).toContainText('was 52: no Machines');
       await shot(page, `industry-unit-unsupplied-${vp.name}`);
+
+      await page.evaluate((city) => {
+        const s = (window as unknown as GameWindow).legatum.getState();
+        const v = s.views![s.seat]!;
+        const plane = { id: 951, kind: 'Bomber', city, owner: v.me, hp: 100,
+          unsupplied_steel: true, unsupplied_manufactured: 'Machines', also_unsupplied: 'Munitions' } as const;
+        const next: PlayerView = { ...v, aircraft: [plane], industry: { ...v.industry!,
+          machines_used: 3, machines_idle: 2, munitions_used: 2, munitions_supply: 1, munitions_idle: 1 } };
+        s.set({ views: s.views!.map((old, i) => i === s.seat ? next : old) });
+        s.select({ kind: 'air', id: plane.id }, true);
+      }, staged.donorId);
+      const wing = page.getByTestId('air-wing');
+      await expect(wing).toContainText('Uses 1 Machines · 1 Munitions');
+      await expect(wing.getByTestId('unit-unsupplied-steel')).toContainText('−25%: no Machines and Munitions supply');
+      await shot(page, `industry-hangar-${vp.name}`);
+      await wing.getByRole('button', { name: 'Disband', exact: true }).hover();
+      await expect(page.getByRole('tooltip')).toContainText('Frees a hangar slot, 1 Machines and 1 Munitions');
+
     });
 
     if (vp.name === '1440x900') {

@@ -887,17 +887,17 @@ pub fn air_upgrades(view: &PlayerView, plane: &AircraftView, orders: &[Order]) -
                 Some(format!("Requires {}.", good.name()))
             } else if lacks_munitions {
                 Some("Needs 1 spare Munitions from a Munitions Works with Niter and Coal.".into())
-            } else if let Some(r) = added
-                .iter()
-                .filter_map(|k| k.as_resource())
-                .find(|&r| spare(r) <= 0)
-            {
-                Some(format!(
-                    "Needs 1 spare {} supply, and you have none.",
-                    legatum_core::resources::name(r)
-                ))
             } else {
-                None
+                added
+                    .iter()
+                    .filter_map(|k| k.as_resource())
+                    .find(|&r| spare(r) <= 0)
+                    .map(|r| {
+                        format!(
+                            "Needs 1 spare {} supply, and you have none.",
+                            legatum_core::resources::name(r)
+                        )
+                    })
             };
             UpgradeRow {
                 via: option.via,

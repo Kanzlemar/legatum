@@ -457,6 +457,17 @@ describe('Industry (Beta) Web UI', () => {
     expect(phoneGuideHtml).not.toContain('Advanced settings');
   });
 
+  it.each([
+    ['Fighter', 'Uses 1 Machines'],
+    ['Bomber', 'Uses 1 Machines · 1 Munitions'],
+    ['StealthBomber', 'Uses 1 Machines · 1 Munitions · 1 Silicon'],
+  ] as const)('shows all held supplies on the desktop %s card', (kind, expected) => {
+    const view = makeView({ aircraft: [{ id: 21, owner: 0, kind, city: 1, hp: 100 }] });
+    const panel = document.createElement('div');
+    panel.innerHTML = renderToStaticMarkup(<AirWing city={view.cities[0]!} view={view} planeId={21} />);
+    expect(panel.querySelector('.up-stat-wide b')?.textContent).toBe(expected);
+  });
+
   it('computes exact engine aircraft strength penalty (57 for Jet Fighter) and shows Machines on phone AirWingPage', () => {
     const view = makeView({
       aircraft: [

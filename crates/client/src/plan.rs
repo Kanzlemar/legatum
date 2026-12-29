@@ -7982,10 +7982,15 @@ mod tests {
             state.cities.get_mut(&industrial).unwrap(),
             BuildingKind::Factory,
         );
+        economy::install_building(
+            state.cities.get_mut(&industrial).unwrap(),
+            BuildingKind::MunitionsWorks,
+        );
         for (x, r) in [
             (6, Resource::Iron),
             (7, Resource::Oil),
             (8, Resource::Silicon),
+            (5, Resource::Coal),
         ] {
             let t = state.map.get_mut(hex(x, 3)).unwrap();
             t.owner = Some(me);
@@ -7994,6 +7999,23 @@ mod tests {
             t.improved = true;
         }
         legatum_core::rules::air::base_new(&mut state, base, UnitKind::JetBomber);
+        resources::update_supply(&mut state, &mut Vec::new());
+        let short = view_of(state.clone(), 0);
+        let mut blocked = SimSupply::from_view(&short, None, false);
+        let available = blocked.spare;
+        assert!(!blocked.project_air_upgrade(
+            &short,
+            short.aircraft[0].id,
+            UnitKind::JetBomber,
+            UnitKind::StealthBomber
+        ));
+        assert_eq!(blocked.spare, available);
+
+        let niter = state.map.get_mut(hex(7, 5)).unwrap();
+        niter.owner = Some(me);
+        niter.city = Some(industrial);
+        niter.resource = Some(Resource::Niter);
+        niter.improved = true;
         resources::update_supply(&mut state, &mut Vec::new());
         let view = view_of(state, 0);
         let mut supply = SimSupply::from_view(&view, None, false);
