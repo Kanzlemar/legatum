@@ -9,3 +9,5 @@
   that opens a board. It takes seconds and doesn't care how busy the machine is.
 - The sun's pass has no fragment shader, so a rise there at equal triangles is the vertex program's.
 - The lean (`leant`) was the other suspect. Putting its old one-line form back saved nothing more.
+- The last bytes of `Stand::blend` mean two things: how a pack stands, or on a gun without a gait its wheels' rows. That gun does have a rest weight as it sets off and arrives, so a shader that
+  takes the one for the other blends its crew into the shot or the fall. No shipped gun lacks a gait any more, so only an old pack or `an_old_gun_sets_off_and_arrives_in_pose_zero` shows it.

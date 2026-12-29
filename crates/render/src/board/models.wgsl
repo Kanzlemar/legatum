@@ -100,7 +100,8 @@ fn pose(k: u32, s: Stand) -> mat3x4f {
     let weight = f32(s.blend.x)/255.;
     return moving*(1.-weight)+between(k,rest,share)*weight;
 }
-// The same for a pack whose wheels or belts rest where its march left them. Those have no clip to stand in.
+// The same for a pack whose wheels or belts rest where its march left them. It has a row of those where `pose` looks for how many rows
+// its clip has, so it stands in pose zero.
 fn hauled(k: u32, s: Stand) -> mat3x4f {
     let gun = s.blend.z != 0u;
     let part = f32(s.blend.y)/255.;
@@ -116,7 +117,9 @@ fn hauled(k: u32, s: Stand) -> mat3x4f {
         let carriage = between(1u,s.rows,s.owner.w);
         return mat4x4f(wheel[0],wheel[1],wheel[2],vec4f(0.,0.,0.,1.))*carriage;
     }
-    return pose(k,s);
+    var own = s;
+    if gun { own.blend.w = 0u; }
+    return pose(k,own);
 }
 // Where the pose texture tells of the wheel or track of this number.
 fn told(k: u32) -> vec2u { return vec2(textureDimensions(poses).x-3u*(k+1u),0u); }
