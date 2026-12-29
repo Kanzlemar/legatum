@@ -112,6 +112,14 @@ export function noDealText(view: PlayerView, front: WarFront, draft?: readonly C
   return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies${returns ? ', except what its open offer returns' : ''}.`;
 }
 
+/** How long `them` can answer a Peace offered now ("the Spartans"): the War's own end moves the usual three turns. */
+export function answerWindow(front: WarFront, them: string): string {
+  if (front.waits) return front.ends_turn != null ? `${upperFirst(them)} can answer until the War ends.` : USUAL_WINDOW;
+  if (front.ends_turn != null) return `${upperFirst(them)} can answer until turn ${front.ends_turn}.`;
+  return front.due_turn != null ? `If nothing changes, ${them.replace(/^The /, 'the ')} can answer until turn ${front.due_turn}.` : USUAL_WINDOW;
+}
+const USUAL_WINDOW = 'They normally have 3 turns to answer.';
+
 /** The War's place in the Diplomacy panel: how tired each side is, and what it costs you. */
 export function warWearinessLine(view: PlayerView, front: WarFront): string {
   const gold = limitedWars(view)?.gold_percent ?? 0;

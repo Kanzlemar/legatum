@@ -22,7 +22,7 @@ import type { Faction, PeaceProposal, PlayerView, Resource, ResourceTerm, TeamId
 import { Icon } from '../../../ui/index';
 import { PageNav, Portrait, TreatyMark } from './parts';
 import { SettlementPage } from './SettlementPage';
-import { settlementFront } from '../../../limitedWars';
+import { answerWindow, settlementFront, warFront } from '../../../limitedWars';
 
 /** What would it take? and Use their price put Offer deal under the finger that tapped them: it ignores taps for this long after. */
 const SWAP_GUARD_MS = 400;
@@ -80,9 +80,10 @@ function TermsPage({ view, team, kind, gold, gpt, resources, offer: theirs, onCl
   const doomed = short || d.answer === 'no' || d.bestIsTheirs;
   const errors = [...new Set(d.forecasts.flatMap((f) => f.error ?? []))].slice(0, 2);
   const sent = d.action && !d.blocked && !unchanged;
+  const front = d.kind === 'Peace' ? warFront(view, team) : undefined;
   // What a screen reader hears on Offer deal: why it is quiet or greyed, then when it is sent and answered.
   const hint = [d.blocked ?? (doomed ? shortText ?? [d.verdict?.strong, d.verdict?.text].filter(Boolean).join(' ') : null),
-    sent && `Sent when you end the turn; ${name} answer within 3 turns. If they accept, it can start on turn ${d.action!.effective_turn}.`].filter(Boolean).join(' ');
+    sent && `Sent when you end the turn${front ? `. ${answerWindow(front, name)}` : `; ${name} answer within 3 turns.`} If they accept, it can start on turn ${d.action!.effective_turn}.`].filter(Boolean).join(' ');
   const definition = d.kind ? treatyDefinition(d.kind) : null;
   // A Peace says only what it ends, and that your other wars go on (the Guide names them).
   const peaceNote = d.action ? new Set(agreeLines(d.action, view).map((t) => t.text)) : new Set<string>();

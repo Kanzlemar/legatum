@@ -1172,6 +1172,10 @@ fn the_view_tells_what_an_open_offer_gives_back_before_peace_is_announced() {
         assert_eq!(fate(&s, A, x), (true, false), "since {since}");
         assert_eq!(fate(&s, A, y), (!open, open), "since {since}");
         while at_war(&s, A, B) {
+            if Some(s.turn) == due {
+                // The table says B can answer until then, however long the offer has stood.
+                assert!(validate_orders(&s, B, &[answer(&s, true)]).is_empty());
+            }
             s = turn(&s, &[]).0;
         }
         if let Some(due) = due {

@@ -281,7 +281,7 @@ pub fn draft_offer(
         from,
         to,
         proposer,
-        created_turn: state.turn,
+        created_turn: state.turn + 1,
         respond_by: state.turn + crate::diplomacy::OFFER_TURNS,
         relation_version: 0,
         gold: 0,
@@ -296,6 +296,7 @@ pub fn draft_offer(
     let mut state = state.clone();
     let d = state.diplomacy.as_mut()?;
     offer.relation_version = d.relation(from, to)?.version;
+    offer.respond_by = answer_by(d, &offer, offer.created_turn);
     d.proposals.retain(|p| pair(p.from, p.to) != pair(from, to));
     d.proposals.push(offer);
     state.turn += 1;

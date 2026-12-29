@@ -1,9 +1,10 @@
 // Limited wars (Beta): the desktop peace table. At War the only deal is a Peace, and what it settles is cities: who keeps
 // the occupied ones, and any other city you dare ask for. With an offer of theirs open it is your counter-offer.
 import { useRef } from 'react';
+import { answerWindow } from '../limitedWars';
 import { useSettlementDraft } from '../settlementDraft';
 import { empireTitle } from '../empires';
-import { pluralName, upperFirst } from '../plural';
+import { upperFirst } from '../plural';
 import { withThe } from '../resources';
 import type { PeaceProposal, PlayerView, WarFront } from '../types';
 import { settlementVerdict, SettlementTerms } from '../ui/SettlementTerms';
@@ -36,7 +37,7 @@ export function SettlementTable({ view, front, offer, close }: { view: PlayerVie
             <button ref={cancel} className="btn quiet" onClick={close}>Cancel</button>
             <button className={`btn ${d.answer === 'no' ? 'quiet' : 'primary'}`} data-testid="settlement-propose" disabled={!!d.blocked || d.unchanged} onClick={send}>{offer ? 'Send counter-offer' : 'Offer Peace'}</button>
           </div>
-          {d.action && !d.blocked && <p className="pt-deal-window">Sent when you end the turn; {them} {front.ends_turn != null ? `can answer until ${front.waits ? 'the War ends' : `turn ${front.ends_turn}`}` : `${pluralName(name) ? 'have' : 'has'} up to 3 turns to answer`}.</p>}
+          {d.action && !d.blocked && <p className="pt-deal-window">Sent when you end the turn. {answerWindow(front, them)}</p>}
         </footer>
       </section>
       <People view={view} team={team} />

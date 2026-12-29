@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { formatEvent } from './format';
-import { backlash, backlashText, limitedWarLines, noDealText, occupiedLine, settlementFront, settlementTerms } from './limitedWars';
+import { answerWindow, backlash, backlashText, limitedWarLines, noDealText, occupiedLine, settlementFront, settlementTerms } from './limitedWars';
 import type { ClaimView, PlayerView, WarFront } from './types';
 
 const claim = (city: number, legal: number, holder: number, points = 1): ClaimView => ({ city, name: `City ${city}`, legal, holder, points, kept: legal !== holder }) as ClaimView;
@@ -105,4 +105,12 @@ it('warns before Peace is announced that an open offer gives cities back', () =>
   const far = world();
   expect(noDealText(far, front(far), [])).toContain('except what its open offer returns.');
   expect(noDealText(far, front(far), [10, 11])).toContain('Each side keeps what it occupies.');
+});
+
+it('says how long they can answer, which the War’s end can stretch or cut short', () => {
+  const f = front(world());
+  expect(answerWindow(f, 'Germany')).toBe('They normally have 3 turns to answer.');
+  expect(answerWindow({ ...f, due_turn: 45 }, 'The Celts')).toBe('If nothing changes, the Celts can answer until turn 45.');
+  expect(answerWindow({ ...f, ends_turn: 45 }, 'Germany')).toBe('Germany can answer until turn 45.');
+  expect(answerWindow({ ...f, ends_turn: 45, waits: true }, 'Germany')).toBe('Germany can answer until the War ends.');
 });
