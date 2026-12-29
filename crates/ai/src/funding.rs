@@ -402,7 +402,7 @@ impl Planner<'_> {
                 .options
                 .iter()
                 .filter(|o| !matches!(o.item, ProductionItem::Unit { .. }))
-                .filter(|o| self.gold_swap_allows(o.item))
+                .filter(|o| self.gold_swap_allows(c.id, o.item))
                 .filter(|o| pause || o.yields.total.gold > current_gold)
                 .max_by_key(|o| {
                     (

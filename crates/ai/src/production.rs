@@ -1181,7 +1181,7 @@ impl Planner<'_> {
                 .options
                 .iter()
                 .filter(|o| !matches!(o.item, ProductionItem::Unit { .. }))
-                .filter(|o| self.gold_swap_allows(o.item))
+                .filter(|o| self.gold_swap_allows(c.id, o.item))
                 .filter(|o| {
                     o.yields.total.gold > d.yields.total.gold
                         || finishing_troop
@@ -3341,7 +3341,7 @@ impl Planner<'_> {
                 .filter(|o| {
                     !matches!(o.item, ProductionItem::Unit { .. })
                         && o.item != diwan
-                        && self.gold_swap_allows(o.item)
+                        && self.gold_swap_allows(c.id, o.item)
                 })
                 .max_by_key(|o| {
                     let save = if matches!(
@@ -4276,9 +4276,14 @@ impl Planner<'_> {
     /// project only when nothing is worth building (`idle_project`). Egypt's Grow is not a Gold
     /// or Science project and stays a choice, as before projects opened to everyone (excluding it
     /// cut AI Egypt's win rate from 27% to 6% in the all-Hard sims).
-    pub(crate) fn gold_swap_allows(&self, item: ProductionItem) -> bool {
-        !matches!(item, ProductionItem::Project { project } if project != legatum_core::IndustryProject::Grow)
-            || self.faction == Faction::Germany
+    pub(crate) fn gold_swap_allows(
+        &self,
+        city: legatum_core::CityId,
+        item: ProductionItem,
+    ) -> bool {
+        !self.mission_closed(city, item)
+            && (!matches!(item, ProductionItem::Project { project } if project != legatum_core::IndustryProject::Grow)
+                || self.faction == Faction::Germany)
     }
 
     /// What a city with nothing worth building runs instead (Sam, 2026-11-22: never junk such as
@@ -6915,7 +6920,7 @@ impl Planner<'_> {
                 && let Some(opt) = d
                     .options
                     .iter()
-                    .filter(|o| self.gold_swap_allows(o.item))
+                    .filter(|o| self.gold_swap_allows(c.id, o.item))
                     .filter(|o| {
                         !matches!(
                             o.item,
@@ -7379,6 +7384,22 @@ impl Planner<'_> {
             used_cities.insert(city);
             bought_tiles.insert(tile);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plan_buy_for_test(&mut self) {
+        let mut tally = Tally {
+            army: 0,
+            rangers: 0,
+            scouts: 0,
+            settler_pipeline: 0,
+            relay_started: false,
+            sites: -1,
+        };
+        for u in &self.ctx.own_units {
+            tally.add(ProductionItem::Unit { unit: u.kind });
+        }
+        self.plan_buy(&mut tally);
     }
 
     fn plan_buy(&mut self, tally: &mut Tally) {
