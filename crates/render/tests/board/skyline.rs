@@ -114,6 +114,14 @@ fn differ(a: &image::RgbaImage, b: &image::RgbaImage) -> Vec<bool> {
     a.pixels().zip(b.pixels()).map(far).collect()
 }
 
+/// Whether two pixels have the same colour, however bright each is.
+fn same_color(a: &image::RgbaImage, i: usize, b: &image::RgbaImage, k: usize) -> bool {
+    let [a, b] = [(a, i), (b, k)].map(|(p, k)| [0, 1, 2].map(|n| f32::from(p.as_raw()[4 * k + n])));
+    let with = |c: [f32; 3]| (0..3).map(|n| c[n] * b[n]).sum::<f32>();
+    let light = with(a) / with(b).max(1.);
+    (0..3).all(|n| (a[n] - light * b[n]).abs() <= 14.)
+}
+
 /// The hexes up the screen from the city, and the city's own. A piece there shows as it does without a city, however high the
 /// city's towers are, and the towers stay whole round it.
 #[test]
@@ -121,8 +129,10 @@ fn towers_never_hide_a_piece() {
     let Some(gpu) = gpu() else {
         return eprintln!("skipped: no graphics here");
     };
+    let mut hidden = vec![];
     for (kind, home, lean, turn) in [
-        ("Spearman", TOWN, 50., 0.),
+        ("Tank", TOWN, 35., 0.),
+        ("Spearman", TOWN, 35., 0.),
         ("Tank", TOWN - SIZE[0], 50., 0.),
         ("Spearman", TOWN - SIZE[0], 35., 0.),
         ("Spearman", TOWN + SIZE[0], 50., 180.),
@@ -136,24 +146,26 @@ fn towers_never_hide_a_piece() {
             shown == look(&gpu, &mut board, lean, turn),
             "{named}: it crawls"
         );
-        // Every pixel of the piece itself: the empty land with it and without it.
+        // Every pixel of the piece itself: the empty land with it and without it. Where the land only grows darker lies its
+        // shadow, which falls on a city's houses instead. Ordinary houses may stand before the front of a garrison's base.
+        let rows = if home == TOWN { 305 } else { 519 };
         let mut open = city(&gpu, 5.5, &unit);
         open.update_cities("[0,[]]").unwrap();
         let alone = look(&gpu, &mut open, lean, turn);
         open.pose_units(&[]);
-        let own = differ(&alone, &look(&gpu, &mut open, lean, turn));
-        let whole = own.iter().filter(|p| **p).count();
+        let land = look(&gpu, &mut open, lean, turn);
+        let own: Vec<_> = (differ(&alone, &land).into_iter().enumerate())
+            .filter(|&(k, differs)| differs && k < 720 * rows && !same_color(&alone, k, &land, k))
+            .map(|own| own.0)
+            .collect();
+        let whole = own.len();
         // The towers change its light, never its place: a pixel of it that another colour covers is hidden.
-        let near = |k: usize| {
-            let [a, b] = [&shown, &alone].map(|p| p.as_raw()[4 * k..4 * k + 3].to_vec());
-            let part = |c: &[u8]| {
-                let all = c.iter().map(|v| f32::from(*v)).sum::<f32>().max(1.);
-                [0, 1, 2].map(|k| f32::from(c[k]) / all)
-            };
-            let (a, b) = (part(&a), part(&b));
-            (0..3).all(|k| (a[k] - b[k]).abs() < 0.09)
-        };
-        let seen = (0..own.len()).filter(|&k| own[k] && near(k)).count();
+        // On the city's ground it may stand a pixel lower.
+        let seen = [0, 720].map(|down| {
+            let same = |k: &&usize| same_color(&shown, **k + down, &alone, **k);
+            own.iter().filter(same).count()
+        });
+        let seen = seen[0].max(seen[1]);
         if let Ok(folder) = std::env::var("LEGATUM_SKYLINE") {
             shown
                 .save(Path::new(&folder).join(format!("{}.png", named.replace(' ', "-"))))
@@ -161,8 +173,11 @@ fn towers_never_hide_a_piece() {
         }
         println!("{named}: {seen} of {whole}");
         assert!(whole > 1000, "{named}: {whole}");
-        assert!(seen * 100 > whole * 80, "{named}: {seen} of {whole}");
+        if seen * 100 < whole * 95 {
+            hidden.push(format!("{named}: {seen} of {whole}"));
+        }
     }
+    assert!(hidden.is_empty(), "{hidden:?}");
 }
 
 /// A city with no piece behind it is drawn whole, and so is one whose buildings are too low to hide any.

@@ -16,12 +16,13 @@ fn window(p: vec3f, foot: f32, own: vec2u) -> f32 {
     for (var i = own.x; i < own.x+own.y; i++) {
         let ball = board.windows[i];
         // Only what stands before the piece hides it. Measured over the ground: a low wall close before it is no nearer to an
-        // eye high above than its head is. A shield or a spear reaches out beside it, so a tower level with it opens too.
+        // eye high above than its head is. A shield or a spear reaches out beside it
+        // and behind its middle, so a tower level with it opens too.
         let before = dot(ball.xy-p.xy,over);
-        if before <= -2. { continue; }
+        if before <= -7. { continue; }
         let to = ball.xyz-board.eye;
         let off = length(to-way*dot(to,way))/ball.w;
-        stays *= 1.-(1.-smoothstep(1.,1.5,off))*smoothstep(-2.,2.,before);
+        stays *= 1.-(1.-smoothstep(1.,1.5,off))*smoothstep(-7.,-3.,before);
     }
     return (1.-stays)*smoothstep(LOW,OPEN,p.z-foot);
 }
