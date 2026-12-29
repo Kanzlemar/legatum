@@ -9,7 +9,7 @@
 //! the actual planner forecasts/purchases and `supply::within_budget`, and validates/resolves real
 //! order batches through `legatum_core::validate_orders` and `legatum_core::resolve_turn`.
 
-use crate::campaign::Campaign;
+use crate::campaign::{Campaign, CampaignEnd};
 use crate::scripted::Planner;
 use crate::siege_buy::CoverUse;
 use crate::supply::{spare_after_with_machines, within_budget};
@@ -29,9 +29,14 @@ use legatum_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// First seed of #4050's preregistered range (`1531001..=1531096`). Used without seed shopping
-/// for every general (non-Rome-specific) fixture.
+/// First seed of #4050's preregistered range (`1531001..=1531096`). Used directly without seed
+/// search or rerolling for single-draw war/supply fixtures.
 const BASE_SEED: u64 = 1_531_001;
+
+/// Fixed predeclared small block (`1531001..=1531012`, 12 consecutive draws in order, 72 seats
+/// total) used for unbiased peace-buyer assertions with zero seed search, rerolling, or roster
+/// filtering. Every draw keeps all six distinct random civilizations from `Faction::ALL`.
+const PEACE_SEED_BLOCK: std::ops::RangeInclusive<u64> = 1_531_001..=1_531_012;
 
 fn at(col: i32, row: i32) -> Hex {
     Hex::from_offset(col, row)
@@ -51,22 +56,6 @@ fn six_random_factions(seed: u64) -> [Faction; 6] {
     let distinct: BTreeSet<Faction> = roster.into_iter().collect();
     assert_eq!(distinct.len(), 6, "six distinct civilizations required");
     roster
-}
-
-/// Sequential scan from `start` over `#4050`'s 96-seed range for the first unbiased 6-civ
-/// full-roster draw that naturally includes `Faction::Rome`, returning `(seed, seat)`.
-/// Avoids any pinning, replacement, exclusion, or seed shopping.
-fn first_seed_with_rome(start: u64) -> (u64, PlayerId) {
-    for seed in start..start + 96 {
-        let roster = six_random_factions(seed);
-        if let Some(seat) = roster.iter().position(|&f| f == Faction::Rome) {
-            return (seed, PlayerId(seat as u8));
-        }
-    }
-    panic!(
-        "Faction::Rome did not appear in unbiased 6-civ draws over {start}..{}",
-        start + 96
-    );
 }
 
 fn explore_all(state: &mut GameState) {
@@ -1377,15 +1366,22 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
         }
     }
 
-    // --- Sub-case D: Full ScriptedBrain::order_diagnosis trace records budget drop cleanly ---
+    // --- Sub-case D: Full ScriptedBrain::order_diagnosis pipeline (non-vacuous) ---
+    // Explicitly distinguishes direct `Planner` pass calls (Sub-cases A-C) from the full
+    // `ScriptedBrain::order_diagnosis` pipeline on the exact same `BASE_SEED = 1_531_001`:
+    //   D1) Minimal 2-Spearman border force: asserts the exact live strategic-plan refusal
+    //       (`CampaignEnd::PlanChanged` -> 0 Siege proposed).
+    //   D2) Full 6-Pikeman war force on a 3-city empire (`2 Iron / 1 Steel`, unseeded fresh
+    //       `ScriptedBrain`): requires BOTH `UpgradeSiege` orders in `trace.proposed`, EXACTLY ONE
+    //       rejected at stage `"budget"`, and the OTHER surviving in the final executed batch.
     {
+        // D1: 2-Spearman minimal border force -> live strategic planner refuses the campaign.
         let (mut state, me_cap, enemy_city) = new_six_civ_state(BASE_SEED, me, enemy, true, true);
         configure_industry_iron_and_steel(&mut state, me, me_cap, 2, 1);
         let _force = spawn_frontline_spearmen(&mut state, me, 2);
         let view = player_view(&state, me);
         let mut brain =
             ScriptedBrain::with_difficulty(state.player(me).faction, 7, me, AiDifficulty::Hard);
-        // Seed active campaign in brain memory so live `order_diagnosis` plans the siege buys.
         brain.campaigns.active = Some(Campaign {
             target: enemy_city,
             start_turn: 1,
@@ -1397,30 +1393,211 @@ fn dropped_siege_acted_unit_vs_stored_destination_movement_and_actual_resolution
         });
         let (orders, trace) = brain.order_diagnosis(&view);
         assert_eq!(trace.executed, orders);
+        assert!(
+            siege_order_units(&trace.proposed).is_empty(),
+            "D1: live plan drops the 2-Spearman campaign before Siege buys"
+        );
+        assert!(brain.campaigns.active.is_none());
+        assert!(
+            brain
+                .campaigns
+                .events
+                .iter()
+                .any(|e| e.target == enemy_city && e.end == Some(CampaignEnd::PlanChanged)),
+            "D1: expected explicit CampaignEnd::PlanChanged refusal, got {:?}",
+            brain.campaigns.events
+        );
+        assert_valid_and_resolve(&state, me, orders);
+    }
+    {
+        // D2: Real 5-unit assault force (3 supplied Riflemen with built-in Siege + 2 uncovered
+        // Pikemen) on the exact same unconditioned `BASE_SEED = 1_531_001` with `2 Iron / 1 Steel`
+        // and a fresh unseeded `ScriptedBrain`.
+        // `enemy` leads with 3 developed cities (pop-12 walled capital at (12, 8) + Iron deposit)
+        // while `me` stages at col 10 (distance 2). `Rifling` is omitted so Pikemen do not have a
+        // built-in-Siege refit (`wall_proof_refits` is empty). Raw Iron=2 over-promises cover for
+        // both uncovered Pikemen (`3 real + 2 planned = 5 == wanted`), driving the fresh
+        // `ScriptedBrain` to choose `Campaign`, propose BOTH `UpgradeSiege` orders in
+        // `trace.proposed`, drop EXACTLY ONE at stage `"budget"`, and execute the OTHER.
+        let (mut state, me_cap, enemy_city) = new_six_civ_state(BASE_SEED, me, enemy, true, true);
+        let shared_techs = [
+            TechId::BronzeWorking,
+            TechId::IronWorking,
+            TechId::Masonry,
+            TechId::Mathematics,
+            TechId::Feudalism,
+            TechId::Gunpowder,
+            TechId::Industrialization,
+        ];
+        for p in &mut state.players {
+            for tech in shared_techs {
+                p.techs.insert(tech);
+            }
+        }
+        // Complete Ancient/Classical foundation techs for `me` so `v.research.era` is not stuck
+        // at era 0 behind rivals (`era deficit` penalty in `plan.rs`).
+        for tech in [
+            TechId::Irrigation,
+            TechId::Sailing,
+            TechId::Currency,
+            TechId::Writing,
+            TechId::Engineering,
+            TechId::Horsemanship,
+            TechId::CodeOfLaws,
+            TechId::Philosophy,
+        ] {
+            state.player_mut(me).techs.insert(tech);
+        }
+        // Make `enemy` the rival leader (3 developed cities, damaged pop-8 walled capital at
+        // (12, 8) holding a Wonder + Oil/Iron deposits so capture is fast, low-loss, and +EV).
+        {
+            let ec = state.cities.get_mut(&enemy_city).unwrap();
+            ec.population = 8;
+            ec.hp = 25;
+            for b in [
+                BuildingKind::Granary,
+                BuildingKind::Workshop,
+                BuildingKind::Market,
+                BuildingKind::Library,
+                BuildingKind::University,
+                BuildingKind::GreatLibrary,
+            ] {
+                ec.buildings.insert(b);
+            }
+            place_own_resource(&mut state, enemy, Resource::Iron, true, at(12, 7));
+            place_own_resource(&mut state, enemy, Resource::Oil, true, at(12, 9));
+            for pos in [at(18, 4), at(18, 12)] {
+                let extra = found_city_at(&mut state, enemy, pos);
+                let c = state.cities.get_mut(&extra).unwrap();
+                c.population = 10;
+                for b in [
+                    BuildingKind::Granary,
+                    BuildingKind::Workshop,
+                    BuildingKind::Market,
+                    BuildingKind::Library,
+                ] {
+                    c.buildings.insert(b);
+                }
+            }
+        }
+        for seat in 0..6u8 {
+            let pid = PlayerId(seat);
+            if pid == me || pid == enemy {
+                continue;
+            }
+            for c in state.cities.values_mut().filter(|c| c.owner == pid) {
+                c.population = 8;
+            }
+        }
+        // Extend `me`'s border up to col 10 (distance 2 from enemy_city at (12, 8)).
+        for col in 9..=10 {
+            for row in 6..=10 {
+                if let Some(t) = state.map.get_mut(at(col, row))
+                    && t.owner.is_none()
+                {
+                    t.owner = Some(me);
+                    t.city = Some(me_cap);
+                }
+            }
+        }
+        configure_industry_iron_and_steel(&mut state, me, me_cap, 2, 1);
+        place_own_resource(&mut state, me, Resource::Niter, true, at(1, 5));
+        place_own_resource(&mut state, me, Resource::Coal, true, at(1, 6));
+        let mut mun_cities = vec![me_cap];
+        for pos in [at(4, 15), at(4, 21)] {
+            mun_cities.push(add_industrial_city(&mut state, me, pos, false, false));
+        }
+        for cid in mun_cities {
+            state
+                .cities
+                .get_mut(&cid)
+                .unwrap()
+                .buildings
+                .insert(BuildingKind::MunitionsWorks);
+        }
+        let slots = [at(10, 8), at(10, 7), at(10, 9), at(9, 8), at(9, 7)];
+        let mut force = Vec::new();
+        for &pos in &slots[..3] {
+            force.push(spawn_unit(&mut state, me, UnitKind::Rifleman, pos));
+        }
+        for &pos in &slots[3..] {
+            force.push(spawn_unit(&mut state, me, UnitKind::Pikeman, pos));
+        }
+        visibility::update_explored(&mut state);
+        explore_all(&mut state);
+        resources::update_supply(&mut state, &mut Vec::new());
+
+        let view = player_view(&state, me);
+        assert_eq!(iron_spare(&view), 2);
+        assert_eq!(steel_spare(&view), Some(1));
+        let mut brain =
+            ScriptedBrain::with_difficulty(state.player(me).faction, 7, me, AiDifficulty::Hard);
+        let (orders, trace) = brain.order_diagnosis(&view);
+        assert_eq!(trace.executed, orders);
+
+        let proposed_siege = siege_order_units(&trace.proposed);
+        let executed_siege = siege_order_units(&orders);
         let budget_stage = trace
             .stages
             .iter()
             .find(|s| s.name == "budget")
             .expect("budget stage recorded in OrderTrace");
-        let dropped_siege: Vec<_> = budget_stage
+        let dropped_siege: Vec<(UnitId, &str)> = budget_stage
             .rejected
             .iter()
-            .filter(|r| matches!(r.order, Order::UpgradeSiege { .. }))
+            .filter_map(|r| match r.order {
+                Order::UpgradeSiege { unit } => Some((unit, r.reason)),
+                _ => None,
+            })
             .collect();
-        // Verify final live batch is always core-valid and cleanly resolvable, and whenever
-        // live planning over-committed Siege it is explicitly attributed to stage "budget".
-        assert_valid_and_resolve(&state, me, orders.clone());
-        assert!(
-            siege_order_units(&orders).len() <= 1,
-            "at most 1 Siege order survives budget when steel_spare == 1"
+
+        eprintln!(
+            "[4050 full order_diagnosis D2] seed={BASE_SEED} faction={:?} target={enemy_city:?} force={force:?} proposed_siege={proposed_siege:?} dropped_siege={dropped_siege:?} executed_siege={executed_siege:?} plan={:?} campaign_active={:?}",
+            state.player(me).faction,
+            brain.campaigns.plan.active.as_ref().map(|p| &p.kind),
+            brain.campaigns.active.as_ref().map(|c| c.target),
         );
-        if !dropped_siege.is_empty() {
-            assert!(
-                dropped_siege
-                    .iter()
-                    .all(|r| r.reason.contains("supply::within_budget"))
-            );
-        }
+
+        assert_eq!(
+            brain.campaigns.active.as_ref().map(|c| c.target),
+            Some(enemy_city),
+            "D2: fresh ScriptedBrain must commit to the live campaign against enemy_city"
+        );
+
+        assert_eq!(
+            proposed_siege.len(),
+            2,
+            "D2: full order_diagnosis must propose BOTH UpgradeSiege orders; proposed={proposed_siege:?} plan={:?} campaign_active={:?} events={:?}",
+            brain.campaigns.plan.active,
+            brain.campaigns.active,
+            brain.campaigns.events
+        );
+        assert_eq!(
+            dropped_siege.len(),
+            1,
+            "D2: stage 'budget' must reject EXACTLY ONE UpgradeSiege; got {dropped_siege:?}"
+        );
+        assert!(
+            dropped_siege[0].1.contains("supply::within_budget"),
+            "unexpected budget rejection reason: {:?}",
+            dropped_siege[0]
+        );
+        assert_eq!(
+            executed_siege.len(),
+            1,
+            "D2: the other UpgradeSiege must survive in the final executed batch; got {executed_siege:?}"
+        );
+        let kept_unit = executed_siege[0];
+        let dropped_unit = dropped_siege[0].0;
+        assert_ne!(kept_unit, dropped_unit);
+        assert_eq!(
+            BTreeSet::from([kept_unit, dropped_unit]),
+            proposed_siege.into_iter().collect::<BTreeSet<_>>()
+        );
+
+        let (next, _) = assert_valid_and_resolve(&state, me, orders);
+        assert!(next.units[&kept_unit].siege);
+        assert!(!next.units[&dropped_unit].siege);
     }
 }
 
@@ -1673,191 +1850,253 @@ fn machines_user_holding_steel_and_negative_steel_balance() {
 }
 
 // ================================================================================================
-// 10. Rome at Peace with and without waiting/pending Forge (rebuilt from real core player_view)
+// 10. Peace buyer across fixed block 1531001..=1531012 (all 6 seats per draw; Rome-specific
+//     with/without waiting/pending Forge assertions only where Rome appears naturally)
 // ================================================================================================
 
 #[test]
 fn rome_peace_siege_with_and_without_waiting_forge_from_real_player_view() {
-    let (rome_seed, rome) = first_seed_with_rome(BASE_SEED);
-    let other = PlayerId((rome.0 + 1) % 6);
+    let mut draws_checked = 0usize;
+    let mut seats_checked = 0usize;
+    let mut rome_draws = 0usize;
+    let mut rome_seats = 0usize;
+    let mut non_rome_seats = 0usize;
+    let mut rome_occurrences: Vec<(u64, u8)> = Vec::new();
 
-    // --- A: Rome WITH waiting Forge + 3 spare Iron / 1 spare Steel (over-promise today!) ---
-    {
-        let (mut state, rome_cap, _other_city) =
-            new_six_civ_state(rome_seed, rome, other, true, false);
-        assert_eq!(state.player(rome).faction, Faction::Rome);
-        configure_industry_iron_and_steel(&mut state, rome, rome_cap, 3, 1);
-        // Add a second pop-6 Workshop city with NO Forge yet -> waiting Forge (industry_floor = 1).
-        add_industrial_city(&mut state, rome, at(4, 15), false, false);
-        let units = spawn_frontline_spearmen(&mut state, rome, 2);
-        let view = player_view(&state, rome);
+    for seed in PEACE_SEED_BLOCK {
+        draws_checked += 1;
+        let roster = six_random_factions(seed);
+        let mut saw_rome_in_draw = false;
 
-        assert_eq!(iron_spare(&view), 3);
-        assert_eq!(steel_spare(&view), Some(1));
-        assert_eq!(
-            industry_building_reserve_after(&view, &[], Resource::Iron),
-            1,
-            "pop-6 Workshop city waiting for Forge sets Iron reserve to 1"
-        );
+        for seat in 0..6u8 {
+            seats_checked += 1;
+            let me = PlayerId(seat);
+            let other = PlayerId((seat + 1) % 6);
+            let faction = roster[seat as usize];
 
-        // Current behavior: iron=3, reserve=1 -> Iron allowance=2 > Steel=1 -> emits 2 Siege!
-        let mut p = hard_planner(&view, None);
-        p.plan_rome_peace_siege_buys();
-        let planned = siege_order_units(&p.orders);
-        assert_eq!(
-            planned.len(),
-            2,
-            "current: Rome Iron allowance (3 - 1 = 2) over-promises 1 Steel (fail-before expectation: min(2, 1) = 1)"
-        );
-        assert_eq!(validate_orders(&state, rome, &p.orders).len(), 1);
-        let budgeted = within_budget(&view, p.orders.clone());
-        assert_eq!(siege_order_units(&budgeted), vec![planned[0]]);
-        let (next, _) = assert_valid_and_resolve(&state, rome, budgeted);
-        assert!(next.units[&planned[0]].siege && !next.units[&planned[1]].siege);
-        let _ = units;
+            if faction != Faction::Rome {
+                non_rome_seats += 1;
+
+                // Non-Rome seats: exercise the real peace buyer on both waiting-Forge (3 Iron /
+                // 1 Steel) and no-waiting-Forge (2 Iron / 1 Steel) states and assert 0 Rome-only
+                // peacetime Siege purchases.
+                for (iron_target, with_waiting_forge) in [(3, true), (2, false)] {
+                    let (mut state, cap, _other_city) =
+                        new_six_civ_state(seed, me, other, true, false);
+                    assert_eq!(state.player(me).faction, faction);
+                    configure_industry_iron_and_steel(&mut state, me, cap, iron_target, 1);
+                    if with_waiting_forge {
+                        // Distinct from `rear_city_slots` used by `configure_industry_iron_and_steel`
+                        // (which uses (4,15) and (4,21) for Germany's 3-Forge layout).
+                        add_industrial_city(&mut state, me, at(12, 15), false, false);
+                    }
+                    let _units = spawn_frontline_spearmen(&mut state, me, 2);
+                    let view = player_view(&state, me);
+                    let mut p = hard_planner(&view, None);
+                    p.plan_rome_peace_siege_buys();
+                    assert!(
+                        p.orders.is_empty(),
+                        "non-Rome seat {seat} ({faction:?}, seed {seed}) must not emit Rome-only peace Siege: {:?}",
+                        p.orders
+                    );
+                }
+                continue;
+            }
+
+            saw_rome_in_draw = true;
+            rome_seats += 1;
+            rome_occurrences.push((seed, seat));
+            let rome = me;
+
+            // --- A: Rome WITH waiting Forge + 3 spare Iron / 1 spare Steel (over-promise today!) ---
+            {
+                let (mut state, rome_cap, _other_city) =
+                    new_six_civ_state(seed, rome, other, true, false);
+                assert_eq!(state.player(rome).faction, Faction::Rome);
+                configure_industry_iron_and_steel(&mut state, rome, rome_cap, 3, 1);
+                // Add a second pop-6 Workshop city with NO Forge yet -> waiting Forge (industry_floor = 1).
+                add_industrial_city(&mut state, rome, at(4, 15), false, false);
+                let _units = spawn_frontline_spearmen(&mut state, rome, 2);
+                let view = player_view(&state, rome);
+
+                assert_eq!(iron_spare(&view), 3);
+                assert_eq!(steel_spare(&view), Some(1));
+                assert_eq!(
+                    industry_building_reserve_after(&view, &[], Resource::Iron),
+                    1,
+                    "seed {seed} seat {seat}: pop-6 Workshop city waiting for Forge sets Iron reserve to 1"
+                );
+
+                // Current behavior: iron=3, reserve=1 -> Iron allowance=2 > Steel=1 -> emits 2 Siege!
+                let mut p = hard_planner(&view, None);
+                p.plan_rome_peace_siege_buys();
+                let planned = siege_order_units(&p.orders);
+                assert_eq!(
+                    planned.len(),
+                    2,
+                    "seed {seed} seat {seat}: current Rome Iron allowance (3 - 1 = 2) over-promises 1 Steel (fail-before expectation: min(2, 1) = 1)"
+                );
+                assert_eq!(validate_orders(&state, rome, &p.orders).len(), 1);
+                let budgeted = within_budget(&view, p.orders.clone());
+                assert_eq!(siege_order_units(&budgeted), vec![planned[0]]);
+                let (next, _) = assert_valid_and_resolve(&state, rome, budgeted);
+                assert!(next.units[&planned[0]].siege && !next.units[&planned[1]].siege);
+            }
+
+            // --- B: Rome WITH waiting Forge + 0 spare Iron / 2 spare Steel ---
+            {
+                let (mut state, rome_cap, _other_city) =
+                    new_six_civ_state(seed, rome, other, true, false);
+                configure_industry_iron_and_steel(&mut state, rome, rome_cap, 0, 2);
+                // 2 cities already have Forges (target core is 3), add a 3rd pop-6 Workshop city waiting for Forge.
+                add_industrial_city(&mut state, rome, at(4, 21), false, false);
+                let units = spawn_frontline_spearmen(&mut state, rome, 2);
+                let view = player_view(&state, rome);
+
+                assert_eq!(iron_spare(&view), 0);
+                assert_eq!(steel_spare(&view), Some(2));
+                assert_eq!(
+                    industry_building_reserve_after(&view, &[], Resource::Iron),
+                    1
+                );
+
+                // Current: iron=0 -> buys 0. Adopted plan: min(iron_allowance=0, steel=2) = 0 (adds NO purchases!).
+                let mut p = hard_planner(&view, None);
+                p.plan_rome_peace_siege_buys();
+                assert!(
+                    siege_order_units(&p.orders).is_empty(),
+                    "seed {seed} seat {seat}: both current and adopted plan (min(iron_allowance, steel)) buy 0 here"
+                );
+                // Contrast: in core, both UpgradeSiege orders WOULD be legal (naive Steel-only swap would buy 2!).
+                let legal_in_core: Vec<Order> = units
+                    .iter()
+                    .map(|&unit| Order::UpgradeSiege { unit })
+                    .collect();
+                assert_valid_and_resolve(&state, rome, legal_in_core);
+            }
+
+            // --- C: Rome WITH pending Forge already ordered in p.orders + 1 Iron / 1 Steel ---
+            // Real core + real player_view rebuild of `industry_rome_peace_siege_does_not_displace_forge`.
+            {
+                let (mut state, rome_cap, _other_city) =
+                    new_six_civ_state(seed, rome, other, true, false);
+                configure_industry_iron_and_steel(&mut state, rome, rome_cap, 1, 1);
+                let waiting_city = add_industrial_city(&mut state, rome, at(4, 15), false, false);
+                let units = spawn_frontline_spearmen(&mut state, rome, 2);
+                let view = player_view(&state, rome);
+
+                assert_eq!(iron_spare(&view), 1);
+                assert_eq!(steel_spare(&view), Some(1));
+                assert!(
+                    view.industry.is_some(),
+                    "real player_view carries IndustryView"
+                );
+
+                let forge_order = Order::SetProduction {
+                    city: waiting_city,
+                    item: ProductionItem::Building {
+                        building: BuildingKind::Forge,
+                    },
+                };
+                let mut p = hard_planner(&view, None);
+                p.orders.push(forge_order.clone());
+                p.plan_rome_peace_siege_buys();
+                // Current & adopted-plan cap: remaining Iron after Forge is 0 -> emits 0 Siege.
+                assert!(
+                    siege_order_units(&p.orders).is_empty(),
+                    "seed {seed} seat {seat}: remaining_spare_resource(Iron)==0 after queued Forge keeps Rome peacetime Siege at 0"
+                );
+                let (next_forge, _) = assert_valid_and_resolve(&state, rome, p.orders);
+                assert_eq!(
+                    next_forge.cities[&waiting_city].producing,
+                    Some(ProductionItem::Building {
+                        building: BuildingKind::Forge
+                    })
+                );
+
+                // Key real-core fact (Claude 8181238311 item 4): in Industry rules 186, Forge uses Iron
+                // while Siege uses Steel, so [SetProduction Forge, UpgradeSiege] do NOT conflict in
+                // within_budget or core! Keeping Rome capped by Iron is an intentional restraint, not a
+                // core supply conflict.
+                let both = vec![forge_order, Order::UpgradeSiege { unit: units[0] }];
+                assert_eq!(within_budget(&view, both.clone()), both);
+                let (next_both, _) = assert_valid_and_resolve(&state, rome, both);
+                assert_eq!(
+                    next_both.cities[&waiting_city].producing,
+                    Some(ProductionItem::Building {
+                        building: BuildingKind::Forge
+                    })
+                );
+                assert!(next_both.units[&units[0]].siege);
+            }
+
+            // --- D: Rome WITHOUT waiting Forge (industry_floor == 0) ---
+            // D1: 2 Iron / 1 Steel -> today over-promises 2 Siege; adopted plan min(2, 1) = 1.
+            {
+                let (mut state, rome_cap, _other_city) =
+                    new_six_civ_state(seed, rome, other, true, false);
+                configure_industry_iron_and_steel(&mut state, rome, rome_cap, 2, 1);
+                let _units = spawn_frontline_spearmen(&mut state, rome, 2);
+                let view = player_view(&state, rome);
+
+                assert_eq!(iron_spare(&view), 2);
+                assert_eq!(steel_spare(&view), Some(1));
+                assert_eq!(
+                    industry_building_reserve_after(&view, &[], Resource::Iron),
+                    0,
+                    "seed {seed} seat {seat}: no waiting Forge city -> Iron reserve is 0"
+                );
+
+                let mut p = hard_planner(&view, None);
+                p.plan_rome_peace_siege_buys();
+                let planned = siege_order_units(&p.orders);
+                assert_eq!(
+                    planned.len(),
+                    2,
+                    "seed {seed} seat {seat}: current Rome without waiting Forge over-commits 2 Siege on 1 Steel (fail-before expectation: 1)"
+                );
+                assert_eq!(validate_orders(&state, rome, &p.orders).len(), 1);
+                let budgeted = within_budget(&view, p.orders.clone());
+                assert_eq!(siege_order_units(&budgeted), vec![planned[0]]);
+                let (next, _) = assert_valid_and_resolve(&state, rome, budgeted);
+                assert!(next.units[&planned[0]].siege && !next.units[&planned[1]].siege);
+            }
+
+            // D2: 0 Iron / 2 Steel without waiting Forge -> both current and adopted plan min(0, 2) buy 0.
+            {
+                let (mut state, rome_cap, _other_city) =
+                    new_six_civ_state(seed, rome, other, true, false);
+                configure_industry_iron_and_steel(&mut state, rome, rome_cap, 0, 2);
+                let _units = spawn_frontline_spearmen(&mut state, rome, 2);
+                let view = player_view(&state, rome);
+
+                assert_eq!(iron_spare(&view), 0);
+                assert_eq!(steel_spare(&view), Some(2));
+                assert_eq!(
+                    industry_building_reserve_after(&view, &[], Resource::Iron),
+                    0
+                );
+
+                let mut p = hard_planner(&view, None);
+                p.plan_rome_peace_siege_buys();
+                assert!(
+                    siege_order_units(&p.orders).is_empty(),
+                    "seed {seed} seat {seat}: both current and adopted plan min(0, 2)=0 buy 0 without loosening Rome's Iron cap"
+                );
+            }
+        }
+
+        if saw_rome_in_draw {
+            rome_draws += 1;
+        }
     }
 
-    // --- B: Rome WITH waiting Forge + 0 spare Iron / 2 spare Steel ---
-    {
-        let (mut state, rome_cap, _other_city) =
-            new_six_civ_state(rome_seed, rome, other, true, false);
-        configure_industry_iron_and_steel(&mut state, rome, rome_cap, 0, 2);
-        // 2 cities already have Forges (target core is 3), add a 3rd pop-6 Workshop city waiting for Forge.
-        add_industrial_city(&mut state, rome, at(4, 21), false, false);
-        let units = spawn_frontline_spearmen(&mut state, rome, 2);
-        let view = player_view(&state, rome);
-
-        assert_eq!(iron_spare(&view), 0);
-        assert_eq!(steel_spare(&view), Some(2));
-        assert_eq!(
-            industry_building_reserve_after(&view, &[], Resource::Iron),
-            1
-        );
-
-        // Current: iron=0 -> buys 0. Adopted plan: min(iron_allowance=0, steel=2) = 0 (adds NO purchases!).
-        let mut p = hard_planner(&view, None);
-        p.plan_rome_peace_siege_buys();
-        assert!(
-            siege_order_units(&p.orders).is_empty(),
-            "both current and adopted plan (min(iron_allowance, steel)) buy 0 here"
-        );
-        // Contrast: in core, both UpgradeSiege orders WOULD be legal (naive Steel-only swap would buy 2!).
-        let legal_in_core: Vec<Order> = units
-            .iter()
-            .map(|&unit| Order::UpgradeSiege { unit })
-            .collect();
-        assert_valid_and_resolve(&state, rome, legal_in_core);
-    }
-
-    // --- C: Rome WITH pending Forge already ordered in p.orders + 1 Iron / 1 Steel ---
-    // Real core + real player_view rebuild of `industry_rome_peace_siege_does_not_displace_forge`.
-    {
-        let (mut state, rome_cap, _other_city) =
-            new_six_civ_state(rome_seed, rome, other, true, false);
-        configure_industry_iron_and_steel(&mut state, rome, rome_cap, 1, 1);
-        let waiting_city = add_industrial_city(&mut state, rome, at(4, 15), false, false);
-        let units = spawn_frontline_spearmen(&mut state, rome, 2);
-        let view = player_view(&state, rome);
-
-        assert_eq!(iron_spare(&view), 1);
-        assert_eq!(steel_spare(&view), Some(1));
-        assert!(
-            view.industry.is_some(),
-            "real player_view carries IndustryView"
-        );
-
-        let forge_order = Order::SetProduction {
-            city: waiting_city,
-            item: ProductionItem::Building {
-                building: BuildingKind::Forge,
-            },
-        };
-        let mut p = hard_planner(&view, None);
-        p.orders.push(forge_order.clone());
-        p.plan_rome_peace_siege_buys();
-        // Current & adopted-plan cap: remaining Iron after Forge is 0 -> emits 0 Siege.
-        assert!(
-            siege_order_units(&p.orders).is_empty(),
-            "remaining_spare_resource(Iron)==0 after queued Forge keeps Rome peacetime Siege at 0"
-        );
-        let (next_forge, _) = assert_valid_and_resolve(&state, rome, p.orders);
-        assert_eq!(
-            next_forge.cities[&waiting_city].producing,
-            Some(ProductionItem::Building {
-                building: BuildingKind::Forge
-            })
-        );
-
-        // Key real-core fact (Claude 8181238311 item 4): in Industry rules 186, Forge uses Iron
-        // while Siege uses Steel, so [SetProduction Forge, UpgradeSiege] do NOT conflict in
-        // within_budget or core! Keeping Rome capped by Iron is an intentional restraint, not a
-        // core supply conflict.
-        let both = vec![forge_order, Order::UpgradeSiege { unit: units[0] }];
-        assert_eq!(within_budget(&view, both.clone()), both);
-        let (next_both, _) = assert_valid_and_resolve(&state, rome, both);
-        assert_eq!(
-            next_both.cities[&waiting_city].producing,
-            Some(ProductionItem::Building {
-                building: BuildingKind::Forge
-            })
-        );
-        assert!(next_both.units[&units[0]].siege);
-    }
-
-    // --- D: Rome WITHOUT waiting Forge (industry_floor == 0) ---
-    // D1: 2 Iron / 1 Steel -> today over-promises 2 Siege; adopted plan min(2, 1) = 1.
-    {
-        let (mut state, rome_cap, _other_city) =
-            new_six_civ_state(rome_seed, rome, other, true, false);
-        configure_industry_iron_and_steel(&mut state, rome, rome_cap, 2, 1);
-        let _units = spawn_frontline_spearmen(&mut state, rome, 2);
-        let view = player_view(&state, rome);
-
-        assert_eq!(iron_spare(&view), 2);
-        assert_eq!(steel_spare(&view), Some(1));
-        assert_eq!(
-            industry_building_reserve_after(&view, &[], Resource::Iron),
-            0,
-            "no waiting Forge city -> Iron reserve is 0"
-        );
-
-        let mut p = hard_planner(&view, None);
-        p.plan_rome_peace_siege_buys();
-        let planned = siege_order_units(&p.orders);
-        assert_eq!(
-            planned.len(),
-            2,
-            "current: Rome without waiting Forge over-commits 2 Siege on 1 Steel (fail-before expectation: 1)"
-        );
-        assert_eq!(validate_orders(&state, rome, &p.orders).len(), 1);
-        let budgeted = within_budget(&view, p.orders.clone());
-        assert_eq!(siege_order_units(&budgeted), vec![planned[0]]);
-        let (next, _) = assert_valid_and_resolve(&state, rome, budgeted);
-        assert!(next.units[&planned[0]].siege && !next.units[&planned[1]].siege);
-    }
-
-    // D2: 0 Iron / 2 Steel without waiting Forge -> both current and adopted plan min(0, 2) buy 0.
-    {
-        let (mut state, rome_cap, _other_city) =
-            new_six_civ_state(rome_seed, rome, other, true, false);
-        configure_industry_iron_and_steel(&mut state, rome, rome_cap, 0, 2);
-        let _units = spawn_frontline_spearmen(&mut state, rome, 2);
-        let view = player_view(&state, rome);
-
-        assert_eq!(iron_spare(&view), 0);
-        assert_eq!(steel_spare(&view), Some(2));
-        assert_eq!(
-            industry_building_reserve_after(&view, &[], Resource::Iron),
-            0
-        );
-
-        let mut p = hard_planner(&view, None);
-        p.plan_rome_peace_siege_buys();
-        assert!(
-            siege_order_units(&p.orders).is_empty(),
-            "both current and adopted plan min(0, 2)=0 buy 0 without loosening Rome's Iron cap"
-        );
-    }
+    assert_eq!(draws_checked, 12);
+    assert_eq!(seats_checked, 72);
+    assert_eq!(rome_seats + non_rome_seats, seats_checked);
+    eprintln!(
+        "[4050 peace Industry ON] block=1531001..=1531012 draws={draws_checked} seats={seats_checked} rome_draws={rome_draws} rome_seats={rome_seats} non_rome_seats={non_rome_seats} rome_at={rome_occurrences:?}"
+    );
 }
 
 // ================================================================================================
@@ -2035,23 +2274,66 @@ fn industry_off_counts_iron_consistently_with_zero_divergence() {
         assert_eq!(errs[0].index, 2);
     }
 
-    // --- Rome at Peace, Industry OFF, 2 spare Iron ---
+    // --- Peace buyer across fixed block 1531001..=1531012, Industry OFF, 2 spare Iron ---
     {
-        let (rome_seed, rome) = first_seed_with_rome(BASE_SEED);
-        let other = PlayerId((rome.0 + 1) % 6);
-        let (mut state, _cap, _other_city) =
-            setup_industry_off_two_iron(rome_seed, rome, other, false);
-        let _units = spawn_frontline_spearmen(&mut state, rome, 3);
-        let view = player_view(&state, rome);
+        let mut draws_checked = 0usize;
+        let mut seats_checked = 0usize;
+        let mut rome_draws = 0usize;
+        let mut rome_seats = 0usize;
+        let mut non_rome_seats = 0usize;
+        let mut rome_occurrences: Vec<(u64, u8)> = Vec::new();
 
-        assert!(!view.rule_experiments.industry);
-        assert_eq!(iron_spare(&view), 2);
-        let mut p = hard_planner(&view, None);
-        p.plan_rome_peace_siege_buys();
-        assert_eq!(siege_order_units(&p.orders).len(), 2);
-        let budgeted = within_budget(&view, p.orders.clone());
-        assert_eq!(budgeted, p.orders);
-        let (next, _) = assert_valid_and_resolve(&state, rome, budgeted);
-        assert_eq!(iron_spare(&player_view(&next, rome)), 0);
+        for seed in PEACE_SEED_BLOCK {
+            draws_checked += 1;
+            let roster = six_random_factions(seed);
+            let mut saw_rome_in_draw = false;
+
+            for seat in 0..6u8 {
+                seats_checked += 1;
+                let me_seat = PlayerId(seat);
+                let other = PlayerId((seat + 1) % 6);
+                let faction = roster[seat as usize];
+
+                let (mut state, _cap, _other_city) =
+                    setup_industry_off_two_iron(seed, me_seat, other, false);
+                assert_eq!(state.player(me_seat).faction, faction);
+                let _units = spawn_frontline_spearmen(&mut state, me_seat, 3);
+                let view = player_view(&state, me_seat);
+
+                assert!(!view.rule_experiments.industry);
+                assert_eq!(iron_spare(&view), 2);
+                let mut p = hard_planner(&view, None);
+                p.plan_rome_peace_siege_buys();
+
+                if faction != Faction::Rome {
+                    non_rome_seats += 1;
+                    assert!(
+                        p.orders.is_empty(),
+                        "Industry OFF: non-Rome seat {seat} ({faction:?}, seed {seed}) must not emit Rome-only peace Siege: {:?}",
+                        p.orders
+                    );
+                } else {
+                    saw_rome_in_draw = true;
+                    rome_seats += 1;
+                    rome_occurrences.push((seed, seat));
+                    assert_eq!(siege_order_units(&p.orders).len(), 2);
+                    let budgeted = within_budget(&view, p.orders.clone());
+                    assert_eq!(budgeted, p.orders);
+                    let (next, _) = assert_valid_and_resolve(&state, me_seat, budgeted);
+                    assert_eq!(iron_spare(&player_view(&next, me_seat)), 0);
+                }
+            }
+
+            if saw_rome_in_draw {
+                rome_draws += 1;
+            }
+        }
+
+        assert_eq!(draws_checked, 12);
+        assert_eq!(seats_checked, 72);
+        assert_eq!(rome_seats + non_rome_seats, seats_checked);
+        eprintln!(
+            "[4050 peace Industry OFF] block=1531001..=1531012 draws={draws_checked} seats={seats_checked} rome_draws={rome_draws} rome_seats={rome_seats} non_rome_seats={non_rome_seats} rome_at={rome_occurrences:?}"
+        );
     }
 }
