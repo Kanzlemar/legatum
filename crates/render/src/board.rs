@@ -21,6 +21,7 @@ mod growth;
 mod idle;
 mod land;
 mod landmarks;
+mod lean;
 mod light;
 mod march;
 mod models;
@@ -66,7 +67,7 @@ const FOG: Color = Color {
 };
 
 /// Numbers in a row of [`Board::pose_units`].
-pub const POSE: usize = 15;
+pub const POSE: usize = 17;
 
 /// `Board` in light.wgsl.
 #[repr(C)]
@@ -260,11 +261,13 @@ struct Pose {
     gear: [f32; 2],
     /// Its place without the lunge it makes or the blow it takes, but with any step aside for another.
     rest: [f32; 2],
+    /// How far it leans east and south for each unit of its height, from a blow, a shot of its own or a turn.
+    lean: [f32; 2],
 }
 
 impl Pose {
     /// Unit, tile, place, heading, share of the turn to it, clip, how far through, of how much, distance rolled, fade, the
-    /// place of its siege gear, and its own without a lunge or a blow.
+    /// place of its siege gear, its own without a lunge or a blow, and how it leans.
     fn read(row: &[f32; POSE]) -> Option<Self> {
         let &[
             unit,
@@ -282,6 +285,8 @@ impl Pose {
             gear_y,
             rest_x,
             rest_y,
+            lean_x,
+            lean_y,
         ] = row;
         let whole = |v: f32| v >= 0. && v.fract() == 0.;
         if !row.iter().all(|v| v.is_finite()) || !whole(unit) || !whole(home) {
@@ -291,8 +296,7 @@ impl Pose {
             0. => (None, 0.),
             1. if total > 0. => (Some("march"), done / total),
             2. | 5. => (Some("strike"), done),
-            // A struck piece has no movement of its own yet.
-            3. => (None, 0.),
+            3. => (Some("hit"), done),
             4. => (Some("fall"), done),
             _ => return None,
         };
@@ -309,6 +313,7 @@ impl Pose {
             fade: fade.clamp(0., 1.),
             gear: [gear_x, gear_y],
             rest: [rest_x, rest_y],
+            lean: [lean_x, lean_y].map(|v| v.clamp(-0.5, 0.5)),
         })
     }
 
@@ -2215,7 +2220,9 @@ impl Board {
             let march = loaded.clips.get("march");
             // pose_units already rejects tiles that are only remembered.
             // Whatever has no march, such as an aircraft, stands as it glides along.
-            let clip = p.clip.filter(|&c| c != "march" || march.is_some());
+            // Without a movement of its own for a blow it goes on standing, and only leans.
+            let own = |c: &&str| !matches!(*c, "march" | "hit") || loaded.clips.contains_key(*c);
+            let clip = p.clip.filter(own);
             let idle = loaded.idle.filter(|_| self.drawn > 0. && clip.is_none());
             let mut blend = [0; 4];
             let gait = loaded.gait.as_ref();
@@ -2232,8 +2239,9 @@ impl Board {
                     clip.at(p.rolled / clip.stride)
                 }
                 (Some("march"), Some(clip)) => {
-                    let bones = loaded.pack.bend.as_ref().map_or(0, |b| b.bones);
                     let steps = gait.map_or(p.steps, |g| 2. * g.cycles * p.steps);
+                    // A pack that says how it walks has said how many steps that is.
+                    let bones = if gait.is_some() { 0 } else { loaded.bones };
                     let (phase, rest) = march::step(p.share, steps, bones);
                     blend[0] = rest;
                     if let Some(idle) = loaded.idle {
@@ -2268,14 +2276,22 @@ impl Board {
                 if gait.is_some() {
                     [body.tint[0], body.tint[1]] = march::rolled(p.rolled);
                 }
-                if idle.is_some() {
+                // A boat asks for its frames with the swell below, and for none where that can't be seen.
+                if idle.is_some() && piece != "ship" {
                     let middle = [x, y, at[2] + model.high / 2.];
                     if sees(middle, model.radius.hypot(model.high / 2.)) {
-                        let flies = loaded.flight.is_some();
+                        let flies = flight::flies(&name);
                         let rate = if flies { flight::rate(near(middle)) } else { 4 };
                         self.ambient = self.ambient.max(rate);
                     }
                 }
+                let carriage = if loaded.flight.is_some() {
+                    lean::FLIES
+                } else if lean::drives(unit.kind) {
+                    lean::ROLLS
+                } else {
+                    lean::STANDS
+                };
                 let mut lap = None;
                 if piece == "ship" {
                     let middle = |tile: u32| {
@@ -2289,12 +2305,15 @@ impl Board {
                     let shown =
                         afloat::takes(afloat::rests(p.clip, p.share, p.steps), harbour, near(at));
                     afloat::ride(&mut body, unit.id, home, self.drawn, shown);
+                    lean::heel(&mut body, p.lean);
                     lap = (shown > 0.).then_some(afloat::Lap {
                         at: [x, y],
                         base,
                         shown,
                         tip: body.tip,
                     });
+                } else {
+                    lean::give(&mut body, p.lean, carriage);
                 }
                 let visible = stand(pack, model, body, PIECES_FINE.map(|k| k * model.high), 2.);
                 if let Some(lap) = lap.filter(|_| visible) {
@@ -2826,7 +2845,9 @@ mod tests {
     #[test]
     fn a_fallen_piece_lies_a_moment_and_then_goes_under() {
         let down = |fade| {
-            let row = [1., 0., 0., 0., 0., 0., 4., 1., 1., 0., fade, 0., 0., 0., 0.];
+            let row = [
+                1., 0., 0., 0., 0., 0., 4., 1., 1., 0., fade, 0., 0., 0., 0., 0., 0.,
+            ];
             Pose::read(&row).unwrap().sunk(38., 14.)
         };
         assert_eq!(down(0.), 0.);
@@ -2890,6 +2911,8 @@ mod tests {
                 0.,
                 x,
                 y,
+                x,
+                y,
                 0.,
                 0.,
             ];
@@ -2926,7 +2949,7 @@ mod tests {
     #[test]
     fn a_pose_reads_whole_or_not_at_all() {
         let walk = [
-            3., 7., 40., 50., 1., 0.5, 1., 12., 60., 99., 0., 60., 55., 38., 50.,
+            3., 7., 40., 50., 1., 0.5, 1., 12., 60., 99., 0., 60., 55., 38., 50., 0.1, 0.,
         ];
         let p = Pose::read(&walk).unwrap();
         assert_eq!((p.unit, p.home, p.at), (3, 7, [40., 50.]));
@@ -3028,7 +3051,13 @@ mod tests {
         }
         .make(d)
         .create_view(&Default::default());
-        for name in ["unit-foot", "unit-gun", "unit-drones"] {
+        for name in [
+            "unit-foot",
+            "unit-howitzer",
+            "unit-drones",
+            "unit-jet-bomber",
+            "unit-stealth-bomber",
+        ] {
             board
                 .install_pack(d, q, name, &pack::files(name), &|_, _, _| Ok(()))
                 .unwrap();
@@ -3040,7 +3069,9 @@ mod tests {
             board.update(d, &land.to_string()).unwrap();
             let units = serde_json::json!([0, [{"id": 1, "kind":kind, "color":[20,80,100,255]}]]);
             board.update_units(&units.to_string()).unwrap();
-            board.pose_units(&[0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y, x, y]);
+            board.pose_units(&[
+                0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y, x, y, 0., 0.,
+            ]);
             board.set_view(aim, 1., 90., 0., [128., 128.]).unwrap();
             board.draw(d, q, &screen, [128, 128], seconds);
             (
@@ -3056,7 +3087,7 @@ mod tests {
             (0, false, true)
         );
         assert_eq!(draw("Spearman", true, [x, y], 0.), (0, true, true));
-        assert_eq!(draw("FieldCannon", true, [x, y], 3.), (0, true, true));
+        assert_eq!(draw("Howitzer", true, [x, y], 3.), (0, true, true));
         assert_eq!(draw("Spearman", false, [x, y], 4.), (0, false, false));
         // A drone leans, and stands still on a stopped clock, in the shadow pass alone and out of sight.
         assert_eq!(draw("CombatDrone", true, [x, y], 5.), (4, true, true));
@@ -3067,6 +3098,23 @@ mod tests {
             (0, false, true)
         );
         assert!(board.discs.list.is_empty());
+        // From far off nobody could see an aircraft lean, whether its clip is made here or comes with its pack.
+        let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": [8, 8],
+            "tiles": vec![("Plains",true,0);64], "wonders": []});
+        board.update(d, &land.to_string()).unwrap();
+        for kind in ["CombatDrone", "JetBomber", "StealthBomber"] {
+            let units = serde_json::json!([0, [{"id": 1, "kind":kind, "color":[20,80,100,255]}]]);
+            board.update_units(&units.to_string()).unwrap();
+            for (zoom, asked) in [(0.5, 0), (1., 4)] {
+                board.pose_units(&[
+                    0., 34., x, y, 0., 0., 0., 0., 0., 0., 0., x, y, x, y, 0., 0.,
+                ]);
+                board.set_view([x, y], zoom, 90., 0., [128., 128.]).unwrap();
+                board.draw(d, q, &screen, [128, 128], 8.);
+                assert!(!board.crowds[0].is_empty(), "{kind} at {zoom}");
+                assert_eq!(board.ambient(), asked, "{kind} at {zoom}");
+            }
+        }
     }
 
     #[test]
@@ -3281,6 +3329,8 @@ mod tests {
                 gear[1],
                 x + away,
                 y,
+                0.,
+                0.,
             ]);
             board.prepare(d, q);
             let town = &board.models.find(&built_town(40)).unwrap().1.pack.models["town"];
