@@ -205,7 +205,7 @@ impl Planner<'_> {
             held.into_iter().map(|c| c.city).collect()
         };
         let (ours, theirs) = (ranked(v.team), ranked(front.enemy));
-        let mut best: Option<((i32, Reverse<usize>), BTreeSet<CityId>)> = None;
+        let mut best = None;
         for i in 0..=ours.len() {
             for j in 0..=theirs.len() {
                 let cities: BTreeSet<CityId> =
@@ -214,7 +214,10 @@ impl Planner<'_> {
                     continue;
                 }
                 let key = (self.terms_value(&us, &cities), Reverse(cities.len()));
-                if best.as_ref().is_none_or(|(old, _)| key > *old) {
+                if best
+                    .as_ref()
+                    .is_none_or(|(old, _): &(_, BTreeSet<CityId>)| key > *old)
+                {
                     best = Some((key, cities));
                 }
             }
