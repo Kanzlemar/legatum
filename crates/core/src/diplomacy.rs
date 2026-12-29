@@ -1978,7 +1978,8 @@ pub(crate) fn view_detail_with_public(
             };
             let cost = order_cost(state, d, team, &order, effective);
             let (new_wars, calls, also_agree) = action_effects(state, d, team, &order);
-            let upkeep = signed_kind(d, &order).upkeep_for_cities(state.cities_of(me).count());
+            let upkeep = signed_kind(d, &order)
+                .upkeep_for_cities(crate::limited_wars::owned_cities(state, me).count());
             let betrayal = betrays_in(state, d, team, &order, effective);
             DiplomaticAction {
                 order,

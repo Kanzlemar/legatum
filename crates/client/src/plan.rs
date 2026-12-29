@@ -2375,6 +2375,7 @@ fn sim_city_yields_with_tile_bonus(
             .iter()
             .filter(|other| {
                 other.owner == view.me
+                    && other.occupied_from.is_none()
                     && other.id != c.id
                     && other.pos.distance(c.pos) <= data::INDIA_NETWORK_RADIUS
             })
@@ -3237,7 +3238,7 @@ impl SimEmpireContext {
                 })
         };
         for (&other_id, other) in sim_cities {
-            if other_id == cid {
+            if other_id == cid || other.view.occupied_from.is_some() {
                 continue;
             }
             if other.producing.is_some_and(data::is_great_work_item)
@@ -4339,7 +4340,9 @@ fn raze_forecast_single_pass(
     let mut own_cities: Vec<&CityView> =
         view.cities.iter().filter(|c| c.owner == view.me).collect();
     own_cities.sort_by_key(|c| c.id);
-    let own_city_count = own_cities.len() as i32;
+    // A city the army only occupies (Limited wars) is not one more to pay for.
+    let owned = own_cities.iter().filter(|c| c.occupied_from.is_none());
+    let own_city_count = owned.count() as i32;
     let settler_cost = |settlers: i32, mil_sci: bool| {
         let scale = (own_city_count + settlers - 1).max(0);
         economy::settler_production_cost_for(&view.rule_experiments, faction, mil_sci, scale)

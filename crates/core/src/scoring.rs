@@ -273,10 +273,14 @@ pub fn score_parts(state: &GameState, p: PlayerId) -> Vec<(ScorePart, u32, u32)>
     let player = state.player(p);
     let counts = if player.alive {
         [
-            state.cities_of(p).count() as u32,
-            state.cities_of(p).map(|c| c.buildings.len() as u32).sum(),
+            crate::limited_wars::owned_cities(state, p).count() as u32,
+            crate::limited_wars::owned_cities(state, p)
+                .map(|c| c.buildings.len() as u32)
+                .sum(),
             crate::eras::known_count(state.setup.rule_experiments, &player.techs) as u32,
-            state.cities_of(p).map(|c| c.population.max(0) as u32).sum(),
+            crate::limited_wars::owned_cities(state, p)
+                .map(|c| c.population.max(0) as u32)
+                .sum(),
             vp_total(state, p),
         ]
     } else {

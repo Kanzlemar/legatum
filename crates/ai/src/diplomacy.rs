@@ -231,7 +231,8 @@ pub fn treaty_upkeep(v: &PlayerView, kind: TreatyKind, partner: TeamId) -> i32 {
     if kind == TreatyKind::Alliance && v.alliance_upkeep_waived_by(v.team, partner).is_some() {
         return 0;
     }
-    kind.upkeep_for_cities(v.cities.iter().filter(|c| c.owner == v.me).count())
+    let owned = |c: &&legatum_core::view::CityView| c.owner == v.me && c.occupied_from.is_none();
+    kind.upkeep_for_cities(v.cities.iter().filter(owned).count())
 }
 
 /// Hexes from our nearest city (or unit, before we have a city) to their nearest known city or

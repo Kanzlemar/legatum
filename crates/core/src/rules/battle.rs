@@ -12,7 +12,7 @@ use super::{hostile, is_military, is_threat, promotion};
 use crate::bitset::BitSet;
 use crate::combat::{self, ROLL_MIN};
 use crate::data::{self, CAPTURE_RESISTANCE_TURNS};
-use crate::events::{Attacker, Defender, Event};
+use crate::events::{Defender, Event};
 use crate::experiments::FactionRule;
 use crate::hex::Hex;
 use crate::los;
@@ -867,6 +867,18 @@ fn apply_stage(
             is_military(u.kind).then_some((*id, u.owner, u.kind, u.pos))
         })
         .collect();
+    if crate::limited_wars::enabled(state) {
+        for id in &dead {
+            let u = &state.units[id];
+            let chained = carry.relief.get(id).map(|_| stage_start);
+            let at = carry.relief.get(id).copied().unwrap_or(u.pos);
+            let owner = u.owner;
+            let by = kill_participants(events, *id, owner, at, stage_start, chained);
+            for (by, _) in by {
+                crate::limited_wars::note_loss(state, *id, owner, by);
+            }
+        }
+    }
     for id in &dead {
         destroy_unit(state, *id, events);
     }
@@ -894,11 +906,12 @@ fn kill_participants(
     victim_at: Hex,
     city_since: usize,
     chained: Option<usize>,
-) -> BTreeSet<UnitId> {
+) -> BTreeSet<(PlayerId, Option<UnitId>)> {
     let mut participants = BTreeSet::new();
     for (index, event) in events.iter().enumerate() {
         let Event::Battle {
             attacker,
+            attacker_owner,
             defender,
             at,
             damage_to_attacker,
@@ -913,9 +926,8 @@ fn kill_participants(
             && *owner == victim_owner
             && *at == victim_at
             && *damage_to_defender > 0
-            && let Attacker::Unit(attacker_id) = attacker
         {
-            participants.insert(*attacker_id);
+            participants.insert((*attacker_owner, attacker.unit()));
         }
         if let Defender::Unit { unit, owner, .. } = defender
             && chained.is_some_and(|since| index >= since)
@@ -923,20 +935,20 @@ fn kill_participants(
             && *owner == victim_owner
             && *at == victim_at
             && *damage_to_defender > 0
-            && let Attacker::Unit(attacker_id) = attacker
         {
-            participants.insert(*attacker_id);
+            participants.insert((*attacker_owner, attacker.unit()));
         }
-        if let Defender::Unit { unit, .. } = defender {
-            if *unit == victim_id
-                && *damage_to_defender > 0
-                && let Attacker::Unit(attacker_id) = attacker
-            {
-                participants.insert(*attacker_id);
-            }
-            if attacker.unit() == Some(victim_id) && *damage_to_attacker > 0 {
-                participants.insert(*unit);
-            }
+        if let Defender::Unit { unit, .. } = defender
+            && *unit == victim_id
+            && *damage_to_defender > 0
+        {
+            participants.insert((*attacker_owner, attacker.unit()));
+        }
+        if attacker.unit() == Some(victim_id) && *damage_to_attacker > 0 {
+            participants.insert(match defender {
+                Defender::Unit { unit, owner, .. } => (*owner, Some(*unit)),
+                Defender::City { owner, .. } => (*owner, None),
+            });
         }
     }
     participants
@@ -967,7 +979,7 @@ fn flower_wars(
         chained,
     )
     .into_iter()
-    .filter_map(|id| state.units.get(&id))
+    .filter_map(|(_, id)| state.units.get(&id?))
     .filter(|u| {
         u.hp > 0
             && !u.owner.is_barbarian()
@@ -982,8 +994,7 @@ fn flower_wars(
     .map(|u| u.owner)
     .collect();
     for owner in owners {
-        let city = state
-            .cities_of(owner)
+        let city = crate::limited_wars::owned_cities(state, owner)
             .min_by_key(|c| (c.pos.distance(victim_at), c.id))
             .map(|c| c.id);
         if let Some(city) = city {
@@ -1520,6 +1531,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
         };
         state.player_mut(captor).gold =
             crate::validation::credit_gold(state.player(captor).gold, sack_gold);
+        crate::limited_wars::note_hangar(state, city, captor);
         super::air::lose_city_aircraft(state, city, events);
         state.cities.remove(&city);
         for i in 0..state.map.tiles.len() {
@@ -1583,6 +1595,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     );
     // Record walled status before Mongols strip Walls and before clearing siege breach state.
     // The captor takes the city, not its aircraft: they are lost with it.
+    crate::limited_wars::note_hangar(state, city, captor);
     super::air::lose_city_aircraft(state, city, events);
     // Occupation lock: the new record is the civ just taken from; none for a city its captor's
     // team is retaking, and barbarians never lock.
@@ -1688,6 +1701,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
         .map(|u| u.id)
         .collect();
     for id in doomed {
+        crate::limited_wars::note_loss(state, id, state.units[&id].owner, captor);
         destroy_unit(state, id, events);
     }
     if bounty > 0 {
@@ -2408,7 +2422,7 @@ mod tests {
                 "{blocker:?} must not block city fire"
             );
             assert!(events.iter().any(|e| matches!(e, Event::Battle {
-                attacker: Attacker::City { city: firing },
+                attacker: crate::events::Attacker::City { city: firing },
                 defender: Defender::Unit { unit: target, .. }, ..
             } if *firing == city && *target == spearman)));
         }

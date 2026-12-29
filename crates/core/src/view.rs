@@ -3392,7 +3392,7 @@ fn build_player_view(
             if let Some(i) = state.map.index(c.pos) {
                 own_centres[i] = true;
             }
-            if !lightweight {
+            if !lightweight && !crate::limited_wars::is_occupied(state, c) {
                 own_city_count += 1;
             }
         }

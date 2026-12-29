@@ -381,7 +381,11 @@ fn upkeep_line(view: &PlayerView) -> Option<String> {
     if added <= 0 {
         return None;
     }
-    let n = view.cities.iter().filter(|c| c.owner == view.me).count() + 1;
+    let owned = |c: &&CityView| c.owner == view.me && c.occupied_from.is_none();
+    let n = view.cities.iter().filter(owned).count() + 1;
+    // Limited wars: a city costs nothing until a Peace lets you keep it.
+    let limited = view.rule_experiments.limited_wars;
+    let verb = if limited { "keep" } else { "take" };
     let suffix = match (n % 100, n % 10) {
         (11..=13, _) => "th",
         (_, 1) => "st",
@@ -390,7 +394,7 @@ fn upkeep_line(view: &PlayerView) -> Option<String> {
         _ => "th",
     };
     Some(format!(
-        "If you take it, upkeep rises {added} Gold a turn (your {n}{suffix} city)."
+        "If you {verb} it, upkeep rises {added} Gold a turn (your {n}{suffix} city)."
     ))
 }
 

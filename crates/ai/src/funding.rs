@@ -102,7 +102,8 @@ pub(crate) fn alliance_upkeep_delta(view: &legatum_core::PlayerView, orders: &[O
     ) {
         return 0;
     }
-    let cities = view.cities.iter().filter(|c| c.owner == view.me).count();
+    let owned = (view.cities.iter()).filter(|c| c.owner == view.me && c.occupied_from.is_none());
+    let cities = owned.count();
     let mut upkeep = 0;
     for order in orders {
         let Order::RespondToProposal {

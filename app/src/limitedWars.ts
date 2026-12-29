@@ -14,6 +14,8 @@ export function settlementFront(view: PlayerView, team: TeamId, offer?: Pick<Pea
   return front && (!view.diplomacy.deals || !!offer?.settlement?.claims.length || (front.cities ?? []).some((c) => c.holder !== c.legal)) ? front : undefined;
 }
 export const isOccupied = (c: Pick<CityView, 'occupied_from'>): boolean => c.occupied_from != null;
+/** How many cities are the viewer's own, for the prices that rise with them: one an army only occupies costs nothing. */
+export const ownedCityCount = (view: Pick<PlayerView, 'cities' | 'me'>): number => view.cities.filter((c) => c.owner === view.me && !isOccupied(c)).length;
 
 const teamOf = (view: PlayerView, player: number): TeamId | undefined => view.players.find((p) => p.id === player)?.team;
 export const ours = (view: PlayerView, player: number) => teamOf(view, player) === view.team;

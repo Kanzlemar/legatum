@@ -1877,8 +1877,7 @@ pub fn explore_ruin(state: &mut GameState, unit: UnitId, events: &mut Vec<Event>
     // The reward is fixed per ruin at map generation: it depends only on the game seed and the
     // ruin's tile, never on the turn or on which unit steps in (rules 103). It stays hidden.
     let roll = ruin_roll(state.setup.seed, pos);
-    let nearest_city = state
-        .cities_of(owner)
+    let nearest_city = crate::limited_wars::owned_cities(state, owner)
         .filter(|c| c.population < crate::validation::MAX_POPULATION)
         .min_by_key(|c| (c.pos.distance(pos), c.id))
         .map(|c| c.id);

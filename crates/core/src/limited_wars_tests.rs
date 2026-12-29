@@ -1201,3 +1201,117 @@ fn an_occupied_colony_is_a_colony_again_once_it_is_kept() {
     let (s, _) = settle(&w.s, A, B, &[colony]);
     assert!(colonies(&s));
 }
+
+fn losses(s: &GameState) -> [u32; 2] {
+    s.diplomacy.as_ref().unwrap().limited.tolls[0].units_lost
+}
+
+/// Three of A's Spearmen storm B's second city, which has `hp` and one weak Spearman.
+fn storm(hp: i32, supporters: usize) -> GameState {
+    let mut w = world();
+    let city = w.b[1];
+    let at = w.s.cities[&city].pos;
+    w.s.turn = 27;
+    toll(&mut w.s, A, B).since = 1;
+    w.s.cities.get_mut(&city).unwrap().hp = hp;
+    let around = at.neighbors();
+    let weak = |s: &mut GameState, at: Hex| {
+        let id = spawn_unit(s, B, UnitKind::Spearman, at);
+        s.units.get_mut(&id).unwrap().hp = 4;
+        id
+    };
+    weak(&mut w.s, at);
+    let mut orders = Vec::new();
+    for near in &around[..supporters] {
+        let unit = weak(&mut w.s, *near);
+        orders.push((B, Order::MoveUnit { unit, to: at }));
+    }
+    for near in &around[3..6] {
+        let unit = spawn_unit(&mut w.s, A, UnitKind::Spearman, *near);
+        orders.push((A, Order::MoveUnit { unit, to: at }));
+    }
+    let (s, _) = turn(&w.s, &orders);
+    assert_eq!(s.cities[&city].owner, A, "hp {hp}: it falls");
+    s
+}
+
+#[test]
+fn every_unit_a_storm_kills_counts_once_and_can_start_the_countdown() {
+    for hp in [0, 1] {
+        let s = storm(hp, 0);
+        assert_eq!(losses(&s), [0, 1], "hp {hp}");
+        let (a, b) = (s.team_of(A), s.team_of(B));
+        assert_eq!(limited_wars::weariness(&s, b, a).unwrap().total, 100);
+        let toll = &s.diplomacy.as_ref().unwrap().limited.tolls[0];
+        assert_eq!(toll.countdown.as_ref().unwrap().ends_turn, 29, "hp {hp}");
+    }
+    // The supporters who moved in to help have no battle report of their own.
+    assert_eq!(losses(&storm(0, 2)), [0, 3]);
+    assert!(storm(1, 0).diplomacy.unwrap().limited.fallen.is_empty());
+}
+
+#[test]
+fn aircraft_lost_with_their_city_count() {
+    let mut w = world();
+    let city = w.b[1];
+    for _ in 0..2 {
+        crate::rules::air::base_new(&mut w.s, city, UnitKind::Bomber);
+    }
+    w.s.cities.get_mut(&city).unwrap().hp = 0;
+    let at = w.s.cities[&city].pos;
+    let unit = spawn_unit(&mut w.s, A, UnitKind::Spearman, at.neighbors()[0]);
+    let (s, _) = turn(&w.s, &[(A, Order::MoveUnit { unit, to: at })]);
+    assert_eq!(s.cities[&city].owner, A);
+    assert_eq!(losses(&s), [0, 2]);
+}
+
+/// India's network, the price of a Settler and of an Alliance, the score and the Diwan count the
+/// cities an empire owns: an occupied one joins them with the Peace that keeps it.
+#[test]
+fn an_occupied_city_changes_no_price_and_links_no_network() {
+    let mut w = world_with(true, [Faction::India, Faction::Germany, Faction::Athens]);
+    let near = add_city(&mut w.s, B, Hex::from_offset(8, 4), 6);
+    let settler = ProductionItem::Unit {
+        unit: UnitKind::Settler,
+    };
+    let read = |s: &GameState| {
+        let capital = &s.cities[&w.a[0]];
+        let action = player_view(s, A)
+            .diplomacy
+            .actions
+            .iter()
+            .map(|a| a.upkeep)
+            .max();
+        (
+            economy::production_cost(s, A, settler),
+            economy::city_totals(s, capital).food,
+            action,
+            crate::scoring::score_parts(s, A)[0].1,
+        )
+    };
+    let before = read(&w.s);
+    take(&mut w.s, near, A);
+    assert_eq!(read(&w.s), before, "occupied");
+    let mut cache = crate::yields_cache::ViewCache::default();
+    let capital = |s: &GameState, cache: &mut crate::yields_cache::ViewCache| {
+        cache.begin(s);
+        let c = &s.cities[&w.a[0]];
+        let mut entry = cache.take(s, c);
+        let food = entry
+            .totals(s, c, c.population, c.resistance, c.producing)
+            .food;
+        cache.put(c.id, entry);
+        food
+    };
+    assert_eq!(capital(&w.s, &mut cache), before.1);
+    let mut kept = w.s.clone();
+    kept.cities.get_mut(&near).unwrap().occupied_from = None;
+    let after = read(&kept);
+    assert!(after.0 > before.0 && after.1 > before.1 && after.3 > before.3);
+    assert!(after.2 > before.2, "{after:?}");
+    assert_eq!(
+        capital(&kept, &mut cache),
+        after.1,
+        "a kept city is new to the cache"
+    );
+}

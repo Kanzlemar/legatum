@@ -13,7 +13,7 @@
 //! `CONQUEST_TARGET` points a team is the coalition pact's target (`diplomacy::pact::pact_target`).
 
 use crate::diplomacy::{DiplomacyState, PeaceProposal, TreatyKind, pair};
-use crate::events::{Attacker, Defender, Event};
+use crate::events::Event;
 use crate::state::{City, GameState};
 use crate::types::{CityId, PlayerId, TeamId, UnitId};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,10 @@ pub struct LimitedWars {
     /// Cities already halved by a capture in a War still going: another capture costs no people.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stormed: Vec<Stormed>,
+    /// This turn's units lost in battle, until its end counts them: the team that lost each one,
+    /// a team that helped kill it, and the unit.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fallen: BTreeSet<(TeamId, TeamId, UnitId)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +60,10 @@ pub struct Stormed {
 
 impl LimitedWars {
     pub fn is_empty(&self) -> bool {
-        self.tolls.is_empty() && self.conquests.is_empty() && self.stormed.is_empty()
+        self.tolls.is_empty()
+            && self.conquests.is_empty()
+            && self.stormed.is_empty()
+            && self.fallen.is_empty()
     }
 
     fn toll(&self, a: TeamId, b: TeamId) -> Option<&WarToll> {
@@ -533,50 +540,46 @@ fn add_points(d: &mut DiplomacyState, team: TeamId, turn: u32, points: i32) {
     d.limited.conquests.push(Conquest { team, turn, points });
 }
 
-/// Distinct units each side lost to the other in this turn's battles, and cities it destroyed.
+/// `unit` of `owner` falls in battle, and `by` had a part in it: once for each such enemy.
+pub(crate) fn note_loss(state: &mut GameState, unit: UnitId, owner: PlayerId, by: PlayerId) {
+    if !enabled(state) || owner.is_barbarian() || by.is_barbarian() {
+        return;
+    }
+    let (owner, by) = (state.team_of(owner), state.team_of(by));
+    if owner != by
+        && let Some(d) = &mut state.diplomacy
+    {
+        d.limited.fallen.insert((owner, by, unit));
+    }
+}
+
+/// The aircraft based in `city` are lost as `by` takes or destroys it.
+pub(crate) fn note_hangar(state: &mut GameState, city: CityId, by: PlayerId) {
+    let based = state.aircraft.iter().filter(|a| a.city == city);
+    let planes: Vec<UnitId> = based.map(|a| a.id).collect();
+    let owner = state.cities[&city].owner;
+    for plane in planes {
+        note_loss(state, plane, owner, by);
+    }
+}
+
+/// Count the units each side lost to the other this turn, and the cities it destroyed.
 fn record_losses(before: &GameState, d: &mut DiplomacyState, events: &[Event], turn: u32) {
-    let mut dead: BTreeSet<(TeamId, TeamId, UnitId)> = BTreeSet::new();
+    let dead = std::mem::take(&mut d.limited.fallen);
     let mut razed: Vec<(TeamId, TeamId, bool)> = Vec::new();
     let team = |p: PlayerId| (!p.is_barbarian()).then(|| before.team_of(p));
     for e in events {
-        match e {
-            Event::Battle {
-                attacker,
-                attacker_owner,
-                defender,
-                attacker_hp_after,
-                defender_hp_after,
-                ..
-            } => {
-                let (Defender::Unit { owner, .. } | Defender::City { owner, .. }) = defender;
-                let (Some(a), Some(b)) = (team(*attacker_owner), team(*owner)) else {
-                    continue;
-                };
-                if let Attacker::Unit(u) = attacker
-                    && *attacker_hp_after <= 0
-                {
-                    dead.insert((a, b, *u));
-                }
-                if let Defender::Unit { unit, .. } = defender
-                    && *defender_hp_after <= 0
-                {
-                    dead.insert((b, a, *unit));
-                }
-            }
-            Event::CityRazed {
-                from,
-                by,
-                original_capital,
-                ordered: false,
-                ..
-            } => {
-                if let (Some(victim), Some(by)) = (team(*from), team(*by))
-                    && victim != by
-                {
-                    razed.push((victim, by, *original_capital));
-                }
-            }
-            _ => {}
+        if let Event::CityRazed {
+            from,
+            by,
+            original_capital,
+            ordered: false,
+            ..
+        } = e
+            && let (Some(victim), Some(by)) = (team(*from), team(*by))
+            && victim != by
+        {
+            razed.push((victim, by, *original_capital));
         }
     }
     let mut at = |victim: TeamId, by: TeamId, f: &dyn Fn(&mut WarToll, usize)| {

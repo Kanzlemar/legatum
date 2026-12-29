@@ -1098,8 +1098,7 @@ fn yields_base<const FULL: bool, const NEED_WORKED: bool>(
             crate::resources::idle_tier_in(state.setup.rule_experiments, owner, city.id, building)
         },
         || {
-            state
-                .cities_of(city.owner)
+            crate::limited_wars::owned_cities(state, city.owner)
                 .filter(|other| {
                     other.id != city.id && other.pos.distance(city.pos) <= INDIA_NETWORK_RADIUS
                 })
@@ -1453,7 +1452,7 @@ pub fn treaty_upkeep(state: &GameState, p: PlayerId) -> Breakdown {
     {
         let other = if r.a == team { r.b } else { r.a };
         let kind = crate::diplomacy::TreatyKind::Alliance;
-        let upkeep = kind.upkeep_for_cities(state.cities_of(p).count());
+        let upkeep = kind.upkeep_for_cities(crate::limited_wars::owned_cities(state, p).count());
         let partner = crate::diplomacy::empire_label(state, other);
         b.add(format!("{kind:?} with {partner}"), upkeep);
         if let Some(winner) = crate::diplomacy::upkeep_waived_by(state, team, other) {
@@ -1491,8 +1490,7 @@ pub fn warband_feed_camps(state: &GameState, p: PlayerId) -> i32 {
         .camps
         .iter()
         .filter(|camp| {
-            state
-                .cities_of(p)
+            crate::limited_wars::owned_cities(state, p)
                 .any(|city| city.pos.distance(camp.pos) <= data::CELTS_WARBAND_FEED_RADIUS)
         })
         .count() as i32
@@ -1752,7 +1750,8 @@ pub fn swiss_interest(state: &GameState, p: PlayerId) -> i32 {
 
 /// Public payout at current treasury and population, before the captured city's population falls.
 pub fn swiss_capture_bounty(state: &GameState, city: &City) -> i32 {
-    if state.player(city.owner).faction != Faction::Switzerland
+    if crate::limited_wars::is_occupied(state, city)
+        || state.player(city.owner).faction != Faction::Switzerland
         || state
             .setup
             .rule_experiments
@@ -1760,7 +1759,9 @@ pub fn swiss_capture_bounty(state: &GameState, city: &City) -> i32 {
     {
         return 0;
     }
-    let total: i32 = state.cities_of(city.owner).map(|c| c.population).sum();
+    let total: i32 = crate::limited_wars::owned_cities(state, city.owner)
+        .map(|c| c.population)
+        .sum();
     if total <= 0 {
         return 0;
     }
@@ -2150,7 +2151,7 @@ pub fn tech_cost(state: &GameState, p: crate::types::PlayerId, tech: TechId) -> 
         );
     }
     if state.setup.rule_experiments.city_research {
-        let extra = (state.cities_of(p).count() as i32 - 2).max(0);
+        let extra = (crate::limited_wars::owned_cities(state, p).count() as i32 - 2).max(0);
         b.add(
             format!("City research (+5% per city beyond two: {extra})"),
             (b.total * extra * 5 + 99) / 100,
@@ -2200,7 +2201,7 @@ pub fn tech_available(state: &GameState, p: crate::types::PlayerId, tech: TechId
 
 /// Number of additional cities and live Settlers beyond the first, used to scale Settler cost.
 pub fn settler_scale_count(state: &GameState, owner: crate::types::PlayerId) -> i32 {
-    let cities = state.cities.values().filter(|c| c.owner == owner).count();
+    let cities = crate::limited_wars::owned_cities(state, owner).count();
     let settlers = state
         .units
         .values()
@@ -3300,9 +3301,7 @@ impl ProductionCheckEnv for CoreProductionEnv<'_> {
                     format!("Build in a city with {}", data::building_name(required))
                 }));
             }
-            let owned = self
-                .state
-                .cities_of(self.city.owner)
+            let owned = crate::limited_wars::owned_cities(self.state, self.city.owner)
                 .filter(|c| c.buildings.has_building(required))
                 .count();
             if owned < count {
@@ -3465,8 +3464,7 @@ fn imperial_diwan_blocker(state: &GameState, city: &City) -> Option<String> {
             existing.name
         ));
     }
-    if let Some(missing) = state
-        .cities_of(city.owner)
+    if let Some(missing) = crate::limited_wars::owned_cities(state, city.owner)
         .find(|c| !c.buildings.has_building(BuildingKind::Market))
     {
         return Some(format!("Build a Revenue Office in {} first", missing.name));

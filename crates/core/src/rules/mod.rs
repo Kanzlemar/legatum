@@ -73,8 +73,7 @@ pub fn gold_as_food_target(
     {
         return None;
     }
-    let city = state
-        .cities_of(player)
+    let city = crate::limited_wars::owned_cities(state, player)
         .min_by_key(|c| (c.pos.distance(at), c.id))?;
     Some(crate::events::FoodReward {
         city: Some(city.id),
