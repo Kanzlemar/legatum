@@ -356,7 +356,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // Bench only (#3894): explicitly set Live Hard for all non-focal seats and metadata.
+    // Verified at e834fb3e2a: missions, Industry, and diplomatic deals already default to true.
+    cli.rival_search = Some(legatum_ai::search::SearchConfig::live_hard());
     if let Some(log) = &cli.retrain {
         return retrain(
             log,
