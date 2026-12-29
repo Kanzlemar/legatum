@@ -419,13 +419,16 @@ mod tests {
             turns_off >= 150,
             "baseline 6-empire game should run 150+ turns cleanly (got {turns_off})"
         );
-        // Verify Provinces actually activated and reduced manual catch-up orders on non-capitals.
+        // Verify Provinces actually activated cleanly during the 155-turn smoke game;
+        // direct catch-up suppression is measured on the controlled midgame fixture below
+        // (two 155-turn full games diverge in city counts and eliminations, so raw un-normalized
+        // catch-up totals across unrelated non-province cities are not a causal comparison).
         eprintln!(
             "smoke 6-empire 155t: provinces_off catchup={catchup_off}, provinces_on catchup={catchup_on}, province_seat_turns={province_turns}"
         );
         assert!(
-            catchup_on <= catchup_off,
-            "expected provinces to not increase manual catch-up orders (on={catchup_on} vs off={catchup_off})"
+            province_turns > 0,
+            "expected provinces to activate during 155-turn 6-empire smoke game"
         );
         // Also verify direct province catch-up reduction when Roadworks + Feudalism are established.
         let mut setup = GameSetup::all_ai(11);
