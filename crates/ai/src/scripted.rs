@@ -2632,12 +2632,15 @@ impl<'a> Planner<'a> {
         )
     }
 
+    /// Our cities that are ours by law too (Limited wars): the ones missions and great deeds count.
+    pub(crate) fn titled_cities(&self) -> impl Iterator<Item = &legatum_core::view::CityView> {
+        (self.ctx.own_cities.iter().copied()).filter(|c| c.occupied_from.is_none())
+    }
+
     /// Total net Food surplus per turn across all non-resisting owned cities (after population
     /// upkeep and Mit'a army Food upkeep), matching `goals::inca_net_food`.
     pub(crate) fn inca_net_food(&self) -> i32 {
-        self.ctx
-            .own_cities
-            .iter()
+        self.titled_cities()
             .filter_map(|c| {
                 c.detail
                     .as_ref()

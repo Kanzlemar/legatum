@@ -146,6 +146,17 @@ pub fn legal_owner(state: &GameState, city: &City) -> PlayerId {
         .unwrap_or(city.owner)
 }
 
+/// Whether `city` is `p`'s both on the map and by law: what a mission or a great deed counts.
+#[inline]
+pub fn owns(state: &GameState, p: PlayerId, city: &City) -> bool {
+    city.owner == p && !is_occupied(state, city)
+}
+
+/// The cities `p` `owns`, in id order.
+pub fn owned_cities(state: &GameState, p: PlayerId) -> impl Iterator<Item = &City> {
+    state.cities_of(p).filter(|c| !is_occupied(state, c))
+}
+
 /// Why an occupied city can't build or buy.
 pub fn occupied_refusal(city: &str) -> String {
     format!("{city} is occupied: keep it in a Peace first")

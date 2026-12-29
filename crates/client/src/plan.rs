@@ -5472,7 +5472,9 @@ fn raze_forecast_single_pass(
                     continue;
                 };
                 if !sim_cities.values().any(|s| {
-                    s.view.pos == pos && data::has_building(&s.buildings, BuildingKind::Agoge)
+                    s.view.pos == pos
+                        && s.view.occupied_from.is_none()
+                        && data::has_building(&s.buildings, BuildingKind::Agoge)
                 }) {
                     continue;
                 }

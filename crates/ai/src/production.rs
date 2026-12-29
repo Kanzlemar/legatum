@@ -2732,7 +2732,7 @@ impl Planner<'_> {
                 && !city.original_capital
                 && self.held_points(city) == 0
                 && !data::has_building(&detail.buildings, BuildingKind::Forge)
-                && self.ctx.own_cities.len() as i32 > data::GERMANY_GOAL_CITIES
+                && self.titled_cities().count() as i32 > data::GERMANY_GOAL_CITIES
                 && self.factories_missing() == 1
                 && self.view().standings.iter().any(|s| {
                     let short = s.target.saturating_sub(s.vp);

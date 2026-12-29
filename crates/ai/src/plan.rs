@@ -1510,16 +1510,14 @@ impl Planner<'_> {
             data::has_building(&detail.buildings, legatum_core::BuildingKind::Forge)
         }) {
             let foundries = self
-                .ctx
-                .own_cities
-                .iter()
+                .titled_cities()
                 .filter(|c| {
                     c.detail.as_ref().is_some_and(|d| {
                         data::has_building(&d.buildings, legatum_core::BuildingKind::Forge)
                     })
                 })
                 .count() as i32;
-            let target = (self.ctx.own_cities.len() as i32).max(data::GERMANY_GOAL_CITIES);
+            let target = (self.titled_cities().count() as i32).max(data::GERMANY_GOAL_CITIES);
             let needed = (target - foundries).max(0);
             return if needed > 0 {
                 -(crate::goal_actions::GREAT_DEED_WEIGHT as i32 * 100) / needed
