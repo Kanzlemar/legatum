@@ -570,7 +570,7 @@ fn one_mission_at_a_time_in_a_city() {
     assert!(city_blocker(&s, P0, slot(1, 1), town).is_some());
 }
 
-/// The order goes through a real turn; the same order in a game without the beta is refused.
+/// The order goes through a real turn; the same order in a game without missions is refused.
 #[test]
 fn the_order_begins_moves_and_stops_a_mission() {
     let (mut s, _, town) = game();
@@ -1215,6 +1215,33 @@ fn swiss() -> (GameState, CityId) {
     s.player_mut(P0).faction = Faction::Switzerland;
     open_age(&mut s, 7);
     (s, town)
+}
+
+#[test]
+fn the_athens_lyceum_prize_bypasses_a_foreign_road() {
+    let (mut s, capital, town) = game();
+    s.player_mut(P0).faction = Faction::Athens;
+    let (from, to) = (s.cities[&town].pos, s.cities[&capital].pos);
+    s.map.get_mut(at(8, 4)).unwrap().owner = Some(P1);
+    roads::connect(&mut s.map, from, &[to]);
+    let connected = |s: &GameState| {
+        let paths = roads::CommercialSight::default().components(s, P0, P0);
+        paths[s.map.index(from).unwrap()] == paths[s.map.index(to).unwrap()]
+    };
+    assert!(!connected(&s));
+    let lyceum = slot(1, 2);
+    begin(&mut s, lyceum, town);
+    let city = s.cities.get_mut(&town).unwrap();
+    city.buildings.insert(BuildingKind::Library);
+    city.population += 2;
+    s.player_mut(P0)
+        .missions
+        .get_mut(&lyceum.key())
+        .unwrap()
+        .counts[2] = 6;
+    update(&mut s, &mut Vec::new());
+    assert!(s.cities[&town].buildings.contains(&BuildingKind::Roadworks));
+    assert!(connected(&s));
 }
 
 #[test]

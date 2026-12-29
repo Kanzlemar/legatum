@@ -1,4 +1,4 @@
-//! Mission trees (Beta, `RuleExperiments::missions`, #3430): historical missions replace Age
+//! Mission trees (`RuleExperiments::missions`, #3430): historical missions replace Age
 //! cards and the standalone faction goal as the way to score. `grammar` holds the words,
 //! `trees` one tree for each people, `text` the rule a player reads. This file is the engine:
 //! where a mission can begin, what counts, when it scores.
@@ -1188,6 +1188,21 @@ pub(crate) fn update(state: &mut GameState, events: &mut Vec<Event>) {
     }
     auto::tend(state, &running, &mut started);
     events.extend(started);
+    // Mission prizes arrive after the road phase. Lay these roads once all
+    // missions have been judged, so player order cannot affect their deeds.
+    for event in &news {
+        if let Event::MissionCompleted {
+            city,
+            prize:
+                Some(Prize::Building {
+                    building: BuildingKind::Roadworks,
+                }),
+            ..
+        } = event
+        {
+            roads::extend_from(state, *city, true);
+        }
+    }
     events.extend(news);
 }
 
