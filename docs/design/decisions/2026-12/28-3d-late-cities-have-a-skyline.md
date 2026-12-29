@@ -21,4 +21,7 @@ stands about as high as a hex is wide. Wider was turned down: units, farms and r
 houses of every city, of every age, are drawn 25% smaller, so that more of them fit.
 
 **Variety (user, same day).** Cities must look different enough from each other at every size and in every age, older ages
-included. Two cities of one size and age should not pass for copies: their streets, outline, landmark and mix of buildings differ.
+included. Two cities of one size and age should not pass for copies: their streets, outline, landmark and mix of buildings differ. From the Industrial Age on a city also has
+one of three landmarks for its size, its own street angle, sometimes a second group of towers, and more or fewer gardens
+(`plan/grid.rs`). An older large one has bays in its edge, one to three greens, and its own two great buildings beside the greatest
+(`plan.rs`). The Industrial city has mills, kilns and cottages, the Machine city gasworks, ironworks and hotels.

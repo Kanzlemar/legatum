@@ -11,6 +11,8 @@ along the streets (`crates/render/src/board/plan.rs`). A lot is (name, kind, hal
         `works`   factories, together on one side of the city
   half  FULL, HALF or QUARTER of `kit.py`. Nothing may stand out past it, trees and roofs too.
   make  make(mesh, dice): builds it. It is called once for the near copy and once for the far one, with the same dice.
+Where one pack serves two ages, its `EARLY` lots stand only in the first and its `LATE` ones only in the second
+(`chosen` in `towns.rs`).
 The city's Walls come from the packs these replaced: `rings/`."""
 import importlib
 import sys
@@ -62,7 +64,8 @@ def build(age, out):
         assert (reach <= np.array(half) + 0.02).all(), f'{age} {name} stands out past its plot: {reach.round(2)}'
         assert len(name) < 16 and name not in models, name
         models[name] = levels if size[1] < size[0] else levels[:1]
-        lots.append(dict(model=name, part='town', kind=kind, half=list(half), house=kind == 'block', **{'from': 0.0}))
+        part = 'early' if name in getattr(art, 'EARLY', ()) else 'late' if name in getattr(art, 'LATE', ()) else 'town'
+        lots.append(dict(model=name, part=part, kind=kind, half=list(half), house=kind == 'block', **{'from': 0.0}))
     models |= ring(age, sheet, crop)
     pack(out, models, sheet.image, lossy=90, lots=lots)
 

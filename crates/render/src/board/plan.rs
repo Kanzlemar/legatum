@@ -423,6 +423,8 @@ struct Mason<'a> {
     walls: Option<Walls>,
     /// The bays in the edge of a large town without Walls (`bays`), shallower than a late city's: its houses need the room.
     edge: Option<[f32; 2]>,
+    /// The greens of a large town, where only trees stand: the middle of each, and how far it goes.
+    greens: Vec<([f32; 2], f32)>,
     /// What is spoken for.
     places: Vec<Place>,
 }
@@ -445,6 +447,7 @@ impl<'a> Mason<'a> {
             ways: std::array::from_fn(|e| stretches(middle, e)),
             walls: site.walled.then(walls),
             edge: None,
+            greens: Vec::new(),
             places: Vec::new(),
         }
     }
@@ -469,7 +472,9 @@ impl<'a> Mason<'a> {
                 site.room.inside(c) > EDGE && c[0].hypot(c[1]) < far
             }),
         };
+        let built = |&(at, far): &([f32; 2], f32)| p.distance(at) < far;
         within
+            && !(self.lots[p.lot].house && self.greens.iter().any(built))
             && (!site.room.wide() || p.distance([0.; 2]) > PARADE)
             && (p.corners(0.).iter().chain([&p.at])).all(|&c| (site.room.dry)(c) > BANK)
     }
@@ -558,7 +563,21 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let reach = site.room.reach;
     let mut town = Mason::new(lots, site);
     let edge = [0, 1].map(|n| town.dice(23, n) * TAU);
-    town.edge = site.room.wide().then_some(edge);
+    if site.room.wide() {
+        town.edge = Some(edge);
+        // One to three, so that no large town is one even spread of roofs.
+        let green = |n: usize| {
+            let (a, far) = (
+                town.dice(24, n) * TAU,
+                reach * (0.5 + 0.35 * town.dice(25, n)),
+            );
+            let green = [far * a.cos(), far * a.sin()];
+            (green, 3.5 + 3.5 * town.dice(26, n))
+        };
+        town.greens = (0..1 + (3. * town.dice(27, 0)) as usize)
+            .map(green)
+            .collect();
+    }
     let half = |lot: usize| lots[lot].half.map(|h| h * site.scale);
     let area = |lot: usize| 4. * half(lot)[0] * half(lot)[1];
     let built: f32 = chosen
@@ -624,6 +643,7 @@ pub fn plan(lots: &[Lot], chosen: &[usize], site: &Site) -> Plan {
     let land = Mason {
         places: Vec::new(),
         walls: town.walls.clone(),
+        greens: town.greens.clone(),
         ..town
     };
     let spot = |place: Place, n: usize| Spot {
@@ -1138,7 +1158,7 @@ mod tests {
                 let sheds = look.0 == "ancient-town";
                 assert!(
                     houses.len() + usize::from(sheds) > before.0
-                        && built > 1.2 * before.1
+                        && built > 1.1 * before.1
                         && far > before.2,
                     "{look:?} {} {built} {far}",
                     houses.len()

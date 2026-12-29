@@ -104,7 +104,7 @@ clock, and only where the seat sees the hex now. Far off neither can be seen to 
 
 Every town flies one or two pennants in its owner's colour (`flags.rs`, #3646), which the page sends in the last column of
 `update_cities`. They stream with the wind that sways the woods (`wind.wgsl`). `ROOFS` names the places a pole can stand on
-each kind of town: picked by eye, because the highest thing on a lot is often a tree or the cross of a church. **A new town pack, or
+each kind of town: picked by eye in the older ones, because the highest thing on a lot is often a tree or the cross of a church. **A new town pack, or
 new houses in an old one, needs its row there**; a test fails for an open town without a clear roof. Their true size is a
 speck at normal zoom, so farther off the renderer aims for a cloth 10 page pixels long, at most twice its size in the world.
 

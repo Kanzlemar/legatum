@@ -1606,3 +1606,7 @@ LOTS += [(name, 'block', QUARTER, make) for name, make in (
 # The chapel stands with the gardens, which are fewer than the houses: a city needs only a few.
 LOTS += [(name, 'garden', QUARTER, make) for name, make in (('allotment', back_garden), ('coal-yard', coal_yard), ('green', green), ('chapel', chapel))]
 LOTS += [('bandstand', 'park', FULL, bandstand), ('square', 'park', FULL, square), ('cemetery', 'park', FULL, cemetery)]
+
+# The Industrial city is one of mills, kilns and cottages. The Machine city has gasworks, ironworks and hotels.
+EARLY = {'mill', 'pottery', 'tenement', 'brewery', 'grain-store', 'cottage', 'villa', 'tiled-row'}
+LATE = {'gasworks', 'ironworks', 'theatre', 'store', 'mansions', 'hotel', 'insurance', 'terrace', 'attics', 'corner-shop'}

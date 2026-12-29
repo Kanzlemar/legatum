@@ -89,7 +89,7 @@ impl Streets<'_> {
         self.chosen.iter().copied().filter(own)
     }
 
-    /// The building for a plot: any near the height wanted, or else the nearest, and rather one that is rare in this town.
+    /// The building for a plot: any near the height wanted (0 for any at all), or else the nearest, and rather one that is rare in this town.
     fn pick(
         &self,
         kind: Kind,
@@ -99,7 +99,9 @@ impl Streets<'_> {
     ) -> Option<usize> {
         let off = |l: usize| (self.town.lots[l].high - high).abs();
         let nearest = self.of(kind, half).map(off).fold(f32::MAX, f32::min);
-        let near = (self.of(kind, half)).filter(|&l| off(l) <= nearest.max(0.25 * high));
+        // Of houses and open ground any will do.
+        let near =
+            (self.of(kind, half)).filter(|&l| high == 0. || off(l) <= nearest.max(0.25 * high));
         let dice = |l: usize| self.town.dice(31, n + 7 * l);
         // One of its own next door counts as many: two alike side by side show at once.
         let beside = |l: usize| {
