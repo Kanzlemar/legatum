@@ -193,8 +193,10 @@ pub mod rules;
 /// 186: New Roadworks can bypass foreign territory between their owner's cities (#3941).
 /// 187: Colonies beta (#4035), opt-in overseas settlement and ocean embarkation.
 /// 188: Aircraft upgrades use empire Machines supply without requiring a Factory at the base (#3988).
-/// 189: Limited wars (Beta, #4041, `RuleExperiments::limited_wars`, off by default): a captured city is occupied until a Peace settles who owns it (`Order::ProposeSettlement`, `PeaceProposal::settlement`, `Event::WarSettled`), War weariness costs Gold and ends long Wars (`Event::WarWearied`), and recent conquests make a team the coalition pact's target. Save shape gains `DiplomacyState::limited`, omitted when empty; games without the beta play as in 187.
-pub const RULES_VERSION: u32 = 189;
+/// 189: Muster counts only units of the empire’s current era or later (#4020).
+/// 190: Spread rival human capitals in generated games (#3994).
+/// 191: Limited wars (Beta, #4041, `RuleExperiments::limited_wars`, off by default): a captured city is occupied until a Peace settles who owns it (`Order::ProposeSettlement`, `PeaceProposal::settlement`, `Event::WarSettled`), War weariness costs Gold and ends long Wars (`Event::WarWearied`), and recent conquests make a team the coalition pact's target. Save shape gains `DiplomacyState::limited`, omitted when empty; games without the beta play as in 190.
+pub const RULES_VERSION: u32 = 191;
 pub mod scenario;
 pub mod scoring;
 pub mod settlement;
