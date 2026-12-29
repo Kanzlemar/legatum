@@ -689,7 +689,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const spriteEpoch = `${fontEpoch()}|${iconEpoch()}`;
   const solidTowns = table ? inp.modeledCities : undefined, solidWorks = table ? inp.modeledImprovements : undefined, solidLandmarks = table ? inp.modeledLandmarks : undefined;
   // On the table, what plates and medallions step aside for.
-  const plane = table ? shownPlane(inp) : null, planeAlarm = !!plane && view.cities.some((c) => siege.has(c.id) && hexEq(c.pos, plane.pos));
+  const plane = table ? shownPlane(inp, true) : null, planeAlarm = !!plane && view.cities.some((c) => siege.has(c.id) && hexEq(c.pos, plane.pos));
   const pieces = table && !isFar(hexPx) ? restingBadges(view, cam, w, h, vc.factionOf, vc.byTile, inp.selectedUnit ?? plane?.id, plane) : [];
   let platesSlide = false;
   const { banners, bannerCovers, liftCovers } = (() => {
