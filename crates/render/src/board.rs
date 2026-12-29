@@ -45,7 +45,8 @@ pub mod works;
 use crate::{forest, geom, noise, view::View};
 use glam::Mat4;
 use landmarks::{Landmark, Place};
-use legatum_core::types::{ImprovementKind, PlayerId, Terrain};
+use legatum_core::data::unit_class;
+use legatum_core::types::{ImprovementKind, PlayerId, Terrain, UnitClass};
 use models::{Crowd, Models, Stand};
 use packets::{City, Improvement, Sight, Site, Unit};
 use scatter::Tree;
@@ -195,6 +196,12 @@ struct Town {
 /// Where the page puts the first of two in a town, from the middle; the other stands opposite (`townStack` in grid.ts). The widest
 /// base and a walker's have room there.
 const PAIR: [f32; 2] = [13.6, -7.85];
+/// Where it puts the aircraft shown over a town in which one unit stands, who has the second of those two places then, and where
+/// if two stand there (`townStack`).
+const AIR_BESIDE: [f32; 2] = [13.4, -14.15];
+const AIR_BEHIND: [f32; 2] = [-25., -21.];
+/// How far behind the middle of a small town it stands while the units stand before the houses.
+const AIR_BACK: f32 = 14.;
 const APART: f32 = 15.7;
 /// Where it rests siege gear in a town, for one alone and for the first of two (`gearSpot` in unitPoses.ts).
 const GEAR_ALONE: [f32; 2] = [22.5, 12.];
@@ -205,9 +212,8 @@ const PASS: f32 = 18.;
 /// How far from its owner gear stands before a small town: clear of a rider's base.
 const GEAR_OFF: f32 = 26.;
 
-/// The same on open ground (`stackOffset` in grid.ts and `gearSpot` in unitPoses.ts). There the first of two stands nearer to the
-/// middle the further the view is zoomed in, so both ends of that count: the place never changes with the zoom.
-const OPEN_PAIR: [[f32; 2]; 2] = [[18.4, -4.75], [8.7, -2.25]];
+/// The same on open ground (`pieceOffset` in grid.ts and `gearSpot` in unitPoses.ts).
+const OPEN_PAIR: [f32; 2] = [16.7, -4.32];
 const OPEN_GEAR_ALONE: [[f32; 2]; 2] = [[20., 5.], [23., 6.]];
 const OPEN_GEAR_PAIRED: [[f32; 2]; 2] = [[14., 17.], [5., 21.]];
 /// A War Elephant with siege gear stands aside for it (`ELEPHANT_ASIDE` and `ELEPHANT_GEAR`). Only a base so wide is one.
@@ -221,9 +227,12 @@ const BERTH: f32 = 1.5;
 /// Who stands in a large town, or on a hex beside one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Garrison {
-    two: bool,
-    /// Its widest base.
+    /// How many there are, without the aircraft shown over a town.
+    units: u32,
+    /// Their widest base.
     base: f32,
+    /// The base of that aircraft.
+    air: Option<f32>,
     gear: bool,
 }
 
@@ -231,16 +240,27 @@ impl Garrison {
     /// The ground it takes, past the open middle.
     fn takes(&self) -> Vec<plan::Taken> {
         let [x, y] = PAIR;
-        let mut all = match self.two {
-            true => vec![
+        let mut all = match (self.units, self.air) {
+            (0, _) => vec![],
+            (1, None) if self.base > plan::PARADE => vec![plan::Taken([0.; 2], self.base)],
+            (1, None) => vec![],
+            (1, Some(_)) => vec![plan::Taken([-x, -y], self.base)],
+            _ => vec![
                 plan::Taken(PAIR, self.base),
                 plan::Taken([-x, -y], self.base),
             ],
-            false if self.base > plan::PARADE => vec![plan::Taken([0.; 2], self.base)],
-            false => vec![],
         };
+        if let Some(air) = self.air {
+            let at = match self.units {
+                0 => [0.; 2],
+                1 => AIR_BESIDE,
+                _ => AIR_BEHIND,
+            };
+            all.push(plan::Taken(at, air));
+        }
         if self.gear {
-            let at = if self.two { GEAR_PAIRED } else { GEAR_ALONE };
+            let alone = self.units < 2 && self.air.is_none();
+            let at = if alone { GEAR_ALONE } else { GEAR_PAIRED };
             all.push(plan::Taken(at, GEAR_WIDE));
         }
         all
@@ -252,22 +272,21 @@ impl Garrison {
         let mut take = |[x, y]: [f32; 2], wide| {
             all.push(plan::Taken([from[0] + x, from[1] + y], wide + BERTH));
         };
-        if self.two {
-            for at in OPEN_PAIR {
-                take(at, self.base);
-                take(at.map(|v| -v), self.base);
-            }
-        } else {
+        let two = self.units > 1;
+        if two {
+            take(OPEN_PAIR, self.base);
+            take(OPEN_PAIR.map(|v| -v), self.base);
+        } else if self.units == 1 {
             take([0.; 2], self.base);
         }
         if self.gear {
-            let spots = if self.two {
+            let spots = if two {
                 OPEN_GEAR_PAIRED
             } else {
                 OPEN_GEAR_ALONE
             };
             spots.into_iter().for_each(|at| take(at, GEAR_WIDE));
-            if !self.two && self.base > ELEPHANT {
+            if !two && self.base > ELEPHANT {
                 take(ELEPHANT_ASIDE, self.base);
                 take(ELEPHANT_GEAR, GEAR_WIDE);
             }
@@ -959,21 +978,21 @@ impl Board {
         let near = wide
             .iter()
             .flat_map(|(t, beside)| beside.iter().flatten().chain([t]));
-        let mut there: BTreeMap<u32, (u32, Garrison)> =
-            near.map(|&t| (t, Default::default())).collect();
+        let mut there: BTreeMap<u32, Garrison> = near.map(|&t| (t, Default::default())).collect();
         for p in self.poses.iter().filter(|p| p.fade < 1.) {
-            if let Some((many, own)) = there.get_mut(&p.home) {
+            if let Some(own) = there.get_mut(&p.home) {
                 let loaded = self.models.find(&self.piece(p).0);
                 let base = loaded.and_then(|m| m.1.base).map_or(0., |b| b.radius);
-                *many += 1;
-                *own = Garrison {
-                    two: *many > 1,
-                    base: base.max(own.base),
-                    gear: own.gear || self.units[p.unit].gear.is_some(),
-                };
+                if self.flies(p) {
+                    own.air = Some(base);
+                    continue;
+                }
+                own.units += 1;
+                own.base = base.max(own.base);
+                own.gear |= self.units[p.unit].gear.is_some();
             }
         }
-        let who = |t: &u32| there.get(t).filter(|own| own.0 > 0).map(|own| own.1);
+        let who = |t: &u32| there.get(t).copied();
         let all = wide.iter().map(|(tile, beside)| {
             let mut all = who(tile).map_or(vec![], |own| own.takes());
             for (e, next) in beside.iter().enumerate() {
@@ -985,6 +1004,11 @@ impl Board {
             (*tile, all)
         });
         all.filter(|(_, all)| !all.is_empty()).collect()
+    }
+
+    /// Whether it is an aircraft, which stands on its rod over its own town.
+    fn flies(&self, p: &Pose) -> bool {
+        unit_class(self.units[p.unit].kind) == Some(UnitClass::Air)
     }
 
     /// Have the buildings make way for whoever has come, and come back where he has left. Only a town in which that changes a
@@ -1447,6 +1471,16 @@ impl Board {
         let Some(town) = self.cities.iter().find(small) else {
             return self.place(p.at);
         };
+        let shares = |o: &&Pose| o.home == p.home && !self.flies(o);
+        if self.flies(p) && self.poses.iter().any(|o| shares(&o)) {
+            // The units stand before the houses, so it stands behind them, whichever way the view is turned.
+            let width = self.land.width();
+            let [a, b] = geom::center(p.home as i32 % width, p.home as i32 / width);
+            let (sin, cos) = self.view.map_or(0., |v| v.turn).to_radians().sin_cos();
+            let near = 1. - relief::smooth(33., 50., (p.at[0] - a).hypot(p.at[1] - b));
+            let to = [a + AIR_BACK * sin, b - AIR_BACK * cos];
+            return [0, 1].map(|k| p.at[k] + near * (to[k] - p.at[k]));
+        }
         let off = |p: &Pose| [p.at[0] - p.rest[0], p.at[1] - p.rest[1]];
         let far = |p: &Pose| off(p)[0].hypot(off(p)[1]);
         // Where it rests, which way it lunges, and how far.
@@ -1459,7 +1493,7 @@ impl Board {
         let ([mut x, mut y], [e, s], long) = lunge(p);
         (x, y) = (x + e * long, y + s * long);
         for other in &self.poses {
-            if other.home != p.home || far(other) <= far(p) {
+            if other.home != p.home || self.flies(other) || far(other) <= far(p) {
                 continue;
             }
             let ([a, b], [e, s], long) = lunge(other);
@@ -2324,6 +2358,15 @@ impl Board {
                 let ([a, b], part) = clip.at(p.rolled / clip.stride);
                 blend = [0, part, a as u8, b as u8];
             }
+            // The belts and wheels of a pack that rests where its march left it stay there too, under a shot or a fall.
+            let belts = !gun
+                && gait.is_none()
+                && loaded.idle.is_none()
+                && clip.is_some_and(|c| c != "march");
+            if let Some(clip) = march.filter(|_| belts) {
+                let ([a, b], part) = clip.at(p.rolled / clip.stride);
+                blend = [0, part, a as u8, b as u8];
+            }
             let (rows, part) = match (clip, march) {
                 (Some("march") | None, Some(clip))
                     if loaded.idle.is_none() && !gun && gait.is_none() =>
@@ -2372,6 +2415,8 @@ impl Board {
                 };
                 if gait.is_some() {
                     [body.tint[0], body.tint[1]] = march::rolled(p.rolled);
+                } else if belts {
+                    body.tint[0] = 0;
                 }
                 // A boat asks for its frames with the swell below, and for none where that can't be seen.
                 if idle.is_some() && piece != "ship" {
@@ -3672,6 +3717,12 @@ mod tests {
             (board.update_shores(d, q, size, [0, 0, size[0], size[1]], &dry)).unwrap();
             let cities = serde_json::json!([0, [[40, 1, tier, 2, "Sparta", walls, 0, 0]]]);
             board.update_cities(&cities.to_string()).unwrap();
+            let kinds = ["Spearman", "Settler", "Fighter"];
+            let units = kinds.iter().enumerate().map(|(id, kind)| {
+                serde_json::json!({"id": id, "kind": kind, "color": [20, 80, 100, 255]})
+            });
+            let units = serde_json::json!([0, units.collect::<Vec<_>>()]);
+            board.update_units(&units.to_string()).unwrap();
             let own_pack = towns::pack(towns::look(1, towns::SIZES[usize::from(tier)]));
             (board.install_pack(d, q, &own_pack, &pack::files(&own_pack), &|_, _, _| Ok(())))
                 .unwrap();
@@ -3722,6 +3773,31 @@ mod tests {
                     let met = path.iter().filter(|p| far(p.0, other) < 5.).count() as f32 / 4.;
                     let most = if wide { 0. } else { 12. };
                     assert!(met <= most, "{named} {e} {mine}: {met} units through him");
+                }
+                // The aircraft shown over the town, and whoever is there: clear of each other, and of the houses where it stands
+                // among them.
+                let row = |unit: f32, [a, b]: [f32; 2]| {
+                    let mut row = [0.; POSE];
+                    (row[0], row[1], row[2], row[3]) = (unit, 40., x + a, y + b);
+                    (row[13], row[14]) = (x + a, y + b);
+                    row
+                };
+                let [first, second] = [PAIR, PAIR.map(|v| -v)];
+                for (over, there) in [(AIR_BESIDE, &[second][..]), (AIR_BEHIND, &[second, first])] {
+                    let mut rows = vec![row(2., over)];
+                    rows.extend((0..).zip(there).map(|(k, at)| row(k as f32, *at)));
+                    board.pose_units(rows.as_flattened());
+                    let plane = from(board.feet(&board.poses[0]));
+                    for k in 1..rows.len() {
+                        let apart = far(plane, from(board.feet(&board.poses[k])));
+                        assert!(apart > 30.9, "{named} {over:?}: {apart}");
+                    }
+                    if wide {
+                        assert!(far(plane, over) < 0.01, "{named}: {plane:?}");
+                        let taken = &board.takes()[&40];
+                        assert!(taken.iter().any(|t| t.0 == over), "{named}: {taken:?}");
+                    }
+                    board.pose_units(&[]);
                 }
                 if !wide {
                     lunges(&mut board, [x, y], &named);

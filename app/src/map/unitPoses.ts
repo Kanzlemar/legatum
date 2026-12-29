@@ -3,7 +3,7 @@ import { pixelToHex, tileIndex } from '../hex';
 import type { Hex, PlayerView, UnitKind, UnitView } from '../types';
 import { shownPlane } from './aircraftHud';
 import { deathPos, DEATH_MS, glideEase, lungeAmount, stepPos, world, type CombatPlan, type FxStep, type Pt, type ShotKind } from './combatFx';
-import { HEX_SIZE, stackOffset, stackSpacing, townStack } from './grid';
+import { AIR_BEHIND, AIR_BESIDE, BESIDE_AIR, HEX_SIZE, pieceOffset, townStack } from './grid';
 import type { RenderInput } from './render';
 import { ELEPHANT_ASIDE, elephantWithGear, unitPiece, type UnitPiece } from './unitModel';
 
@@ -225,7 +225,7 @@ function legOf(path: readonly Pt[], share: number) {
 }
 
 const hexKey = (h: Hex) => `${h.q},${h.r}`;
-/** Who has a place beside another at `t`, and which: 0 on the right, any other on the left. The rest stand in the middle, or are on their way.
+/** Who has a place beside another at `t`, and which: 0 on the right, any other on the left. An aircraft over its city has one at the back. The rest stand in the middle, or are on their way.
  *  The places belong to those who stay. Whoever only comes through a hex takes none, and moves nobody out of his own.
  *  Only `everyone` counts, the pieces on the board: a unit that this seat may not see must not show in how the others stand. */
 function slotsAt(everyone: readonly Member[], plan: CombatPlan | undefined, t: number, allied: Allied): Map<number, number> {
@@ -239,7 +239,12 @@ function slotsAt(everyone: readonly Member[], plan: CombatPlan | undefined, t: n
     else put(staying, key, { unit: m.unit, came: Math.max(-Infinity, ...(steps ?? []).filter(s => end(s) < at).map(end)) });
   }
   const slots = new Map<number, number>();
-  for (const [key, all] of staying) {
+  for (const [key, there] of staying) {
+    const all = there.filter(a => unitClass(a.unit.kind as UnitKind) !== 'Air'), plane = there.find(a => !all.includes(a))?.unit;
+    const near = plane && passing.get(key)?.some(o => allied(o.owner, plane.owner));
+    if (plane && all.length === 1 && !near) { slots.set(plane.id, AIR_BESIDE); slots.set(all[0]!.unit.id, BESIDE_AIR); continue; }
+    if (plane && (all.length || near)) slots.set(plane.id, AIR_BEHIND);
+    if (!all.length) continue;
     // One who stops on the way, where another of his kind already stands, has no place of his own yet.
     const own = all.filter(a => a.came === -Infinity || !all.some(b => b !== a && b.unit.military === a.unit.military && b.came < a.came)).map(a => a.unit);
     if (own.length > 1) own.sort(inOrder).forEach((u, i) => slots.set(u.id, i));
@@ -320,21 +325,20 @@ const most = (needs: Way['needs'], t: number) => needs.reduce((by, n) => n.by > 
 /** How everyone gives way in a fight. Both paths are followed through each meeting, whatever either of them does, and the one who yields keeps
  *  `PASS` away. One who stands steps aside, square to an attack, and in a lunge back past it too. One who is on the move bends his way, or
  *  hurries or lags a little, whichever takes him least off it. A meeting is worked out only as it comes near. */
-function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied) {
+function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied, towns: ReadonlySet<string>) {
   const meetings = meetingsOf(everyone, plan, allied), crowd = [...new Set(meetings.flatMap(m => [m.keeps, m.yields]))], of = new Map<Member, number[]>();
   meetings.forEach((m, i) => { const list = of.get(m.yields); if (list) list.push(i); else of.set(m.yields, [i]); });
   // Whoever else is in one of their hexes has a say in the places there.
   const hexes = new Set(crowd.flatMap(m => [...groundOf(m, plan)]));
   const there = meetings.length ? everyone.filter(m => [...groundOf(m, plan)].some(key => hexes.has(key))) : [];
   const slots = new Map<number, Map<number, number>>(), ways = new Map<number, Way[]>();
-  let zoom = 0, spacing = (_: number, _key: string): Pt => ({ x: 0, y: 0 });
   const slotsNow = (k: number) => { let now = slots.get(k); if (!now) slots.set(k, now = slotsAt(there, plan, k * SAMPLE_MS, allied)); return now; };
   /** Where one stands at every sample of a meeting. A piece slides from one place in its hex to another, as `pose` lets it. */
   const follow = (m: Member, first: number, count: number) => {
     const keep = Math.exp(-SAMPLE_MS / SLIP_MS), out: Pt[] = [];
     let at: Pt | undefined;
     for (let k = Math.max(0, first - 8); k < first + count; k++) {
-      const slot = slotsNow(k).get(m.unit.id), to = slot === undefined ? { x: 0, y: 0 } : spacing(slot, hexKey(whereabouts(m, plan, k * SAMPLE_MS)));
+      const slot = slotsNow(k).get(m.unit.id), to = slot === undefined ? { x: 0, y: 0 } : (towns.has(hexKey(whereabouts(m, plan, k * SAMPLE_MS))) ? townStack : pieceOffset)(slot);
       at = at ? { x: to.x + (at.x - to.x) * keep, y: to.y + (at.y - to.y) * keep } : to;
       if (k >= first) { const on = onRoad(m, plan, k * SAMPLE_MS); out.push({ x: on.x + at.x, y: on.y + at.y }); }
     }
@@ -374,7 +378,6 @@ function givingWay(everyone: readonly Member[], plan: CombatPlan, allied: Allied
     return out;
   };
   return {
-    look(z: number, places: typeof spacing) { if (z !== zoom) ways.clear(); zoom = z; spacing = places; },
     at: (m: Member, t: number) => before(m, Infinity, t),
   };
 }
@@ -407,7 +410,8 @@ export function unitPoser() {
       rooms = new Map();
       const teams = new Map(view.players.map(p => [p.id, p.team]));
       allied = (a, b) => a === b || teams.get(a) !== undefined && teams.get(a) === teams.get(b);
-      giving = plan && givingWay(all, plan, allied);
+      const towns = new Set(view.cities.map(c => hexKey(c.pos)));
+      giving = plan && givingWay(all, plan, allied, towns);
       return shown.pieces;
     },
     pose(input: RenderInput, now: number): Poses {
@@ -424,9 +428,6 @@ export function unitPoser() {
       const slots = slotsAt(shown.members, fx?.plan, fx?.t ?? 0, allied);
       const towns = new Set(view.cities.map(c => `${c.pos.q},${c.pos.r}`));
       const small = new Set(view.cities.filter(c => c.visible && c.population < WIDE_FROM).map(c => hexKey(c.pos)));
-      const hexPx = cam.zoom * HEX_SIZE;
-      const spacing = (i: number, key: string) => { const o = stackOffset(i, hexPx, stackSpacing(hexPx)); return towns.has(key) ? townStack(i) : { x: o.x / cam.zoom, y: o.y / cam.zoom }; };
-      giving?.look(cam.zoom, spacing);
       // How far the fight went on since the last frame, on its own clock, which may run faster than the frames.
       const went = fx && played?.plan === fx.plan ? Math.max(0, fx.t - played.t) : 0;
       played = fx ? { plan: fx.plan, t: fx.t } : undefined;
@@ -451,7 +452,7 @@ export function unitPoser() {
         // One who waits for his step, or has made it, shares a hex like anyone else.
         const slot = !moved || ghost || steps && !step ? slots.get(u.id) : undefined, stacked = slot !== undefined;
         if (stacked) {
-          const o = spacing(slot, here);
+          const o = (town ? townStack : pieceOffset)(slot);
           at.x += o.x;
           at.y += o.y;
         }
