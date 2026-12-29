@@ -4,6 +4,18 @@
 //! own `PlayerView` (`ViewDetail::Decisions`, via an observer-local `ViewCache` when Oil
 //! is known), submitted `Order`s, core `validate_orders`, and post-step `Event`s.
 //! Never mutates `GameState`, orders, RNG, saves, hashes, or AI memory.
+//!
+//! Interpretive notes:
+//! - "Legal" means the tested order(s) pass `legatum_core::validate_orders` on their own
+//!   against the preturn state; it does not model interactions with other orders that turn
+//!   or simultaneous turn resolution.
+//! - On unmodified rules-186 `crates/ai`, there is no AI code that emits `Order::RemoveSiege`,
+//!   so `remove_siege_orders_*` and `actionable_*_remove_siege*` counters are expected to be 0
+//!   by construction and must NOT be interpreted as Hard declining `RemoveSiege`.
+//! - Resolved `Event::UnitUpgraded` counts are ground truth for completed Machines upgrades;
+//!   submitted upgrade order counters use preturn intra-player projection and are explicitly
+//!   labeled `*_preturn_proj`, with any per-turn disagreement counted in
+//!   `turns_submitted_vs_resolved_machines_upgrade_mismatch`.
 
 use legatum_core::economy::{self, BuyBlock};
 use legatum_core::events::Event;
@@ -22,7 +34,7 @@ use legatum_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Top-level per-game read-only Machines & Steel allocation payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +48,7 @@ pub struct MachinesSteelTelemetry {
     pub seats: BTreeMap<u8, SeatMachinesSteel>,
 }
 
-/// How a seat first acquired a Machines-using unit/aircraft.
+/// How a seat first acquired or was first observed holding a Machines-using unit/aircraft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineAcquisitionSource {
@@ -47,7 +59,9 @@ pub enum MachineAcquisitionSource {
     PreExistingOrOther,
 }
 
-/// Mutually exclusive seat-turn classification of Machines readiness and Steel/Siege blockage.
+/// Mutually exclusive 11-bucket seat-turn classification of Machines readiness and Steel/Siege
+/// blockage. Bucket 7 (`OneRemoveSiegeActionable`) is defined strictly by core `validate_orders`
+/// after one `RemoveSiege` and is evaluated BEFORE the aggregate `steel_spare` split (buckets 8–11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PartitionBucket {
@@ -57,10 +71,10 @@ pub enum PartitionBucket {
     HasWorkingFactoryAndOilNoUnlockedMachine,
     HasWorkingFactoryOilUnlockedDirectOptionLegal,
     HasWorkingFactoryOilUnlockedFactoryOrOilSaturated,
-    OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeActionable,
-    OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeNoLegalAffordableOption,
-    OneSteelShortWithOilFactoryUnlockedNoRemovableSiege,
-    SteelShortByTwoOrMore,
+    OneRemoveSiegeActionable,
+    OneSteelShortWithRemovableSiegeNoLegalAffordableOption,
+    OneSteelShortNoRemovableSiege,
+    SteelSpareNegativeNotUnlockedByOneRemoveSiege,
     OtherNonSteelBlocker,
 }
 
@@ -99,18 +113,29 @@ pub struct TimingMilestones {
     pub first_machines_train_legal_preturn_turn: Option<u32>,
     pub first_machines_buy_legal_preturn_turn: Option<u32>,
     pub first_machines_upgrade_legal_preturn_turn: Option<u32>,
-    pub first_one_steel_short_removable_siege_actionable_turn: Option<u32>,
+    pub first_one_remove_siege_actionable_turn: Option<u32>,
     pub first_machines_reserved_preturn_turn: Option<u32>,
     pub first_machines_used_preturn_turn: Option<u32>,
     pub first_machines_covered_preturn_turn: Option<u32>,
     pub first_factory_completed_or_bought_turn: Option<u32>,
-    pub first_machines_order_turn: Option<u32>,
-    pub first_machines_train_order_turn: Option<u32>,
-    pub first_machines_buy_order_turn: Option<u32>,
-    pub first_machines_upgrade_order_turn: Option<u32>,
-    pub first_remove_siege_order_turn: Option<u32>,
+    /// First turn with an accepted net-new Machines order (explicit train start, buy, or
+    /// non-Machine -> Machine upgrade; excludes rejected orders and Machines-to-Machines swaps/upgrades).
+    pub first_machines_net_new_accepted_order_turn: Option<u32>,
+    /// First turn with any raw submitted net-new Machines order intention (even if rejected).
+    pub first_machines_raw_submitted_order_turn: Option<u32>,
+    pub first_machines_train_accepted_order_turn: Option<u32>,
+    pub first_machines_buy_accepted_order_turn: Option<u32>,
+    pub first_machines_upgrade_accepted_order_turn: Option<u32>,
+    /// Expected `None` on unmodified rules-186 `crates/ai` (no AI `RemoveSiege` emitter).
+    pub first_remove_siege_accepted_order_turn: Option<u32>,
+    /// First resolved turn with an explicit Machines acquisition event (`ProductionCompleted`,
+    /// `ItemBought`, or non-Machine `UnitUpgraded`).
     pub first_machines_acquired_event_turn: Option<u32>,
-    pub first_machines_acquired_source: Option<MachineAcquisitionSource>,
+    /// Source of `first_machines_acquired_event_turn` (never `PreExistingOrOther`; sticky once set).
+    pub first_machines_acquired_event_source: Option<MachineAcquisitionSource>,
+    /// Sticky first observed source of any Machines unit (set once by whichever occurs first:
+    /// an acquisition event or a preturn `machines_used >= 1` as `PreExistingOrOther`; never overwritten).
+    pub first_machines_source_sticky: Option<MachineAcquisitionSource>,
 }
 
 /// Partition of all living turns by Oil availability vs hidden/unavailable regimes.
@@ -180,9 +205,10 @@ pub struct SupplySums {
     pub sum_machines_new_cap: i64,
     pub sum_machines_spare_for_new: i64,
     pub sum_machines_supply_effective: i64,
-    /// Idle (unsupplied) active users.
+    /// Covered and idle (unsupplied) active users.
     pub sum_steel_idle_unit: i64,
     pub sum_steel_idle_siege: i64,
+    pub sum_machines_covered: i64,
     pub sum_machines_idle: i64,
     pub sum_machines_idle_bn_factory: i64,
     pub sum_machines_idle_bn_steel: i64,
@@ -222,6 +248,7 @@ impl SupplySums {
         self.sum_machines_supply_effective += i64::from(s.machines_supply_effective);
         self.sum_steel_idle_unit += i64::from(s.steel_idle_unit);
         self.sum_steel_idle_siege += i64::from(s.steel_idle_siege);
+        self.sum_machines_covered += i64::from(s.machines_covered);
         self.sum_machines_idle += i64::from(s.machines_idle);
         self.sum_machines_idle_bn_factory += i64::from(s.machines_idle_bn_factory);
         self.sum_machines_idle_bn_steel += i64::from(s.machines_idle_bn_steel);
@@ -247,7 +274,7 @@ pub struct SteelMachinesAccounting {
     pub turns_with_any_machines_reserved: u32,
     pub turns_with_any_siege_active: u32,
     pub turns_with_any_removable_siege: u32,
-    /// Mutually exclusive split of `with_working_factory.turns` by sign of `steel_spare`:
+    /// Mutually exclusive split of `with_working_factory.turns` by sign of aggregate `steel_spare`:
     pub turns_with_steel_spare_positive_and_working_factory: u32,
     pub turns_with_steel_spare_zero_and_working_factory: u32,
     pub turns_with_steel_spare_negative_and_working_factory: u32,
@@ -388,7 +415,8 @@ pub struct CompetingContextSummary {
     pub turns_with_infantry_when_mech_inf_unlocked: u32,
 }
 
-/// Core-validated eligible training/buy/upgrade options vs resource & non-resource blockers.
+/// Core-validated eligible training/buy/upgrade options vs resource & non-resource blockers,
+/// plus explicit aggregate-vs-local/order-vs-event disagreement counters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionsAndBlockersSummary {
     pub turns_with_unlocked_machine_type: u32,
@@ -401,16 +429,22 @@ pub struct OptionsAndBlockersSummary {
     /// Seat-turns with >=1 non-Machine -> Machine `UpgradeUnit` passing `validate_orders`.
     pub turns_upgrade_to_machines_legal_now: u32,
     pub turns_any_direct_machines_action_legal_now: u32,
-    /// Seat-turns where aggregate `machines_spare_for_new >= 1`, YET zero net-new train or buy
+    /// Disagreement: aggregate `machines_spare_for_new >= 1`, yet zero net-new train or buy
     /// options pass `validate_orders` (prevents equating aggregate capacity with actionable options).
     pub turns_aggregate_machines_spare_pos_but_no_net_new_train_or_buy: u32,
+    /// Disagreement: at least one working-Factory city has local post-replacement `steel_gap == 1`
+    /// while empire-wide aggregate `steel_spare < 0` (e.g. city building Cavalry or Haber-Bosch Plant).
+    pub turns_city_steel_gap_1_while_aggregate_steel_spare_negative: u32,
+    /// Disagreement: resolved non-Machine -> Machine `Event::UnitUpgraded` count differed from
+    /// accepted preturn-projected non-Machine -> Machine `Order::UpgradeUnit` count on that turn.
+    pub turns_submitted_vs_resolved_machines_upgrade_mismatch: u32,
     pub turns_already_building_machines: u32,
 
     /// Working-Factory city-turns on turns where >=1 Machine type is unlocked:
     pub working_factory_city_turns_with_unlocked_machine: u32,
 
     /// Mutually exclusive best-train status per working-Factory city-turn
-    /// (sums to `working_factory_city_turns_with_unlocked_machine`):
+    /// (sums to `working_factory_city_turns_with_unlocked_machine`; fixed core precedence, not causal):
     pub wf_train_already_building_machine: u32,
     pub wf_train_net_new_legal_now: u32,
     pub wf_train_blocked_oil_not_known: u32,
@@ -443,77 +477,99 @@ pub struct OptionsAndBlockersSummary {
     pub wf_buy_blocked_other: u32,
 }
 
-/// Mutually exclusive, exhaustive partition of ALL `living_turns_observed` separating
-/// 1-Steel-short + Oil + working Factory + unlocked Machine + core-validated removable Siege
-/// from no Oil / no Factory / saturated / no legal affordable option.
+/// Mutually exclusive, exhaustive 11-bucket partition of ALL `living_turns_observed`.
+/// Bucket 7 (`one_remove_siege_actionable`) is defined strictly by core validation after one
+/// `RemoveSiege` and checked BEFORE the aggregate `steel_spare` split (buckets 8–11).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiegeShortagePartition {
-    /// 1. `factory_working_count == 0`
+    /// Bucket 1: `factory_working == 0`.
     pub no_working_factory: u32,
     pub no_factory_pre_industrialization: u32,
     pub no_factory_post_industrialization_not_built: u32,
     pub factory_built_but_nonworking: u32,
 
-    /// 2. `factory_working_count >= 1 && !oil_known`
+    /// Bucket 2: `factory_working >= 1 && !oil_known`.
     pub has_working_factory_no_oil_known: u32,
     pub has_working_factory_no_oil_known_with_hidden_owned_oil: u32,
 
-    /// 3. `factory_working_count >= 1 && oil_known && oil_available_viewer == 0`
+    /// Bucket 3: `factory_working >= 1 && oil_known && oil_available_viewer == 0`.
     pub has_working_factory_oil_known_zero_available: u32,
 
-    /// 4. `factory_working_count >= 1 && oil_available_viewer >= 1 && unlocked_machine_types == 0`
+    /// Bucket 4: `factory_working >= 1 && oil_available_viewer >= 1 && unlocked_machine_types == 0`.
     pub has_working_factory_and_oil_no_unlocked_machine: u32,
 
-    /// 5. Direct net-new train, buy, or upgrade-to-Machines option ALREADY legal without RemoveSiege
+    /// Bucket 5: direct net-new train, buy, or upgrade-to-Machines option ALREADY legal without `RemoveSiege`.
     pub has_working_factory_oil_unlocked_direct_option_legal: u32,
     pub direct_legal_train: u32,
     pub direct_legal_buy: u32,
     pub direct_legal_upgrade: u32,
     pub direct_legal_only_via_local_steel_replace_or_atomic_upgrade: u32,
 
-    /// 6. Factory slots or available Oil already saturated by `machines_used + machines_reserved`
+    /// Bucket 6: Factory slots or available Oil already saturated by `machines_used + machines_reserved`.
     pub has_working_factory_oil_unlocked_factory_or_oil_saturated: u32,
     pub saturated_factory_only: u32,
     pub saturated_oil_only: u32,
     pub saturated_both_factory_and_oil: u32,
 
-    /// Bucket 7: exact 1 Steel short (`steel_spare == 0`), spare Factory & Oil, unlocked Machine
-    /// type, at least 1 core-validated removable Siege, and core
-    /// `validate_orders([RemoveSiege, action])` confirms at least 1 legal, affordable net-new
-    /// train / buy / upgrade-to-Machines option.
-    pub one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable: u32,
-    /// Mutually exclusive sub-breakdown summing to bucket 7:
-    pub actionable_train_and_buy: u32,
-    pub actionable_train_only: u32,
-    pub actionable_buy_only: u32,
-    pub actionable_upgrade_only: u32,
-    /// Observational / correlational flags on bucket 7 turns (non-causal):
+    /// Bucket 7: spare Factory & Oil, unlocked Machine type, no direct legal option, at least 1
+    /// core-validated removable Siege, and core `validate_orders([RemoveSiege, action])` confirms
+    /// at least 1 legal, affordable net-new train / buy / upgrade-to-Machines option (checked
+    /// regardless of aggregate `steel_spare`, capturing local Steel build replacement and atomic
+    /// Steel unit upgrades when aggregate `steel_spare < 0`).
+    pub one_remove_siege_actionable: u32,
+    /// Mutually exclusive split of Bucket 7 by sign of aggregate `steel_spare`:
+    pub actionable_with_steel_spare_negative: u32,
+    pub actionable_with_steel_spare_zero: u32,
+    pub actionable_with_steel_spare_positive: u32,
+    /// Three independent (non-exclusive) legal option flags on Bucket 7 turns:
+    pub actionable_train_legal: u32,
+    pub actionable_buy_legal: u32,
+    pub actionable_upgrade_legal: u32,
+    /// All 7 mutually exclusive non-empty `(train, buy, upgrade)` combinations summing to Bucket 7:
+    pub actionable_combo_train_only: u32,
+    pub actionable_combo_buy_only: u32,
+    pub actionable_combo_upgrade_only: u32,
+    pub actionable_combo_train_and_buy_only: u32,
+    pub actionable_combo_train_and_upgrade_only: u32,
+    pub actionable_combo_buy_and_upgrade_only: u32,
+    pub actionable_combo_train_buy_and_upgrade: u32,
+    /// Observational / correlational flags on Bucket 7 turns (explicitly non-causal):
     pub actionable_with_zero_machines_used: u32,
     pub actionable_with_zero_machines_used_and_reserved: u32,
     pub actionable_with_other_city_steel_reservation: u32,
     pub actionable_with_non_siege_steel_unit: u32,
     pub actionable_with_all_removable_siege_on_steel_units: u32,
     pub actionable_while_at_war: u32,
-    pub actionable_ordered_remove_siege: u32,
-    pub actionable_ordered_remove_siege_and_machines: u32,
-    pub actionable_ordered_forge_or_factory: u32,
+    /// Accepted vs raw submitted order flags on Bucket 7 turns (excluding Machines-to-Machines swaps/upgrades).
+    /// Note: `RemoveSiege` counts are expected 0 by construction on unmodified rules-186 `crates/ai`.
+    pub actionable_accepted_remove_siege: u32,
+    pub actionable_accepted_remove_siege_and_net_new_machines: u32,
+    pub actionable_raw_submitted_remove_siege: u32,
+    pub actionable_raw_submitted_remove_siege_and_net_new_machines: u32,
+    pub actionable_accepted_forge_or_factory: u32,
+    pub actionable_raw_submitted_forge_or_factory: u32,
 
-    /// 8. Same aggregate conditions as 7, YET `validate_orders([RemoveSiege, <action>])` finds
-    ///    ZERO legal, affordable net-new train / buy / upgrade options.
-    pub one_steel_short_with_oil_factory_unlocked_and_removable_siege_no_legal_affordable_option:
-        u32,
+    /// Bucket 8: aggregate `steel_spare == 0`, spare Factory & Oil, unlocked Machine type,
+    /// at least 1 removable Siege, YET `validate_orders([RemoveSiege, action])` finds ZERO legal,
+    /// affordable net-new train / buy / upgrade options.
+    pub one_steel_short_with_removable_siege_no_legal_affordable_option: u32,
 
-    /// 9. Exact 1 Steel short (`steel_spare == 0`), spare Factory & Oil, unlocked Machine type,
-    ///    ZERO removable Siege units.
-    pub one_steel_short_with_oil_factory_unlocked_no_removable_siege: u32,
+    /// Bucket 9: aggregate `steel_spare == 0`, spare Factory & Oil, unlocked Machine type,
+    /// ZERO removable Siege units.
+    pub one_steel_short_no_removable_siege: u32,
     pub no_removable_siege_has_nonremovable_siege_only: u32,
     pub no_removable_siege_zero_siege_at_all: u32,
 
-    /// 10. `steel_spare < 0` (at least 2 Steel short of spare >= 1).
-    pub steel_short_by_two_or_more: u32,
-    pub steel_short_by_two_or_more_removable_siege_ge_deficit_plus_one: u32,
+    /// Bucket 10: aggregate `steel_spare < 0` AND NOT unlocked by any single `RemoveSiege`
+    /// (turns with `steel_spare < 0` that ARE unlocked by 1 `RemoveSiege` land in Bucket 7).
+    pub steel_spare_negative_not_unlocked_by_one_remove_siege: u32,
+    pub steel_spare_negative_has_removable_siege: u32,
+    pub steel_spare_negative_no_removable_siege: u32,
+    /// Observational: `removable_siege >= 1 - steel_spare` (multi-Siege removal could reach spare >= 1).
+    pub steel_spare_negative_removable_siege_ge_deficit_plus_one: u32,
 
-    /// 11. `steel_spare >= 1` (`machines_spare_for_new >= 1`), yet zero direct legal options.
+    /// Bucket 11: aggregate `steel_spare > 0` (`machines_spare_for_new >= 1`), yet zero direct
+    /// legal options and zero options unlocked by 1 `RemoveSiege`.
     pub other_non_steel_blocker: u32,
     pub other_non_steel_blocked_by_silicon: u32,
     pub other_non_steel_blocked_by_all_factory_cities_busy_and_buy_blocked: u32,
@@ -528,29 +584,47 @@ impl SiegeShortagePartition {
             + self.has_working_factory_and_oil_no_unlocked_machine
             + self.has_working_factory_oil_unlocked_direct_option_legal
             + self.has_working_factory_oil_unlocked_factory_or_oil_saturated
-            + self.one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable
-            + self.one_steel_short_with_oil_factory_unlocked_and_removable_siege_no_legal_affordable_option
-            + self.one_steel_short_with_oil_factory_unlocked_no_removable_siege
-            + self.steel_short_by_two_or_more
+            + self.one_remove_siege_actionable
+            + self.one_steel_short_with_removable_siege_no_legal_affordable_option
+            + self.one_steel_short_no_removable_siege
+            + self.steel_spare_negative_not_unlocked_by_one_remove_siege
             + self.other_non_steel_blocker
     }
 }
 
-/// Actual submitted orders and resolved completions/events across the game.
+/// Actual submitted orders (split accepted vs rejected; explicit orders vs auto-queue starts)
+/// and resolved completions/events across the game.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrdersAndCompletionsSummary {
-    pub machines_train_starts_ordered_land: u32,
-    pub machines_train_starts_ordered_air: u32,
-    pub machines_train_swaps_ordered: u32,
-    pub machines_train_orders_rejected: u32,
-    pub machines_buy_orders_submitted_land: u32,
-    pub machines_buy_orders_submitted_air: u32,
-    pub machines_buy_orders_rejected: u32,
-    pub machines_upgrade_from_non_machine_orders_submitted: u32,
-    pub machines_upgrade_from_non_machine_orders_rejected: u32,
-    pub machines_upgrade_within_machines_orders_submitted: u32,
+    /// Explicit `SetProduction` / `SetProductionQueue` head net-new Machines starts (accepted vs rejected).
+    pub machines_train_explicit_starts_accepted_land: u32,
+    pub machines_train_explicit_starts_accepted_air: u32,
+    pub machines_train_explicit_starts_rejected_land: u32,
+    pub machines_train_explicit_starts_rejected_air: u32,
+    /// Automatic production-queue advances into a Machines build (resolved without an explicit start order).
+    pub machines_train_queue_auto_starts_resolved_land: u32,
+    pub machines_train_queue_auto_starts_resolved_air: u32,
+    /// Switching an already-Machines build to a different Machines unit (excluded from net-new starts).
+    pub machines_train_swaps_accepted: u32,
+    pub machines_train_swaps_rejected: u32,
 
-    pub remove_siege_orders_submitted: u32,
+    /// Explicit `BuyItem` Machines orders (accepted vs rejected).
+    pub machines_buy_orders_accepted_land: u32,
+    pub machines_buy_orders_accepted_air: u32,
+    pub machines_buy_orders_rejected_land: u32,
+    pub machines_buy_orders_rejected_air: u32,
+
+    /// Submitted `Order::UpgradeUnit` / `Order::UpgradeAircraft` classified via intra-player preturn
+    /// projection (includes earlier accepted `RemoveSiege`, `DisbandUnit`, and `UpgradeUnit`).
+    /// Trust resolved `machines_upgraded_*` events below as ground truth.
+    pub machines_upgrade_from_non_machine_orders_accepted_preturn_proj: u32,
+    pub machines_upgrade_from_non_machine_orders_rejected_preturn_proj: u32,
+    pub machines_upgrade_within_machines_orders_accepted_preturn_proj: u32,
+    pub machines_upgrade_within_machines_orders_rejected_preturn_proj: u32,
+
+    /// `Order::RemoveSiege` counts (expected 0 by construction on unmodified rules-186 `crates/ai`).
+    pub remove_siege_orders_accepted: u32,
+    pub remove_siege_orders_rejected: u32,
     pub remove_siege_orders_succeeded: u32,
     pub upgrade_siege_orders_submitted: u32,
     pub upgrade_siege_orders_succeeded: u32,
@@ -576,6 +650,7 @@ pub struct OrdersAndCompletionsSummary {
     pub haber_bosch_starts_ordered: u32,
     pub haber_bosch_completed_or_bought: u32,
 
+    /// Ground-truth resolved acquisitions from core `Event`s (`ItemBought` deduplicated against `ProductionCompleted`).
     pub machines_completed_production_land: u32,
     pub machines_completed_production_air: u32,
     pub machines_bought_land: u32,
@@ -586,8 +661,13 @@ pub struct OrdersAndCompletionsSummary {
     /// Invariant: sum of completed (land+air) + bought (land+air) + upgraded from steel + upgraded from non-steel.
     pub machines_total_new_acquisitions: u32,
 
-    pub machines_shortage_events_emitted: u32,
-    pub steel_shortage_events_emitted: u32,
+    /// Core shortage change events (fire when idle count changes; supply may update multiple times
+    /// per turn, so these are NOT shortage turns; see `competing_context.turns_*_idle` for preturn
+    /// shortage turns, and `turns_with_*_shortage_change_event` for deduplicated resolved turns).
+    pub machines_shortage_change_events_emitted: u32,
+    pub turns_with_machines_shortage_change_event: u32,
+    pub steel_shortage_change_events_emitted: u32,
+    pub turns_with_steel_shortage_change_event: u32,
 }
 
 /// Compact point-in-time preturn state snapshot at a key milestone.
@@ -637,12 +717,12 @@ pub struct MilestoneSnapshots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_first_working_factory_and_oil: Option<SeatTurnSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_first_one_steel_short_removable_siege_actionable: Option<SeatTurnSnapshot>,
+    pub at_first_one_remove_siege_actionable: Option<SeatTurnSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_first_machines_used_preturn: Option<SeatTurnSnapshot>,
 }
 
-/// Runtime accounting invariant self-checks (all expected to be 0).
+/// Runtime accounting invariant self-checks (all 14 counters must equal 0).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountingInvariants {
     pub steel_direct_decomp_mismatches: u32,
@@ -650,9 +730,14 @@ pub struct AccountingInvariants {
     pub forge_steel_supply_mismatches: u32,
     pub machines_decomp_mismatches: u32,
     pub capacity_identity_mismatches: u32,
+    /// Checks `machines_covered + machines_idle == machines_used` on every observed preturn.
+    pub machines_coverage_identity_mismatches: u32,
     pub machines_idle_bottleneck_mismatches: u32,
     pub oil_partition_mismatches: u32,
     pub siege_partition_mismatches: u32,
+    /// Checks Bucket 7 7-combo sum, 3-sign `steel_spare` sum, 3 independent train/buy/upgrade
+    /// cross-checks, and Bucket 10 removable/no-removable split.
+    pub actionable_subpartition_mismatches: u32,
     pub active_build_sum_mismatches: u32,
     pub option_blocker_sum_mismatches: u32,
     pub acquisition_sum_mismatches: u32,
@@ -667,9 +752,11 @@ impl AccountingInvariants {
             && self.forge_steel_supply_mismatches == 0
             && self.machines_decomp_mismatches == 0
             && self.capacity_identity_mismatches == 0
+            && self.machines_coverage_identity_mismatches == 0
             && self.machines_idle_bottleneck_mismatches == 0
             && self.oil_partition_mismatches == 0
             && self.siege_partition_mismatches == 0
+            && self.actionable_subpartition_mismatches == 0
             && self.active_build_sum_mismatches == 0
             && self.option_blocker_sum_mismatches == 0
             && self.acquisition_sum_mismatches == 0
@@ -722,6 +809,12 @@ struct SeatAccumulator {
     in_industrial_window: bool,
     /// Owned cities that already had `BuildingKind::Factory` before the current turn step.
     pre_factory_cities: BTreeSet<CityId>,
+    /// Pre-step city `producing` items (used to detect automatic queue starts into Machines).
+    pre_city_producing: BTreeMap<CityId, Option<ProductionItem>>,
+    /// Cities that received an accepted explicit `SetProduction`/`SetProductionQueue` order setting a Machines head this turn.
+    explicit_machines_train_cities_this_turn: BTreeMap<CityId, UnitKind>,
+    /// Accepted preturn-projected non-Machine -> Machine `UpgradeUnit` count this turn (for disagreement check).
+    accepted_non_machine_upgrades_this_turn: u32,
     /// Pre-step unit/aircraft kinds (used to classify `Event::UnitUpgraded` accurately).
     pre_unit_kinds: BTreeMap<UnitId, UnitKind>,
     /// Pre-step cities with `ProductionItem::Building { building: Factory }` completed/bought this turn.
@@ -779,6 +872,9 @@ impl Observer {
                     },
                     in_industrial_window: false,
                     pre_factory_cities: BTreeSet::new(),
+                    pre_city_producing: BTreeMap::new(),
+                    explicit_machines_train_cities_this_turn: BTreeMap::new(),
+                    accepted_non_machine_upgrades_this_turn: 0,
                     pre_unit_kinds: BTreeMap::new(),
                     completed_or_bought_factory_cities_this_turn: BTreeSet::new(),
                 },
@@ -857,6 +953,11 @@ impl Observer {
         // counts so each purchase is counted once (as Bought) and never double-counted as Trained.
         let mut bought_this_turn: BTreeMap<(CityId, PlayerId, ProductionItem), u32> =
             BTreeMap::new();
+        let mut resolved_non_machine_upgrades_by_seat: BTreeMap<u8, u32> = BTreeMap::new();
+        let mut machines_shortage_event_seats: BTreeSet<u8> = BTreeSet::new();
+        let mut steel_shortage_event_seats: BTreeSet<u8> = BTreeSet::new();
+        let mut completed_production_cities: BTreeSet<(PlayerId, CityId)> = BTreeSet::new();
+
         for event in events {
             match *event {
                 Event::ProductionCompleted { city, owner, item } => {
@@ -866,6 +967,7 @@ impl Observer {
                         *rem -= 1;
                         continue;
                     }
+                    completed_production_cities.insert((owner, city));
                     let Some(acc) = self.seats.get_mut(&owner.0) else {
                         continue;
                     };
@@ -990,6 +1092,9 @@ impl Observer {
                                     .machines_upgraded_within_machines += 1;
                             }
                             Some(from) if industry::unit_steel_need(from) => {
+                                *resolved_non_machine_upgrades_by_seat
+                                    .entry(owner.0)
+                                    .or_insert(0) += 1;
                                 acc.data
                                     .orders_and_completions
                                     .machines_upgraded_from_steel_unit += 1;
@@ -1003,6 +1108,9 @@ impl Observer {
                                 );
                             }
                             _ => {
+                                *resolved_non_machine_upgrades_by_seat
+                                    .entry(owner.0)
+                                    .or_insert(0) += 1;
                                 acc.data
                                     .orders_and_completions
                                     .machines_upgraded_from_non_steel_unit += 1;
@@ -1036,23 +1144,53 @@ impl Observer {
                     if let Some(acc) = self.seats.get_mut(&player.0) {
                         acc.data
                             .orders_and_completions
-                            .machines_shortage_events_emitted += 1;
+                            .machines_shortage_change_events_emitted += 1;
+                        machines_shortage_event_seats.insert(player.0);
                     }
                 }
                 Event::SteelShortage { player, idle, .. } if idle > 0 => {
                     if let Some(acc) = self.seats.get_mut(&player.0) {
                         acc.data
                             .orders_and_completions
-                            .steel_shortage_events_emitted += 1;
+                            .steel_shortage_change_events_emitted += 1;
+                        steel_shortage_event_seats.insert(player.0);
                     }
                 }
                 _ => {}
             }
         }
 
-        // Track Factories acquired via non-build/buy sources (e.g. MissionReward, Capture, BuyCity).
+        for seat in machines_shortage_event_seats {
+            if let Some(acc) = self.seats.get_mut(&seat) {
+                acc.data
+                    .orders_and_completions
+                    .turns_with_machines_shortage_change_event += 1;
+            }
+        }
+        for seat in steel_shortage_event_seats {
+            if let Some(acc) = self.seats.get_mut(&seat) {
+                acc.data
+                    .orders_and_completions
+                    .turns_with_steel_shortage_change_event += 1;
+            }
+        }
+
+        // Post-step checks per observed living seat:
+        // 1. Factories acquired via non-build/buy sources (MissionReward, Capture, BuyCity).
+        // 2. Automatic production-queue advances into a Machines build (distinct from explicit orders).
+        // 3. Disagreement between accepted preturn-projected non-Machine -> Machine upgrade orders
+        //    and resolved `Event::UnitUpgraded` events.
         for (&seat, acc) in &mut self.seats {
             let pid = PlayerId(seat);
+            let resolved_upgrades = resolved_non_machine_upgrades_by_seat
+                .get(&seat)
+                .copied()
+                .unwrap_or(0);
+            if acc.accepted_non_machine_upgrades_this_turn != resolved_upgrades {
+                acc.data
+                    .options_and_blockers
+                    .turns_submitted_vs_resolved_machines_upgrade_mismatch += 1;
+            }
             if !state.player(pid).alive {
                 continue;
             }
@@ -1066,6 +1204,28 @@ impl Observer {
                     acc.data
                         .orders_and_completions
                         .factory_acquired_other_source += 1;
+                }
+                if let Some(ProductionItem::Unit { unit }) = c.producing
+                    && industry::unit_machines_need(unit)
+                {
+                    let pre_item = acc.pre_city_producing.get(&c.id).copied().flatten();
+                    let had_explicit =
+                        acc.explicit_machines_train_cities_this_turn.get(&c.id) == Some(&unit);
+                    let completed_prior = completed_production_cities.contains(&(pid, c.id));
+                    let started_new_in_resolution = acc.pre_city_producing.contains_key(&c.id)
+                        && !had_explicit
+                        && (pre_item != Some(ProductionItem::Unit { unit }) || completed_prior);
+                    if started_new_in_resolution {
+                        if data::is_aircraft(unit) {
+                            acc.data
+                                .orders_and_completions
+                                .machines_train_queue_auto_starts_resolved_air += 1;
+                        } else {
+                            acc.data
+                                .orders_and_completions
+                                .machines_train_queue_auto_starts_resolved_land += 1;
+                        }
+                    }
                 }
             }
         }
@@ -1096,6 +1256,15 @@ fn set_first(slot: &mut Option<u32>, turn: u32) {
     }
 }
 
+fn set_sticky_source(
+    slot: &mut Option<MachineAcquisitionSource>,
+    source: MachineAcquisitionSource,
+) {
+    if slot.is_none() {
+        *slot = Some(source);
+    }
+}
+
 fn record_first_machine_acquisition(
     timing: &mut TimingMilestones,
     turn: u32,
@@ -1103,8 +1272,10 @@ fn record_first_machine_acquisition(
 ) {
     if timing.first_machines_acquired_event_turn.is_none() {
         timing.first_machines_acquired_event_turn = Some(turn);
-        timing.first_machines_acquired_source = Some(source);
+        timing.first_machines_acquired_event_source = Some(source);
     }
+    // Sticky: if `first_machines_source_sticky` was already set to `PreExistingOrOther`, never overwrite.
+    set_sticky_source(&mut timing.first_machines_source_sticky, source);
 }
 
 /// All currently unlocked and non-obsolete Machines unit types for `player`.
@@ -1206,16 +1377,19 @@ fn observe_seat_pre_step(
     transfers: Option<&[ResourceTransfer]>,
     seat_orders: &[Order],
 ) {
-    let rules = state.setup.rule_experiments;
     let p = state.player(pid);
     acc.data.living_turns_observed += 1;
+    acc.explicit_machines_train_cities_this_turn.clear();
+    acc.accepted_non_machine_upgrades_this_turn = 0;
 
-    // Snapshot pre-step owned Factories and unit/aircraft kinds for post-step event attribution.
+    // Snapshot pre-step owned Factories, city production, and unit/aircraft kinds for post-step attribution.
     acc.pre_factory_cities.clear();
+    acc.pre_city_producing.clear();
     for c in state.cities_of(pid) {
         if c.buildings.has_building(BuildingKind::Factory) {
             acc.pre_factory_cities.insert(c.id);
         }
+        acc.pre_city_producing.insert(c.id, c.producing);
     }
     acc.pre_unit_kinds.clear();
     for u in state.units_of(pid) {
@@ -1349,7 +1523,7 @@ fn observe_seat_pre_step(
         }
     }
 
-    // --- Steel, Forge, Factory, Siege, and Machines preturn accounting ---
+    // --- Steel, Forge, Factory, Siege, and Machines preturn accounting (counted independently from state) ---
     let mut owned_cities: Vec<&City> = state.cities_of(pid).collect();
     owned_cities.sort_by_key(|c| c.id);
     let mut working_factory_cities: Vec<&City> = Vec::new();
@@ -1358,6 +1532,7 @@ fn observe_seat_pre_step(
     let mut forge_nonworking = 0i32;
     let mut factory_built = 0i32;
     let mut steel_diverting_plant_builds = 0i32;
+    let mut steel_reserved_manual = 0i32;
     let mut machines_reserved_land = 0i32;
     let mut machines_reserved_air = 0i32;
     let mut steel_reserved_cities: BTreeSet<CityId> = BTreeSet::new();
@@ -1388,6 +1563,7 @@ fn observe_seat_pre_step(
         }
         if let Some(item) = c.producing {
             if industry::item_steel_need(item) {
+                steel_reserved_manual += 1;
                 steel_reserved_cities.insert(c.id);
             } else if let ProductionItem::Unit { unit } = item
                 && industry::unit_machines_need(unit)
@@ -1408,6 +1584,7 @@ fn observe_seat_pre_step(
     let mut steel_direct_siege = 0i32;
     let mut steel_direct_siege_on_steel_unit = 0i32;
     let mut removable_siege_units: Vec<UnitId> = Vec::new();
+    let mut steel_direct_siege_nonremovable = 0i32;
     let mut removable_siege_on_steel_units = 0i32;
     let mut machines_used_land = 0i32;
 
@@ -1428,11 +1605,13 @@ fn observe_seat_pre_step(
                 if uses_direct_steel {
                     removable_siege_on_steel_units += 1;
                 }
+            } else {
+                // Count non-removable Siege independently (never by subtraction).
+                steel_direct_siege_nonremovable += 1;
             }
         }
     }
     let steel_direct_siege_removable = removable_siege_units.len() as i32;
-    let steel_direct_siege_nonremovable = steel_direct_siege - steel_direct_siege_removable;
 
     let mut machines_used_air = 0i32;
     for a in &state.aircraft {
@@ -1528,7 +1707,7 @@ fn observe_seat_pre_step(
         machines_covered,
     };
 
-    // --- Per-turn accounting invariant self-checks ---
+    // --- Per-turn independent accounting invariant self-checks ---
     if ts.steel_direct_used != ts.steel_direct_units + ts.steel_direct_siege {
         acc.data.invariants.steel_direct_decomp_mismatches += 1;
     }
@@ -1545,14 +1724,26 @@ fn observe_seat_pre_step(
     {
         acc.data.invariants.machines_decomp_mismatches += 1;
     }
-    if ts.steel_committed
-        != ts.steel_direct_used + ts.steel_reserved + ts.machines_used + ts.machines_reserved
-        || ts.steel_spare != ts.steel_supply - ts.steel_committed
+    let expected_steel_supply = (forge_working - forge_steel_diverted) * industry::STEEL_PER_FORGE;
+    let expected_steel_direct = steel_direct_units + steel_direct_siege;
+    let expected_machines_used = machines_used_land + machines_used_air;
+    let expected_machines_reserved = machines_reserved_land + machines_reserved_air;
+    let expected_steel_committed = expected_steel_direct
+        + steel_reserved_manual
+        + expected_machines_used
+        + expected_machines_reserved;
+    if summary.steel_supply != expected_steel_supply
+        || summary.steel_reserved != steel_reserved_manual
+        || summary.steel_committed() != expected_steel_committed
+        || ts.steel_spare != expected_steel_supply - expected_steel_committed
         || ts.machines_spare_for_new
-            != ts.machines_new_cap - ts.machines_used - ts.machines_reserved
-        || summary.steel_used != ts.steel_direct_used + ts.machines_used
+            != ts.machines_new_cap - expected_machines_used - expected_machines_reserved
+        || summary.steel_used != expected_steel_direct + expected_machines_used
     {
         acc.data.invariants.capacity_identity_mismatches += 1;
+    }
+    if ts.machines_covered + ts.machines_idle != ts.machines_used {
+        acc.data.invariants.machines_coverage_identity_mismatches += 1;
     }
     if ts.machines_idle
         != ts.machines_idle_bn_factory
@@ -1610,11 +1801,12 @@ fn observe_seat_pre_step(
     }
     if ts.machines_used >= 1 {
         set_first(&mut acc.data.timing.first_machines_used_preturn_turn, turn);
-        if acc.data.timing.first_machines_acquired_event_turn.is_none() {
-            // Only sets source if Machines somehow existed without an observed acquisition event.
-            acc.data.timing.first_machines_acquired_source =
-                Some(MachineAcquisitionSource::PreExistingOrOther);
-        }
+        // Sticky: records `PreExistingOrOther` only if no prior acquisition event already set it;
+        // once set, later acquisition events never overwrite it.
+        set_sticky_source(
+            &mut acc.data.timing.first_machines_source_sticky,
+            MachineAcquisitionSource::PreExistingOrOther,
+        );
     }
     if ts.machines_covered >= 1 {
         set_first(
@@ -1639,6 +1831,7 @@ fn observe_seat_pre_step(
     let mut direct_upgrade_legal = false;
     let mut all_unlocked_need_silicon = false;
     let mut all_wf_cities_already_building_machines = false;
+    let mut any_city_steel_gap_1_while_agg_neg = false;
     let mut cheapest_unlocked_machine_buy_gold: Option<i32> = None;
 
     if has_unlocked_machine {
@@ -1698,10 +1891,9 @@ fn observe_seat_pre_step(
                 direct_buy_legal = true;
             }
 
-            classify_wf_city_train_status(
+            let city_gap_1_with_agg_neg = classify_wf_city_train_status(
                 &mut acc.data.options_and_blockers,
                 state,
-                pid,
                 c,
                 &unlocked_machines,
                 city_already_machine,
@@ -1709,6 +1901,9 @@ fn observe_seat_pre_step(
                 oil_known,
                 &ts,
             );
+            if city_gap_1_with_agg_neg {
+                any_city_steel_gap_1_while_agg_neg = true;
+            }
             classify_wf_city_buy_status(
                 &mut acc.data.options_and_blockers,
                 state,
@@ -1723,6 +1918,9 @@ fn observe_seat_pre_step(
         direct_upgrade_legal = any_direct_upgrade_to_machines_legal(state, pid);
 
         let ob = &mut acc.data.options_and_blockers;
+        if any_city_steel_gap_1_while_agg_neg {
+            ob.turns_city_steel_gap_1_while_aggregate_steel_spare_negative += 1;
+        }
         if direct_train_legal {
             ob.turns_train_net_new_legal_now += 1;
             if ts.machines_spare_for_new >= 1 {
@@ -1757,7 +1955,10 @@ fn observe_seat_pre_step(
         }
     }
 
-    // --- Post-RemoveSiege core-validated counterfactual (only when exact 1 Steel short with spare Factory & Oil, unlocked Machine, no direct option, and >=1 removable Siege) ---
+    // --- Post-RemoveSiege core-validated counterfactual ---
+    // Run whenever no direct option is legal, Factory and Oil have room, and >=1 removable Siege
+    // exists, REGARDLESS of aggregate `steel_spare` (captures local Steel build replacement and
+    // atomic Steel unit upgrades when aggregate `steel_spare < 0`).
     let any_direct_legal = direct_train_legal || direct_buy_legal || direct_upgrade_legal;
     let machines_committed = ts.machines_used + ts.machines_reserved;
     let spare_factory = ts.factory_working > machines_committed;
@@ -1774,7 +1975,6 @@ fn observe_seat_pre_step(
         && !any_direct_legal
         && spare_factory
         && spare_oil
-        && ts.steel_spare == 0
         && let Some(&first_siege) = removable_siege_units.first()
     {
         for &c in &working_factory_cities {
@@ -1820,7 +2020,8 @@ fn observe_seat_pre_step(
         .iter()
         .any(|other| other.alive && other.id != pid && state.at_war(pid, other.id));
 
-    // --- Mutually exclusive, exhaustive Siege/Shortage partition ---
+    // --- Mutually exclusive, exhaustive 11-bucket Siege/Shortage partition ---
+    // Bucket 7 (`OneRemoveSiegeActionable`) is evaluated BEFORE the aggregate `steel_spare` split.
     let partition_bucket = if ts.factory_working == 0 {
         let sp = &mut acc.data.siege_shortage_partition;
         sp.no_working_factory += 1;
@@ -1875,56 +2076,43 @@ fn observe_seat_pre_step(
             (false, false) => unreachable!(),
         }
         PartitionBucket::HasWorkingFactoryOilUnlockedFactoryOrOilSaturated
-    } else if ts.steel_spare > 0 {
-        let sp = &mut acc.data.siege_shortage_partition;
-        sp.other_non_steel_blocker += 1;
-        if all_unlocked_need_silicon
-            && working_factory_cities
-                .iter()
-                .all(|c| silicon_start_blocked(state, c))
-        {
-            sp.other_non_steel_blocked_by_silicon += 1;
-        } else if all_wf_cities_already_building_machines {
-            sp.other_non_steel_blocked_by_all_factory_cities_busy_and_buy_blocked += 1;
-        } else {
-            sp.other_non_steel_blocked_by_other_city_or_pop_gate += 1;
-        }
-        PartitionBucket::OtherNonSteelBlocker
-    } else if ts.steel_spare < 0 {
-        let sp = &mut acc.data.siege_shortage_partition;
-        sp.steel_short_by_two_or_more += 1;
-        let needed_to_free = 1 - ts.steel_spare;
-        if ts.steel_direct_siege_removable >= needed_to_free {
-            sp.steel_short_by_two_or_more_removable_siege_ge_deficit_plus_one += 1;
-        }
-        PartitionBucket::SteelShortByTwoOrMore
-    } else if removable_siege_units.is_empty() {
-        let sp = &mut acc.data.siege_shortage_partition;
-        sp.one_steel_short_with_oil_factory_unlocked_no_removable_siege += 1;
-        if ts.steel_direct_siege >= 1 {
-            sp.no_removable_siege_has_nonremovable_siege_only += 1;
-        } else {
-            sp.no_removable_siege_zero_siege_at_all += 1;
-        }
-        PartitionBucket::OneSteelShortWithOilFactoryUnlockedNoRemovableSiege
     } else if post_remove_siege_train_legal
         || post_remove_siege_buy_legal
         || post_remove_siege_upgrade_legal
     {
         set_first(
-            &mut acc
-                .data
-                .timing
-                .first_one_steel_short_removable_siege_actionable_turn,
+            &mut acc.data.timing.first_one_remove_siege_actionable_turn,
             turn,
         );
         let sp = &mut acc.data.siege_shortage_partition;
-        sp.one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable += 1;
-        match (post_remove_siege_train_legal, post_remove_siege_buy_legal) {
-            (true, true) => sp.actionable_train_and_buy += 1,
-            (true, false) => sp.actionable_train_only += 1,
-            (false, true) => sp.actionable_buy_only += 1,
-            (false, false) => sp.actionable_upgrade_only += 1,
+        sp.one_remove_siege_actionable += 1;
+        match ts.steel_spare.cmp(&0) {
+            std::cmp::Ordering::Less => sp.actionable_with_steel_spare_negative += 1,
+            std::cmp::Ordering::Equal => sp.actionable_with_steel_spare_zero += 1,
+            std::cmp::Ordering::Greater => sp.actionable_with_steel_spare_positive += 1,
+        }
+        if post_remove_siege_train_legal {
+            sp.actionable_train_legal += 1;
+        }
+        if post_remove_siege_buy_legal {
+            sp.actionable_buy_legal += 1;
+        }
+        if post_remove_siege_upgrade_legal {
+            sp.actionable_upgrade_legal += 1;
+        }
+        match (
+            post_remove_siege_train_legal,
+            post_remove_siege_buy_legal,
+            post_remove_siege_upgrade_legal,
+        ) {
+            (true, false, false) => sp.actionable_combo_train_only += 1,
+            (false, true, false) => sp.actionable_combo_buy_only += 1,
+            (false, false, true) => sp.actionable_combo_upgrade_only += 1,
+            (true, true, false) => sp.actionable_combo_train_and_buy_only += 1,
+            (true, false, true) => sp.actionable_combo_train_and_upgrade_only += 1,
+            (false, true, true) => sp.actionable_combo_buy_and_upgrade_only += 1,
+            (true, true, true) => sp.actionable_combo_train_buy_and_upgrade += 1,
+            (false, false, false) => unreachable!(),
         }
         if ts.machines_used == 0 {
             sp.actionable_with_zero_machines_used += 1;
@@ -1951,13 +2139,49 @@ fn observe_seat_pre_step(
                 .working_factory_cities_on_actionable_siege_turns
                 .record(state, c.producing);
         }
-        PartitionBucket::OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeActionable
+        PartitionBucket::OneRemoveSiegeActionable
+    } else if ts.steel_spare > 0 {
+        let sp = &mut acc.data.siege_shortage_partition;
+        sp.other_non_steel_blocker += 1;
+        if all_unlocked_need_silicon
+            && working_factory_cities
+                .iter()
+                .all(|c| silicon_start_blocked(state, c))
+        {
+            sp.other_non_steel_blocked_by_silicon += 1;
+        } else if all_wf_cities_already_building_machines {
+            sp.other_non_steel_blocked_by_all_factory_cities_busy_and_buy_blocked += 1;
+        } else {
+            sp.other_non_steel_blocked_by_other_city_or_pop_gate += 1;
+        }
+        PartitionBucket::OtherNonSteelBlocker
+    } else if ts.steel_spare < 0 {
+        let sp = &mut acc.data.siege_shortage_partition;
+        sp.steel_spare_negative_not_unlocked_by_one_remove_siege += 1;
+        if removable_siege_units.is_empty() {
+            sp.steel_spare_negative_no_removable_siege += 1;
+        } else {
+            sp.steel_spare_negative_has_removable_siege += 1;
+        }
+        let needed_to_free = 1 - ts.steel_spare;
+        if ts.steel_direct_siege_removable >= needed_to_free {
+            sp.steel_spare_negative_removable_siege_ge_deficit_plus_one += 1;
+        }
+        PartitionBucket::SteelSpareNegativeNotUnlockedByOneRemoveSiege
+    } else if removable_siege_units.is_empty() {
+        let sp = &mut acc.data.siege_shortage_partition;
+        sp.one_steel_short_no_removable_siege += 1;
+        if ts.steel_direct_siege >= 1 {
+            sp.no_removable_siege_has_nonremovable_siege_only += 1;
+        } else {
+            sp.no_removable_siege_zero_siege_at_all += 1;
+        }
+        PartitionBucket::OneSteelShortNoRemovableSiege
     } else {
         acc.data
             .siege_shortage_partition
-            .one_steel_short_with_oil_factory_unlocked_and_removable_siege_no_legal_affordable_option +=
-            1;
-        PartitionBucket::OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeNoLegalAffordableOption
+            .one_steel_short_with_removable_siege_no_legal_affordable_option += 1;
+        PartitionBucket::OneSteelShortWithRemovableSiegeNoLegalAffordableOption
     };
 
     // --- SupplySums & CompetingContext accumulations ---
@@ -2156,17 +2380,16 @@ fn observe_seat_pre_step(
             .milestone_snapshots
             .at_first_working_factory_and_oil = Some(make_snapshot());
     }
-    if partition_bucket
-        == PartitionBucket::OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeActionable
+    if partition_bucket == PartitionBucket::OneRemoveSiegeActionable
         && acc
             .data
             .milestone_snapshots
-            .at_first_one_steel_short_removable_siege_actionable
+            .at_first_one_remove_siege_actionable
             .is_none()
     {
         acc.data
             .milestone_snapshots
-            .at_first_one_steel_short_removable_siege_actionable = Some(make_snapshot());
+            .at_first_one_remove_siege_actionable = Some(make_snapshot());
     }
     if ts.machines_used >= 1
         && acc
@@ -2185,32 +2408,31 @@ fn observe_seat_pre_step(
         pid,
         turn,
         ts.factory_working >= 1,
-        partition_bucket
-            == PartitionBucket::OneSteelShortWithOilFactoryUnlockedAndRemovableSiegeActionable,
+        partition_bucket == PartitionBucket::OneRemoveSiegeActionable,
         seat_orders,
     );
-    let _ = rules;
 }
 
+/// Returns `true` when this working-Factory city has local post-replacement `steel_gap == 1`
+/// while empire-wide aggregate `steel_spare < 0` (disagreement counter).
 #[allow(clippy::too_many_arguments)]
 fn classify_wf_city_train_status(
     ob: &mut OptionsAndBlockersSummary,
     state: &GameState,
-    pid: PlayerId,
     city: &City,
     unlocked_machines: &[UnitKind],
     city_already_machine: bool,
     city_train_legal: bool,
     oil_known: bool,
     ts: &TurnSupply,
-) {
+) -> bool {
     if city_already_machine {
         ob.wf_train_already_building_machine += 1;
-        return;
+        return false;
     }
     if city_train_legal {
         ob.wf_train_net_new_legal_now += 1;
-        return;
+        return false;
     }
 
     // Check whether ANY unlocked Machine unit passes non-resource `production_check` at this city.
@@ -2229,12 +2451,12 @@ fn classify_wf_city_train_status(
         .collect();
     if eligible_for_prod.is_empty() {
         ob.wf_train_blocked_city_or_pop_other += 1;
-        return;
+        return false;
     }
 
     if !oil_known {
         ob.wf_train_blocked_oil_not_known += 1;
-        return;
+        return false;
     }
 
     let steel_supply_after = ts.steel_supply
@@ -2255,7 +2477,6 @@ fn classify_wf_city_train_status(
         .iter()
         .all(|&u| industry::unit_direct_raw_need(u) == Some(Resource::Silicon));
     let silicon_short = all_need_silicon && silicon_start_blocked(state, city);
-    let _ = pid;
 
     // Orthogonal (non-exclusive) flags so precedence order is never mistaken for single-cause.
     if oil_zero {
@@ -2291,11 +2512,11 @@ fn classify_wf_city_train_status(
     } else {
         ob.wf_train_blocked_city_or_pop_other += 1;
     }
+
+    steel_gap == 1 && ts.steel_spare < 0
 }
 
 fn silicon_start_blocked(state: &GameState, city: &City) -> bool {
-    // Use core `resources::start_check` on `CombatDrone` (which requires Silicon only, not Machines)
-    // or direct Silicon supply check: check `resources::known_to` and spare Silicon cleanly.
     let p = state.player(city.owner);
     let rules = state.setup.rule_experiments;
     if !resources::known_to(rules, Resource::Silicon, &p.techs) {
@@ -2354,7 +2575,6 @@ fn classify_wf_city_buy_status(
         return;
     }
 
-    // Inspect each unlocked Machine unit's `BuyBlock` from `PlayerView` (when available) or core `buy_check`.
     let view_options = view.and_then(|v| {
         v.cities
             .iter()
@@ -2389,14 +2609,12 @@ fn classify_wf_city_buy_status(
             }
             Some(BuyBlock::NoSpawnTile) => any_no_spawn = true,
             Some(BuyBlock::Resistance | BuyBlock::UnderThreat | BuyBlock::SettlerPopulation) => {
-                any_city_state = true
+                any_city_state = true;
             }
             _ => {}
         }
     }
 
-    // Best-option precedence across unlocked Machine types in this city:
-    // Gold-only > Resource+Affordable > Resource+Unaffordable > NoSpawn/Hangar > CityState/Pop > Other.
     if any_gold_only {
         ob.wf_buy_blocked_gold_only += 1;
     } else if any_resource_affordable {
@@ -2427,10 +2645,17 @@ fn observe_submitted_orders(
     let errors = validate_orders(state, pid, seat_orders);
     let rejected_indices: BTreeSet<usize> = errors.into_iter().map(|e| e.index).collect();
 
-    let mut ordered_remove_siege = false;
-    let mut ordered_machines_any = false;
-    let mut ordered_forge_or_factory = false;
-    let mut removed_siege_so_far: Vec<UnitId> = Vec::new();
+    let mut accepted_remove_siege = false;
+    let mut raw_submitted_remove_siege = false;
+    let mut accepted_net_new_machines = false;
+    let mut raw_submitted_net_new_machines = false;
+    let mut accepted_forge_or_factory = false;
+    let mut raw_submitted_forge_or_factory = false;
+
+    // Lazily cloned intra-player projection covering earlier accepted `RemoveSiege`, `DisbandUnit`,
+    // and `UpgradeUnit` orders so submitted `UpgradeUnit` target classification reflects earlier
+    // accepted supply changes in the same order list.
+    let mut unit_proj: Option<GameState> = None;
 
     for (idx, order) in seat_orders.iter().enumerate() {
         let rejected = rejected_indices.contains(&idx);
@@ -2444,8 +2669,10 @@ fn observe_submitted_orders(
                     turn,
                     has_working_factory,
                     rejected,
-                    &mut ordered_machines_any,
-                    &mut ordered_forge_or_factory,
+                    &mut accepted_net_new_machines,
+                    &mut raw_submitted_net_new_machines,
+                    &mut accepted_forge_or_factory,
+                    &mut raw_submitted_forge_or_factory,
                 );
             }
             Order::SetProductionQueue { city, ref queue } => {
@@ -2458,8 +2685,10 @@ fn observe_submitted_orders(
                         turn,
                         has_working_factory,
                         rejected,
-                        &mut ordered_machines_any,
-                        &mut ordered_forge_or_factory,
+                        &mut accepted_net_new_machines,
+                        &mut raw_submitted_net_new_machines,
+                        &mut accepted_forge_or_factory,
+                        &mut raw_submitted_forge_or_factory,
                     );
                 }
             }
@@ -2467,16 +2696,32 @@ fn observe_submitted_orders(
                 let oc = &mut acc.data.orders_and_completions;
                 match item {
                     ProductionItem::Unit { unit } if industry::unit_machines_need(unit) => {
-                        ordered_machines_any = true;
-                        set_first(&mut acc.data.timing.first_machines_order_turn, turn);
-                        set_first(&mut acc.data.timing.first_machines_buy_order_turn, turn);
-                        if data::is_aircraft(unit) {
-                            oc.machines_buy_orders_submitted_air += 1;
-                        } else {
-                            oc.machines_buy_orders_submitted_land += 1;
-                        }
+                        raw_submitted_net_new_machines = true;
+                        set_first(
+                            &mut acc.data.timing.first_machines_raw_submitted_order_turn,
+                            turn,
+                        );
                         if rejected {
-                            oc.machines_buy_orders_rejected += 1;
+                            if data::is_aircraft(unit) {
+                                oc.machines_buy_orders_rejected_air += 1;
+                            } else {
+                                oc.machines_buy_orders_rejected_land += 1;
+                            }
+                        } else {
+                            accepted_net_new_machines = true;
+                            set_first(
+                                &mut acc.data.timing.first_machines_net_new_accepted_order_turn,
+                                turn,
+                            );
+                            set_first(
+                                &mut acc.data.timing.first_machines_buy_accepted_order_turn,
+                                turn,
+                            );
+                            if data::is_aircraft(unit) {
+                                oc.machines_buy_orders_accepted_air += 1;
+                            } else {
+                                oc.machines_buy_orders_accepted_land += 1;
+                            }
                         }
                     }
                     ProductionItem::Unit { unit } if industry::unit_steel_need(unit) => {
@@ -2490,13 +2735,19 @@ fn observe_submitted_orders(
                     ProductionItem::Building {
                         building: BuildingKind::Factory,
                     } => {
-                        ordered_forge_or_factory = true;
+                        raw_submitted_forge_or_factory = true;
+                        if !rejected {
+                            accepted_forge_or_factory = true;
+                        }
                         oc.factory_buy_orders_submitted += 1;
                     }
                     ProductionItem::Building {
                         building: BuildingKind::Forge,
                     } => {
-                        ordered_forge_or_factory = true;
+                        raw_submitted_forge_or_factory = true;
+                        if !rejected {
+                            accepted_forge_or_factory = true;
+                        }
                         oc.forge_buy_orders_submitted += 1;
                     }
                     ProductionItem::Improvement {
@@ -2509,57 +2760,100 @@ fn observe_submitted_orders(
                 }
             }
             Order::UpgradeUnit { unit } => {
-                if let Some(u) = state.units.get(&unit) {
-                    let target_is_machines = if removed_siege_so_far.is_empty() {
-                        legatum_core::rules::units::supplied_upgrade_plan(state, pid, u, |_| 0)
-                            .is_some_and(|(to, _, _)| industry::unit_machines_need(to))
-                    } else {
-                        let mut proj = state.clone();
-                        for &sid in &removed_siege_so_far {
-                            if let Some(su) = proj.units.get_mut(&sid) {
-                                su.siege = false;
+                let cur = unit_proj.as_ref().unwrap_or(state);
+                if let Some(u) = cur.units.get(&unit) {
+                    let from_kind = u.kind;
+                    let target =
+                        legatum_core::rules::units::supplied_upgrade_plan(cur, pid, u, |_| 0)
+                            .map(|(to, _, _)| to);
+                    if let Some(to) = target {
+                        if industry::unit_machines_need(to) {
+                            if industry::unit_machines_need(from_kind) {
+                                if rejected {
+                                    acc.data
+                                        .orders_and_completions
+                                        .machines_upgrade_within_machines_orders_rejected_preturn_proj +=
+                                        1;
+                                } else {
+                                    acc.data
+                                        .orders_and_completions
+                                        .machines_upgrade_within_machines_orders_accepted_preturn_proj +=
+                                        1;
+                                }
+                            } else {
+                                raw_submitted_net_new_machines = true;
+                                set_first(
+                                    &mut acc.data.timing.first_machines_raw_submitted_order_turn,
+                                    turn,
+                                );
+                                if rejected {
+                                    acc.data
+                                        .orders_and_completions
+                                        .machines_upgrade_from_non_machine_orders_rejected_preturn_proj +=
+                                        1;
+                                } else {
+                                    accepted_net_new_machines = true;
+                                    acc.accepted_non_machine_upgrades_this_turn += 1;
+                                    set_first(
+                                        &mut acc
+                                            .data
+                                            .timing
+                                            .first_machines_net_new_accepted_order_turn,
+                                        turn,
+                                    );
+                                    set_first(
+                                        &mut acc
+                                            .data
+                                            .timing
+                                            .first_machines_upgrade_accepted_order_turn,
+                                        turn,
+                                    );
+                                    acc.data
+                                        .orders_and_completions
+                                        .machines_upgrade_from_non_machine_orders_accepted_preturn_proj +=
+                                        1;
+                                }
                             }
                         }
-                        proj.units.get(&unit).is_some_and(|up| {
-                            legatum_core::rules::units::supplied_upgrade_plan(&proj, pid, up, |_| 0)
-                                .is_some_and(|(to, _, _)| industry::unit_machines_need(to))
-                        })
-                    };
-                    if target_is_machines {
-                        ordered_machines_any = true;
-                        set_first(&mut acc.data.timing.first_machines_order_turn, turn);
-                        set_first(&mut acc.data.timing.first_machines_upgrade_order_turn, turn);
-                        if industry::unit_machines_need(u.kind) {
-                            acc.data
-                                .orders_and_completions
-                                .machines_upgrade_within_machines_orders_submitted += 1;
-                        } else {
-                            acc.data
-                                .orders_and_completions
-                                .machines_upgrade_from_non_machine_orders_submitted += 1;
-                            if rejected {
-                                acc.data
-                                    .orders_and_completions
-                                    .machines_upgrade_from_non_machine_orders_rejected += 1;
+                        if !rejected {
+                            let proj = unit_proj.get_or_insert_with(|| state.clone());
+                            if let Some(up) = proj.units.get_mut(&unit) {
+                                up.kind = to;
+                                if data::built_in_siege(to) {
+                                    up.siege = false;
+                                }
                             }
                         }
                     }
                 }
             }
             Order::UpgradeAircraft { .. } => {
-                acc.data
-                    .orders_and_completions
-                    .machines_upgrade_within_machines_orders_submitted += 1;
+                if rejected {
+                    acc.data
+                        .orders_and_completions
+                        .machines_upgrade_within_machines_orders_rejected_preturn_proj += 1;
+                } else {
+                    acc.data
+                        .orders_and_completions
+                        .machines_upgrade_within_machines_orders_accepted_preturn_proj += 1;
+                }
             }
             Order::RemoveSiege { unit } => {
-                ordered_remove_siege = true;
-                if !rejected {
-                    removed_siege_so_far.push(unit);
+                raw_submitted_remove_siege = true;
+                if rejected {
+                    acc.data.orders_and_completions.remove_siege_orders_rejected += 1;
+                } else {
+                    accepted_remove_siege = true;
+                    set_first(
+                        &mut acc.data.timing.first_remove_siege_accepted_order_turn,
+                        turn,
+                    );
+                    acc.data.orders_and_completions.remove_siege_orders_accepted += 1;
+                    let proj = unit_proj.get_or_insert_with(|| state.clone());
+                    if let Some(su) = proj.units.get_mut(&unit) {
+                        su.siege = false;
+                    }
                 }
-                set_first(&mut acc.data.timing.first_remove_siege_order_turn, turn);
-                acc.data
-                    .orders_and_completions
-                    .remove_siege_orders_submitted += 1;
             }
             Order::UpgradeSiege { .. } => {
                 acc.data
@@ -2588,6 +2882,11 @@ fn observe_submitted_orders(
                         .orders_and_completions
                         .disband_machines_unit_orders_submitted += 1;
                 }
+                if !rejected {
+                    let proj = unit_proj.get_or_insert_with(|| state.clone());
+                    proj.units.remove(&unit);
+                    proj.aircraft.retain(|a| a.id != unit);
+                }
             }
             _ => {}
         }
@@ -2595,14 +2894,23 @@ fn observe_submitted_orders(
 
     if is_actionable_siege_turn {
         let sp = &mut acc.data.siege_shortage_partition;
-        if ordered_remove_siege {
-            sp.actionable_ordered_remove_siege += 1;
-            if ordered_machines_any {
-                sp.actionable_ordered_remove_siege_and_machines += 1;
+        if accepted_remove_siege {
+            sp.actionable_accepted_remove_siege += 1;
+            if accepted_net_new_machines {
+                sp.actionable_accepted_remove_siege_and_net_new_machines += 1;
             }
         }
-        if ordered_forge_or_factory {
-            sp.actionable_ordered_forge_or_factory += 1;
+        if raw_submitted_remove_siege {
+            sp.actionable_raw_submitted_remove_siege += 1;
+            if raw_submitted_net_new_machines {
+                sp.actionable_raw_submitted_remove_siege_and_net_new_machines += 1;
+            }
+        }
+        if accepted_forge_or_factory {
+            sp.actionable_accepted_forge_or_factory += 1;
+        }
+        if raw_submitted_forge_or_factory {
+            sp.actionable_raw_submitted_forge_or_factory += 1;
         }
     }
 }
@@ -2616,8 +2924,10 @@ fn record_train_order(
     turn: u32,
     has_working_factory: bool,
     rejected: bool,
-    ordered_machines_any: &mut bool,
-    ordered_forge_or_factory: &mut bool,
+    accepted_net_new_machines: &mut bool,
+    raw_submitted_net_new_machines: &mut bool,
+    accepted_forge_or_factory: &mut bool,
+    raw_submitted_forge_or_factory: &mut bool,
 ) {
     let pre_producing = state.cities.get(&city).and_then(|c| c.producing);
     if pre_producing == Some(item) {
@@ -2626,18 +2936,45 @@ fn record_train_order(
     let oc = &mut acc.data.orders_and_completions;
     match item {
         ProductionItem::Unit { unit } if industry::unit_machines_need(unit) => {
-            *ordered_machines_any = true;
-            set_first(&mut acc.data.timing.first_machines_order_turn, turn);
-            set_first(&mut acc.data.timing.first_machines_train_order_turn, turn);
             if pre_producing.is_some_and(industry::item_machines_need) {
-                oc.machines_train_swaps_ordered += 1;
-            } else if data::is_aircraft(unit) {
-                oc.machines_train_starts_ordered_air += 1;
+                // Machines-to-Machines swap: excluded from net-new starts and net-new timing.
+                if rejected {
+                    oc.machines_train_swaps_rejected += 1;
+                } else {
+                    oc.machines_train_swaps_accepted += 1;
+                    acc.explicit_machines_train_cities_this_turn
+                        .insert(city, unit);
+                }
             } else {
-                oc.machines_train_starts_ordered_land += 1;
-            }
-            if rejected {
-                oc.machines_train_orders_rejected += 1;
+                *raw_submitted_net_new_machines = true;
+                set_first(
+                    &mut acc.data.timing.first_machines_raw_submitted_order_turn,
+                    turn,
+                );
+                if rejected {
+                    if data::is_aircraft(unit) {
+                        oc.machines_train_explicit_starts_rejected_air += 1;
+                    } else {
+                        oc.machines_train_explicit_starts_rejected_land += 1;
+                    }
+                } else {
+                    *accepted_net_new_machines = true;
+                    acc.explicit_machines_train_cities_this_turn
+                        .insert(city, unit);
+                    set_first(
+                        &mut acc.data.timing.first_machines_net_new_accepted_order_turn,
+                        turn,
+                    );
+                    set_first(
+                        &mut acc.data.timing.first_machines_train_accepted_order_turn,
+                        turn,
+                    );
+                    if data::is_aircraft(unit) {
+                        oc.machines_train_explicit_starts_accepted_air += 1;
+                    } else {
+                        oc.machines_train_explicit_starts_accepted_land += 1;
+                    }
+                }
             }
         }
         ProductionItem::Unit { unit } if industry::unit_steel_need(unit) => {
@@ -2651,13 +2988,19 @@ fn record_train_order(
         ProductionItem::Building {
             building: BuildingKind::Factory,
         } => {
-            *ordered_forge_or_factory = true;
+            *raw_submitted_forge_or_factory = true;
+            if !rejected {
+                *accepted_forge_or_factory = true;
+            }
             oc.factory_train_starts_ordered += 1;
         }
         ProductionItem::Building {
             building: BuildingKind::Forge,
         } => {
-            *ordered_forge_or_factory = true;
+            *raw_submitted_forge_or_factory = true;
+            if !rejected {
+                *accepted_forge_or_factory = true;
+            }
             oc.forge_train_starts_ordered += 1;
         }
         ProductionItem::Building {
@@ -2693,17 +3036,13 @@ fn verify_final_invariants(seat: &mut SeatMachinesSteel) {
         seat.invariants.oil_partition_mismatches += 1;
     }
 
-    // 2. Siege/shortage partition & all sub-partitions sum accurately.
+    // 2. Siege/shortage top-level partition & sub-partitions sum accurately.
     let sp = &seat.siege_shortage_partition;
     let no_wf_sub = sp.no_factory_pre_industrialization
         + sp.no_factory_post_industrialization_not_built
         + sp.factory_built_but_nonworking;
     let sat_sub =
         sp.saturated_factory_only + sp.saturated_oil_only + sp.saturated_both_factory_and_oil;
-    let act_sub = sp.actionable_train_and_buy
-        + sp.actionable_train_only
-        + sp.actionable_buy_only
-        + sp.actionable_upgrade_only;
     let no_rem_sub =
         sp.no_removable_siege_has_nonremovable_siege_only + sp.no_removable_siege_zero_siege_at_all;
     let other_sub = sp.other_non_steel_blocked_by_silicon
@@ -2721,15 +3060,49 @@ fn verify_final_invariants(seat: &mut SeatMachinesSteel) {
     if sp.top_level_sum() != seat.living_turns_observed
         || no_wf_sub != sp.no_working_factory
         || sat_sub != sp.has_working_factory_oil_unlocked_factory_or_oil_saturated
-        || act_sub != sp.one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable
-        || no_rem_sub != sp.one_steel_short_with_oil_factory_unlocked_no_removable_siege
+        || no_rem_sub != sp.one_steel_short_no_removable_siege
         || other_sub != sp.other_non_steel_blocker
         || steel_sign_sum != seat.steel_and_machines.with_working_factory.turns
     {
         seat.invariants.siege_partition_mismatches += 1;
     }
 
-    // 3. Active build histogram sums match city_turns.
+    // 3. Bucket 7 (7-way combinations, 3-sign steel_spare, 3 independent train/buy/upgrade) and Bucket 10 sub-partitions.
+    let combo_sum = sp.actionable_combo_train_only
+        + sp.actionable_combo_buy_only
+        + sp.actionable_combo_upgrade_only
+        + sp.actionable_combo_train_and_buy_only
+        + sp.actionable_combo_train_and_upgrade_only
+        + sp.actionable_combo_buy_and_upgrade_only
+        + sp.actionable_combo_train_buy_and_upgrade;
+    let spare_split_sum = sp.actionable_with_steel_spare_negative
+        + sp.actionable_with_steel_spare_zero
+        + sp.actionable_with_steel_spare_positive;
+    let train_from_combos = sp.actionable_combo_train_only
+        + sp.actionable_combo_train_and_buy_only
+        + sp.actionable_combo_train_and_upgrade_only
+        + sp.actionable_combo_train_buy_and_upgrade;
+    let buy_from_combos = sp.actionable_combo_buy_only
+        + sp.actionable_combo_train_and_buy_only
+        + sp.actionable_combo_buy_and_upgrade_only
+        + sp.actionable_combo_train_buy_and_upgrade;
+    let upgrade_from_combos = sp.actionable_combo_upgrade_only
+        + sp.actionable_combo_train_and_upgrade_only
+        + sp.actionable_combo_buy_and_upgrade_only
+        + sp.actionable_combo_train_buy_and_upgrade;
+    let neg_sub =
+        sp.steel_spare_negative_has_removable_siege + sp.steel_spare_negative_no_removable_siege;
+    if combo_sum != sp.one_remove_siege_actionable
+        || spare_split_sum != sp.one_remove_siege_actionable
+        || sp.actionable_train_legal != train_from_combos
+        || sp.actionable_buy_legal != buy_from_combos
+        || sp.actionable_upgrade_legal != upgrade_from_combos
+        || neg_sub != sp.steel_spare_negative_not_unlocked_by_one_remove_siege
+    {
+        seat.invariants.actionable_subpartition_mismatches += 1;
+    }
+
+    // 4. Active build histogram sums match city_turns.
     let cc = &seat.competing_context;
     if cc.all_cities_industrial_window.bucket_sum() != cc.all_cities_industrial_window.city_turns
         || cc.working_factory_cities.bucket_sum() != cc.working_factory_cities.city_turns
@@ -2743,7 +3116,7 @@ fn verify_final_invariants(seat: &mut SeatMachinesSteel) {
         seat.invariants.active_build_sum_mismatches += 1;
     }
 
-    // 4. Working-Factory train & buy blocker histograms match denominator, and net-new train split matches.
+    // 5. Working-Factory train & buy blocker histograms match denominator, and net-new train split matches.
     let ob = &seat.options_and_blockers;
     let wf_train_sum = ob.wf_train_already_building_machine
         + ob.wf_train_net_new_legal_now
@@ -2773,7 +3146,7 @@ fn verify_final_invariants(seat: &mut SeatMachinesSteel) {
         seat.invariants.option_blocker_sum_mismatches += 1;
     }
 
-    // 5. Total new Machines acquisitions sum.
+    // 6. Total new Machines acquisitions sum.
     let oc = &seat.orders_and_completions;
     let acq_sum = oc.machines_completed_production_land
         + oc.machines_completed_production_air
@@ -2796,7 +3169,8 @@ mod tests {
     use legatum_core::{Hex, resolve_turn};
 
     /// Build a 6-player random-all-factions setup using the standing #3919 protocol
-    /// (`players = 6`, `random_all_factions = true`, never forcing or excluding any faction).
+    /// (`players = 6`, `random_all_factions = true`, never forcing or excluding any faction),
+    /// with missions, Industry, deals, and Live Hard search enabled.
     fn six_player_random_setup(seed: u64) -> legatum_core::GameSetup {
         let mut opts = crate::runner::RunOpts::default();
         opts.lobby.players = 6;
@@ -2808,6 +3182,7 @@ mod tests {
         opts.deals = true;
         opts.barbarians = false;
         opts.tuning.difficulty = Some(AiDifficulty::Hard);
+        opts.tuning.rival_search = Some(legatum_ai::search::SearchConfig::live_hard());
         opts.turn_limit = None;
 
         let setup = crate::runner::setup_for(seed, &opts);
@@ -2877,7 +3252,6 @@ mod tests {
             s.cities.insert(cid, c);
             claim_radius_1(&mut s, cid, owner, pos);
             s.player_mut(owner).gold = 2000;
-            // Mark whole map explored for clean synthetic visibility.
             for idx in 0..s.map.tiles.len() {
                 s.player_mut(owner).explored.set(idx);
             }
@@ -2955,6 +3329,18 @@ mod tests {
             .id
     }
 
+    /// Pick a naturally drawn seat that uses Gold and can train horse-mounted Cavalry (excludes Inca & Aztecs).
+    fn first_gold_and_cavalry_seat(s: &GameState) -> PlayerId {
+        s.players
+            .iter()
+            .find(|p| {
+                !data::no_gold_rules(s.setup.rule_experiments.faction_rules_off, p.faction)
+                    && p.faction != Faction::Aztecs
+            })
+            .expect("6 distinct factions always include >=4 gold+cavalry factions")
+            .id
+    }
+
     fn place_resource(
         s: &mut GameState,
         pos: Hex,
@@ -2994,16 +3380,13 @@ mod tests {
         let s = synthetic_six_player_state(60001);
         let no_ignore = [false; 8];
 
-        // Enabled when industry + missions + deals + Hard seats exist.
         let obs = Observer::new(&s, None, &no_ignore).expect("observer active");
         assert_eq!(obs.seats.len(), 6);
 
-        // Excludes a Proxy seat when present.
         let obs_proxy = Observer::new(&s, Some((2, 7)), &no_ignore).expect("observer active");
         assert_eq!(obs_proxy.seats.len(), 5);
         assert!(!obs_proxy.seats.contains_key(&2));
 
-        // Disabled when Industry, missions, or deals is off.
         let mut s_no_ind = s.clone();
         s_no_ind.setup.rule_experiments.industry = false;
         assert!(Observer::new(&s_no_ind, None, &no_ignore).is_none());
@@ -3014,7 +3397,6 @@ mod tests {
         s_no_deals.setup.deals = false;
         assert!(Observer::new(&s_no_deals, None, &no_ignore).is_none());
 
-        // Zero gameplay mutation: hash with observer == hash without observer.
         let empty = BTreeMap::new();
         let (plain_next, _) = resolve_turn(&s, &empty);
         let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
@@ -3056,7 +3438,7 @@ mod tests {
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(1, &s, &ev);
 
-        // Turn 2: pre-Combustion, WITH an owned Oil deposit -> hidden_with_owned_deposit (NOT available!).
+        // Turn 2: pre-Combustion, WITH an owned Oil deposit -> hidden_with_owned_deposit.
         place_resource(
             &mut s,
             oil_tile,
@@ -3077,8 +3459,7 @@ mod tests {
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(3, &s, &ev);
 
-        // Turn 4: Combustion known, no own Oil deposit, active Oil import from peaceful friend with NO road ->
-        // known_unavailable_undelivered_import!
+        // Turn 4: Combustion known, no own deposit, undelivered Oil import (no road).
         set_relation(&mut s, me, friend, RelationState::Peace);
         s.player_mut(friend).techs.insert(TechId::Combustion);
         if let Some(d) = s.diplomacy.as_mut() {
@@ -3097,7 +3478,7 @@ mod tests {
             d.resource_deals.clear();
         }
 
-        // Turn 5: Combustion known, owned Oil deposit occupied by at-War enemy unit -> deposits_blocked_or_outpost.
+        // Turn 5: Combustion known, owned Oil deposit blocked by at-War enemy unit.
         place_resource(
             &mut s,
             oil_tile,
@@ -3112,7 +3493,7 @@ mod tests {
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(5, &s, &ev);
 
-        // Turn 6: Remove enemy blocker -> Oil is available!
+        // Turn 6: Remove enemy blocker -> Oil is available.
         s.units.remove(&blocker_unit);
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
@@ -3127,7 +3508,7 @@ mod tests {
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(7, &s, &ev);
 
-        // Turn 8: Lift Levy, lease out all domestic Oil to peaceful road-connected friend -> known_unavailable_all_leased_out.
+        // Turn 8: Lift Levy, lease out all domestic Oil via road-connected deal -> all_leased_out.
         s.player_mut(me).levy = None;
         lay_road_between(&mut s, my_pos, friend_pos);
         let domestic = resources::supplied_ignoring_levy(&s, me, Resource::Oil);
@@ -3141,11 +3522,7 @@ mod tests {
                 turns_left: 20,
             });
         }
-        assert_eq!(
-            resources::supplied(&s, me, Resource::Oil),
-            0,
-            "all domestic Oil must be delivered out via the road-connected lease"
-        );
+        assert_eq!(resources::supplied(&s, me, Resource::Oil), 0);
         obs.observe_pre_step(&s, &empty);
         let (s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(8, &s, &ev);
@@ -3194,7 +3571,6 @@ mod tests {
         let oil_tile = Hex::from_offset(off.0, off.1 + 1);
         let outside_tile = Hex::from_offset(off.0 + 4, off.1 + 4);
 
-        // Industrial + Machine Age techs (Combustion + Automobile -> EarlyTank unlocked).
         grant_techs_through_era(&mut s, me, 5);
         s.player_mut(me).techs.insert(TechId::Combustion);
         s.player_mut(me).techs.insert(TechId::Automobile);
@@ -3205,7 +3581,6 @@ mod tests {
             c.buildings.insert(BuildingKind::Forge);
             c.buildings.insert(BuildingKind::Factory);
         }
-        // Add 1 Spearman with Siege inside own territory -> steel_supply = 1, steel_direct_siege = 1, steel_spare = 0.
         let siege_spear = add_unit(&mut s, me, UnitKind::Spearman, iron_tile);
         s.units.get_mut(&siege_spear).unwrap().siege = true;
 
@@ -3213,41 +3588,38 @@ mod tests {
         let empty = BTreeMap::new();
         let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
 
-        // Turn 1: Actionable Train + Buy via RemoveSiege (plenty of Gold, free spawn tile).
+        // Turn 1: Actionable Train + Buy via RemoveSiege (steel_spare == 0).
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(1, &s, &ev);
 
-        // Turn 2: Gold = 0 -> Actionable Train-Only via RemoveSiege (Buy unaffordable!).
+        // Turn 2: Gold = 0 -> Actionable Train-Only via RemoveSiege.
         s.player_mut(me).gold = 0;
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(2, &s, &ev);
 
-        // Turn 3: Move Siege Spearman outside own territory -> non-removable Siege only!
+        // Turn 3: Move Siege outside own territory -> non-removable Siege only.
         s.player_mut(me).gold = 2000;
         s.units.get_mut(&siege_spear).unwrap().pos = outside_tile;
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(3, &s, &ev);
 
-        // Turn 4: Remove Siege, add 1 Howitzer (direct Steel user that does NOT upgrade into
-        // Machines) -> 1 Steel short with ZERO Siege at all.
+        // Turn 4: Remove Siege, add 1 Howitzer -> 1 Steel short with ZERO Siege.
         s.units.get_mut(&siege_spear).unwrap().siege = false;
         let howitzer1 = add_unit(&mut s, me, UnitKind::Howitzer, oil_tile);
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(4, &s, &ev);
 
-        // Turn 5: Add a 2nd Howitzer -> 2 Steel short (steel_spare = -1).
+        // Turn 5: Add 2nd Howitzer -> steel_spare = -1, NOT unlocked by 1 RemoveSiege (no Siege).
         let howitzer2 = add_unit(&mut s, me, UnitKind::Howitzer, iron_tile);
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(5, &s, &ev);
 
-        // Turn 6: Future era with AutonomousSystems ONLY (no Robotics, no Silicon) + 1 removable Siege ->
-        // aggregate looks 1 Steel short with Oil, working Factory, unlocked Machine type (AutonomousArmour)
-        // and removable Siege, YET ZERO legal affordable options after RemoveSiege (Silicon blocks!).
+        // Turn 6: Silicon-only Future unlock + 1 removable Siege -> NOT actionable (Silicon blocks).
         s.units.remove(&howitzer1);
         s.units.remove(&howitzer2);
         s.units.get_mut(&siege_spear).unwrap().pos = iron_tile;
@@ -3295,16 +3667,14 @@ mod tests {
         let (mut s_sil_next, ev) = resolve_turn(&s_silicon, &empty);
         obs.observe_post_step(6, &s_sil_next, &ev);
 
-        // Turn 7: Same Silicon-blocked state, now remove the Siege so steel_spare == +1 (`machines_spare_for_new == 1`),
-        // YET zero net-new train or buy legal -> bucket `other_non_steel_blocker` + anti-conflation counter!
+        // Turn 7: Remove Siege so steel_spare == +1, YET Silicon blocks -> other_non_steel_blocker + anti-conflation.
         s_sil_next.units.get_mut(&sil_siege).unwrap().siege = false;
         obs.observe_pre_step(&s_sil_next, &empty);
         let (_, ev) = resolve_turn(&s_sil_next, &empty);
         obs.observe_post_step(7, &s_sil_next, &ev);
 
-        // Turn 8: Back on the Machine-Age state (`s`), actually issue RemoveSiege + BuyItem(EarlyTank)!
+        // Turn 8: Issue accepted RemoveSiege + BuyItem(EarlyTank).
         s.turn = 8;
-        // Reset techs cleanly to Machine Age so EarlyTank is available and affordable.
         s.player_mut(me).techs.clear();
         grant_techs_through_era(&mut s, me, 4);
         s.player_mut(me).techs.insert(TechId::Combustion);
@@ -3323,44 +3693,50 @@ mod tests {
                 },
             ],
         );
-        assert!(
-            validate_orders(&s, me, &orders[&me]).is_empty(),
-            "RemoveSiege + BuyItem(EarlyTank) must pass core validation: {:?}",
-            validate_orders(&s, me, &orders[&me])
-        );
+        assert!(validate_orders(&s, me, &orders[&me]).is_empty());
         obs.observe_pre_step(&s, &orders);
-        let (s_after_buy, ev) = resolve_turn(&s, &orders);
+        let (mut s_after_buy, ev) = resolve_turn(&s, &orders);
         obs.observe_post_step(8, &s_after_buy, &ev);
 
-        // Turn 9: Preturn now observes `machines_used == 1` (land) and Factory saturated!
+        // Turn 9: Preturn observes `machines_used == 1` (covered == 1, idle == 0) and Factory saturated.
         obs.observe_pre_step(&s_after_buy, &empty);
-        let (s_end, ev) = resolve_turn(&s_after_buy, &empty);
-        obs.observe_post_step(9, &s_end, &ev);
+        let (mut s_t10, ev) = resolve_turn(&s_after_buy, &empty);
+        obs.observe_post_step(9, &s_t10, &ev);
+
+        // Turn 10: Apply Oil Levy and step once so EarlyTank goes idle, then observe Turn 11 preturn:
+        // verifies `machines_covered (0) + machines_idle (1) == machines_used (1)`.
+        s_after_buy.player_mut(me).levy = Some(Levy {
+            resources: vec![Resource::Oil],
+            until: s_after_buy.turn + 5,
+        });
+        let (s_idle, _) = resolve_turn(&s_after_buy, &empty);
+        s_t10 = s_idle;
+        obs.observe_pre_step(&s_t10, &empty);
+        let (s_end, ev) = resolve_turn(&s_t10, &empty);
+        obs.observe_post_step(10, &s_end, &ev);
 
         let tel = obs.finish();
         let seat = &tel.seats[&me.0];
         assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
-        assert_eq!(seat.living_turns_observed, 9);
+        assert_eq!(seat.living_turns_observed, 10);
 
         let sp = &seat.siege_shortage_partition;
-        // Turns 1, 2, 8 were actionable 1-Steel-short with removable Siege.
-        assert_eq!(
-            sp.one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable,
-            3
-        );
-        assert_eq!(sp.actionable_train_and_buy, 2); // Turns 1 & 8
-        assert_eq!(sp.actionable_train_only, 1); // Turn 2 (gold = 0)
-        assert_eq!(sp.actionable_ordered_remove_siege, 1); // Turn 8
-        assert_eq!(sp.actionable_ordered_remove_siege_and_machines, 1); // Turn 8
-        // Turn 3: non-removable Siege only. Turn 4: zero Siege at all.
-        assert_eq!(
-            sp.one_steel_short_with_oil_factory_unlocked_no_removable_siege,
-            2
-        );
+        assert_eq!(sp.one_remove_siege_actionable, 3);
+        assert_eq!(sp.actionable_with_steel_spare_zero, 3);
+        assert_eq!(sp.actionable_with_steel_spare_negative, 0);
+        assert_eq!(sp.actionable_combo_train_and_buy_only, 2); // Turns 1 & 8
+        assert_eq!(sp.actionable_combo_train_only, 1); // Turn 2
+        assert_eq!(sp.actionable_train_legal, 3);
+        assert_eq!(sp.actionable_buy_legal, 2);
+        assert_eq!(sp.actionable_upgrade_legal, 0);
+        assert_eq!(sp.actionable_accepted_remove_siege, 1);
+        assert_eq!(sp.actionable_accepted_remove_siege_and_net_new_machines, 1);
+
+        assert_eq!(sp.one_steel_short_no_removable_siege, 2);
         assert_eq!(sp.no_removable_siege_has_nonremovable_siege_only, 1);
         assert_eq!(sp.no_removable_siege_zero_siege_at_all, 1);
-        // Turn 5: 2 Howitzers -> steel_spare = -1 (2 Steel short; never collapsed to 1-short!).
-        assert_eq!(sp.steel_short_by_two_or_more, 1);
+        assert_eq!(sp.steel_spare_negative_not_unlocked_by_one_remove_siege, 1);
+        assert_eq!(sp.steel_spare_negative_no_removable_siege, 1);
         assert_eq!(
             seat.options_and_blockers
                 .wf_train_blocked_steel_short_by_2_plus,
@@ -3368,19 +3744,17 @@ mod tests {
         );
         assert_eq!(
             seat.options_and_blockers.wf_train_blocked_steel_short_by_1,
-            6 // Turns 1, 2, 3, 4, 6 (with orthogonal Silicon), 8
+            6
         );
         assert_eq!(
             seat.options_and_blockers
                 .wf_train_blocked_orth_silicon_short,
-            2 // Turns 6 and 7
+            2
         );
-        // Turn 6: 1 Steel short + removable Siege, YET Silicon blocks all options -> NOT actionable!
         assert_eq!(
-            sp.one_steel_short_with_oil_factory_unlocked_and_removable_siege_no_legal_affordable_option,
+            sp.one_steel_short_with_removable_siege_no_legal_affordable_option,
             1
         );
-        // Turn 7: steel_spare == +1 (`machines_spare_for_new == 1`), YET Silicon blocks -> other_non_steel_blocker + anti-conflation!
         assert_eq!(sp.other_non_steel_blocker, 1);
         assert_eq!(sp.other_non_steel_blocked_by_silicon, 1);
         assert_eq!(
@@ -3388,19 +3762,29 @@ mod tests {
                 .turns_aggregate_machines_spare_pos_but_no_net_new_train_or_buy,
             1
         );
-        // Turn 9: 1 working Factory, 1 EarlyTank active -> Factory saturated!
         assert_eq!(
             sp.has_working_factory_oil_unlocked_factory_or_oil_saturated,
             1
         );
         assert_eq!(sp.saturated_factory_only, 1);
+        assert_eq!(sp.has_working_factory_oil_known_zero_available, 1); // Turn 10 (Oil Levy)
+        assert_eq!(
+            seat.steel_and_machines
+                .industrial_window
+                .sum_machines_covered,
+            1
+        );
+        assert_eq!(
+            seat.steel_and_machines.industrial_window.sum_machines_idle,
+            1
+        );
 
-        // Actual orders & completions:
-        assert_eq!(seat.orders_and_completions.remove_siege_orders_submitted, 1);
+        assert_eq!(seat.orders_and_completions.remove_siege_orders_accepted, 1);
+        assert_eq!(seat.orders_and_completions.remove_siege_orders_rejected, 0);
         assert_eq!(seat.orders_and_completions.remove_siege_orders_succeeded, 1);
         assert_eq!(
             seat.orders_and_completions
-                .machines_buy_orders_submitted_land,
+                .machines_buy_orders_accepted_land,
             1
         );
         assert_eq!(seat.orders_and_completions.machines_bought_land, 1);
@@ -3409,21 +3793,24 @@ mod tests {
             1
         );
         assert_eq!(seat.timing.first_working_factory_preturn_turn, Some(1));
+        assert_eq!(seat.timing.first_one_remove_siege_actionable_turn, Some(1));
         assert_eq!(
-            seat.timing
-                .first_one_steel_short_removable_siege_actionable_turn,
-            Some(1)
+            seat.timing.first_machines_net_new_accepted_order_turn,
+            Some(8)
         );
-        assert_eq!(seat.timing.first_machines_order_turn, Some(8));
         assert_eq!(seat.timing.first_machines_acquired_event_turn, Some(8));
         assert_eq!(
-            seat.timing.first_machines_acquired_source,
+            seat.timing.first_machines_acquired_event_source,
+            Some(MachineAcquisitionSource::Bought)
+        );
+        assert_eq!(
+            seat.timing.first_machines_source_sticky,
             Some(MachineAcquisitionSource::Bought)
         );
         assert_eq!(seat.timing.first_machines_used_preturn_turn, Some(9));
         assert!(
             seat.milestone_snapshots
-                .at_first_one_steel_short_removable_siege_actionable
+                .at_first_one_remove_siege_actionable
                 .is_some()
         );
         assert!(
@@ -3433,10 +3820,14 @@ mod tests {
         );
     }
 
+    /// Blocker 1 regression test (both real cases confirmed by independent review):
+    /// 1 Steel supply, 1 removable Siege, aggregate `steel_spare == -1`:
+    /// - Case 1: Factory city is building Cavalry; switching to EarlyTank is refused alone, legal with `RemoveSiege`.
+    /// - Case 2: Existing Cavalry upgrades to EarlyTank; refused alone, legal with `RemoveSiege`.
     #[test]
-    fn local_steel_replace_and_cavalry_atomic_upgrade_not_misclassified_as_siege_blocked() {
-        let mut s = synthetic_six_player_state(60004);
-        let me = first_gold_using_seat(&s);
+    fn blocker1_steel_spare_negative_unlocked_by_one_remove_siege_both_cases() {
+        let mut s = synthetic_six_player_state(60006);
+        let me = first_gold_and_cavalry_seat(&s);
         let cid = CityId(u32::from(me.0) + 1);
         let cpos = s.cities[&cid].pos;
         let off = cpos.to_offset();
@@ -3452,8 +3843,438 @@ mod tests {
             let c = s.cities.get_mut(&cid).unwrap();
             c.buildings.insert(BuildingKind::Forge);
             c.buildings.insert(BuildingKind::Factory);
-            // City 1 itself is producing Cavalry (direct Steel reservation): steel_spare == 0,
-            // YET SetProduction(EarlyTank) at City 1 releases that local Steel reservation directly!
+            c.producing = Some(ProductionItem::Unit {
+                unit: UnitKind::Cavalry,
+            });
+        }
+        let siege_spear = add_unit(&mut s, me, UnitKind::Spearman, iron_tile);
+        s.units.get_mut(&siege_spear).unwrap().siege = true;
+
+        // Verify Case 1 preconditions against core directly:
+        // steel_supply = 1, steel_direct_siege = 1, steel_reserved = 1 -> steel_spare = -1.
+        assert_eq!(industry::supply_summary(&s, me).steel_spare(), -1);
+        let early_tank_item = ProductionItem::Unit {
+            unit: UnitKind::EarlyTank,
+        };
+        assert!(
+            !validate_orders(
+                &s,
+                me,
+                &[Order::SetProduction {
+                    city: cid,
+                    item: early_tank_item
+                }]
+            )
+            .is_empty(),
+            "Case 1: SetProduction(EarlyTank) alone must be refused"
+        );
+        assert!(
+            validate_orders(
+                &s,
+                me,
+                &[
+                    Order::RemoveSiege { unit: siege_spear },
+                    Order::SetProduction {
+                        city: cid,
+                        item: early_tank_item
+                    }
+                ]
+            )
+            .is_empty(),
+            "Case 1: RemoveSiege + SetProduction(EarlyTank) must be legal"
+        );
+
+        let no_ignore = [false; 8];
+        let empty = BTreeMap::new();
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+
+        // Turn 1: Case 1 (Factory city building Cavalry + 1 removable Siege -> steel_spare == -1).
+        obs.observe_pre_step(&s, &empty);
+        let (mut s2, ev) = resolve_turn(&s, &empty);
+        obs.observe_post_step(1, &s2, &ev);
+
+        // Turn 2: Case 2 (clear Cavalry build, add existing Cavalry in own territory + 1 removable Siege -> steel_spare == -1).
+        s2.cities.get_mut(&cid).unwrap().producing = None;
+        let cav = add_unit(&mut s2, me, UnitKind::Cavalry, oil_tile);
+        assert_eq!(industry::supply_summary(&s2, me).steel_spare(), -1);
+        assert!(
+            !validate_orders(&s2, me, &[Order::UpgradeUnit { unit: cav }]).is_empty(),
+            "Case 2: UpgradeUnit(Cavalry -> EarlyTank) alone must be refused"
+        );
+        assert!(
+            validate_orders(
+                &s2,
+                me,
+                &[
+                    Order::RemoveSiege { unit: siege_spear },
+                    Order::UpgradeUnit { unit: cav }
+                ]
+            )
+            .is_empty(),
+            "Case 2: RemoveSiege + UpgradeUnit(Cavalry -> EarlyTank) must be legal"
+        );
+        obs.observe_pre_step(&s2, &empty);
+        let (s3, ev) = resolve_turn(&s2, &empty);
+        obs.observe_post_step(2, &s3, &ev);
+
+        let tel = obs.finish();
+        let seat = &tel.seats[&me.0];
+        assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
+        let sp = &seat.siege_shortage_partition;
+        assert_eq!(sp.one_remove_siege_actionable, 2);
+        assert_eq!(sp.actionable_with_steel_spare_negative, 2);
+        assert_eq!(sp.actionable_with_steel_spare_zero, 0);
+        assert_eq!(sp.actionable_with_steel_spare_positive, 0);
+        assert_eq!(sp.steel_spare_negative_not_unlocked_by_one_remove_siege, 0);
+        // Case 1 unlocked train only; Case 2 unlocked upgrade only.
+        assert_eq!(sp.actionable_train_legal, 1);
+        assert_eq!(sp.actionable_buy_legal, 0);
+        assert_eq!(sp.actionable_upgrade_legal, 1);
+        assert_eq!(sp.actionable_combo_train_only, 1);
+        assert_eq!(sp.actionable_combo_upgrade_only, 1);
+        // Disagreement counter caught Case 1 (city steel_gap == 1 while aggregate steel_spare < 0).
+        assert_eq!(
+            seat.options_and_blockers
+                .turns_city_steel_gap_1_while_aggregate_steel_spare_negative,
+            1
+        );
+    }
+
+    /// Blocker 2 overlap test: verifies 3 independent counters and exact 7-way combinations when
+    /// train + buy + upgrade (and train + upgrade only) are simultaneously legal after 1 RemoveSiege.
+    #[test]
+    fn blocker2_overlapping_train_buy_upgrade_after_remove_siege() {
+        let mut s = synthetic_six_player_state(60007);
+        let me = first_gold_using_seat(&s);
+        let cid = CityId(u32::from(me.0) + 1);
+        let cpos = s.cities[&cid].pos;
+        let off = cpos.to_offset();
+        let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+        let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+
+        // World War + MechanisedWarfare (Infantry -> MechanisedInfantry needs 1 spare Steel -> Machines).
+        grant_techs_through_era(&mut s, me, 6);
+        s.player_mut(me).techs.insert(TechId::MechanisedWarfare);
+        place_resource(&mut s, iron_tile, Some(me), Some(cid), Resource::Iron, true);
+        place_resource(&mut s, oil_tile, Some(me), Some(cid), Resource::Oil, true);
+        {
+            let c = s.cities.get_mut(&cid).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
+        }
+        // Use an Archer (ranged line has no Machines upgrades) for removable Siege so the Siege
+        // unit itself cannot atomically drop Siege by upgrading into MechanisedInfantry.
+        let siege_unit = add_unit(&mut s, me, UnitKind::Archer, iron_tile);
+        s.units.get_mut(&siege_unit).unwrap().siege = true;
+        let inf = add_unit(&mut s, me, UnitKind::Infantry, oil_tile);
+
+        // Determine Infantry -> MechanisedInfantry upgrade cost vs cheapest Machine buy cost.
+        let mut proj = s.clone();
+        proj.units.get_mut(&siege_unit).unwrap().siege = false;
+        let (upg_to, _, upg_price) =
+            legatum_core::rules::units::supplied_upgrade_plan(&proj, me, &proj.units[&inf], |_| 0)
+                .expect("Infantry upgrades to MechanisedInfantry");
+        assert_eq!(upg_to, UnitKind::MechanisedInfantry);
+
+        let no_ignore = [false; 8];
+        let empty = BTreeMap::new();
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+
+        // Turn 1: Rich treasury -> Train + Buy + Upgrade ALL 3 simultaneously legal after RemoveSiege!
+        s.player_mut(me).gold = 5000;
+        let t1_errs = validate_orders(
+            &s,
+            me,
+            &[
+                Order::RemoveSiege { unit: siege_unit },
+                Order::UpgradeUnit { unit: inf },
+            ],
+        );
+        assert!(t1_errs.is_empty(), "Turn 1 upgrade errs: {t1_errs:?}");
+        obs.observe_pre_step(&s, &empty);
+        let (mut s2, ev) = resolve_turn(&s, &empty);
+        obs.observe_post_step(1, &s2, &ev);
+
+        // Turn 2: Treasury covers upgrade cost ONLY (below cheapest Machine buy cost) -> Train + Upgrade only!
+        let min_buy_cost = unlocked_machine_units(&s2, me)
+            .into_iter()
+            .filter_map(|u| {
+                economy::buy_cost_for(&s2, &s2.cities[&cid], ProductionItem::Unit { unit: u })
+            })
+            .min()
+            .expect("unlocked machine buy cost");
+        assert!(
+            upg_price.total < min_buy_cost,
+            "upgrade price {} should be below full buy cost {}",
+            upg_price.total,
+            min_buy_cost
+        );
+        s2.player_mut(me).gold = upg_price.total;
+        let t2_errs = validate_orders(
+            &s2,
+            me,
+            &[
+                Order::RemoveSiege { unit: siege_unit },
+                Order::UpgradeUnit { unit: inf },
+            ],
+        );
+        assert!(t2_errs.is_empty(), "Turn 2 upgrade errs: {t2_errs:?}");
+        obs.observe_pre_step(&s2, &empty);
+        let (s3, ev) = resolve_turn(&s2, &empty);
+        obs.observe_post_step(2, &s3, &ev);
+
+        let tel = obs.finish();
+        let seat = &tel.seats[&me.0];
+        assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
+        let sp = &seat.siege_shortage_partition;
+        assert_eq!(sp.one_remove_siege_actionable, 2);
+        assert_eq!(sp.actionable_train_legal, 2);
+        assert_eq!(sp.actionable_buy_legal, 1);
+        assert_eq!(sp.actionable_upgrade_legal, 2);
+        assert_eq!(sp.actionable_combo_train_buy_and_upgrade, 1);
+        assert_eq!(sp.actionable_combo_train_and_upgrade_only, 1);
+        assert_eq!(sp.actionable_combo_train_only, 0);
+        assert_eq!(sp.actionable_combo_buy_only, 0);
+        assert_eq!(sp.actionable_combo_upgrade_only, 0);
+        assert_eq!(sp.actionable_combo_train_and_buy_only, 0);
+        assert_eq!(sp.actionable_combo_buy_and_upgrade_only, 0);
+    }
+
+    /// Amendments 1, 3, 4, 6: rejected orders do NOT count as accepted action, Machines swaps/within-upgrades
+    /// do NOT count as net-new, auto-queue starts are separated from explicit starts, and sticky
+    /// `first_machines_source_sticky` is never overwritten by a later acquisition event.
+    #[test]
+    fn amendments_invalid_orders_swaps_auto_queue_and_sticky_source() {
+        let mut s = synthetic_six_player_state(60008);
+        let me = first_gold_using_seat(&s);
+        let cid = CityId(u32::from(me.0) + 1);
+        let cpos = s.cities[&cid].pos;
+        let off = cpos.to_offset();
+        let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+        let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+
+        grant_techs_through_era(&mut s, me, 4);
+        s.player_mut(me).techs.insert(TechId::Combustion);
+        s.player_mut(me).techs.insert(TechId::Automobile);
+        s.player_mut(me).techs.insert(TechId::Flight);
+        place_resource(&mut s, iron_tile, Some(me), Some(cid), Resource::Iron, true);
+        place_resource(&mut s, oil_tile, Some(me), Some(cid), Resource::Oil, true);
+        {
+            let c = s.cities.get_mut(&cid).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
+        }
+        let siege_spear = add_unit(&mut s, me, UnitKind::Spearman, iron_tile);
+        s.units.get_mut(&siege_spear).unwrap().siege = true;
+
+        let no_ignore = [false; 8];
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+
+        // Turn 1 (actionable RemoveSiege turn): submit accepted RemoveSiege + REJECTED BuyItem(EarlyTank)
+        // because Gold = 0! Must NOT count as accepted net-new Machines action!
+        s.player_mut(me).gold = 0;
+        let mut orders1 = BTreeMap::new();
+        orders1.insert(
+            me,
+            vec![
+                Order::RemoveSiege { unit: siege_spear },
+                Order::BuyItem {
+                    city: cid,
+                    item: ProductionItem::Unit {
+                        unit: UnitKind::EarlyTank,
+                    },
+                },
+            ],
+        );
+        obs.observe_pre_step(&s, &orders1);
+        let (mut s2, ev) = resolve_turn(&s, &orders1);
+        obs.observe_post_step(1, &s2, &ev);
+
+        // Turn 2: Auto-queue advance into EarlyTank (city finishes Granary this turn with EarlyTank queued,
+        // NO explicit SetProduction order this turn!).
+        s2.player_mut(me).gold = 2000;
+        {
+            let granary = ProductionItem::Building {
+                building: BuildingKind::Granary,
+            };
+            let cost = economy::city_production_cost(&s2, &s2.cities[&cid], granary);
+            let c = s2.cities.get_mut(&cid).unwrap();
+            c.producing = Some(granary);
+            c.production_stored = cost; // Completes immediately on Turn 2 resolution!
+            c.production_queue = vec![ProductionItem::Unit {
+                unit: UnitKind::EarlyTank,
+            }];
+        }
+        let empty = BTreeMap::new();
+        obs.observe_pre_step(&s2, &empty);
+        let (s3, ev) = resolve_turn(&s2, &empty);
+        obs.observe_post_step(2, &s3, &ev);
+        assert_eq!(
+            s3.cities[&cid].producing,
+            Some(ProductionItem::Unit {
+                unit: UnitKind::EarlyTank
+            })
+        );
+
+        // Turn 3: Machines-to-Machines swap (`EarlyTank -> Biplane`): must count as swap, NOT net-new!
+        let mut orders3 = BTreeMap::new();
+        orders3.insert(
+            me,
+            vec![Order::SetProduction {
+                city: cid,
+                item: ProductionItem::Unit {
+                    unit: UnitKind::Biplane,
+                },
+            }],
+        );
+        obs.observe_pre_step(&s3, &orders3);
+        let (s4, ev) = resolve_turn(&s3, &orders3);
+        obs.observe_post_step(3, &s4, &ev);
+
+        let tel = obs.finish();
+        let seat = &tel.seats[&me.0];
+        assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
+        let sp = &seat.siege_shortage_partition;
+        assert_eq!(sp.one_remove_siege_actionable, 1);
+        assert_eq!(sp.actionable_accepted_remove_siege, 1);
+        assert_eq!(sp.actionable_accepted_remove_siege_and_net_new_machines, 0);
+        assert_eq!(sp.actionable_raw_submitted_remove_siege, 1);
+        assert_eq!(
+            sp.actionable_raw_submitted_remove_siege_and_net_new_machines,
+            1
+        );
+        assert_eq!(seat.timing.first_machines_net_new_accepted_order_turn, None);
+        assert_eq!(seat.timing.first_machines_raw_submitted_order_turn, Some(1));
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_buy_orders_accepted_land,
+            0
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_buy_orders_rejected_land,
+            1
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_train_explicit_starts_accepted_land,
+            0
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_train_queue_auto_starts_resolved_land,
+            1
+        );
+        assert_eq!(seat.orders_and_completions.machines_train_swaps_accepted, 1);
+
+        // Separate observer starting AFTER an EarlyTank already exists: verifies sticky
+        // `first_machines_source_sticky == PreExistingOrOther` is NOT overwritten by a later Buy!
+        let mut s_pre = synthetic_six_player_state(60009);
+        let me2 = first_gold_using_seat(&s_pre);
+        let cid2 = CityId(u32::from(me2.0) + 1);
+        let off2 = s_pre.cities[&cid2].pos.to_offset();
+        let iron2 = Hex::from_offset(off2.0 + 1, off2.1);
+        let oil2 = Hex::from_offset(off2.0, off2.1 + 1);
+        grant_techs_through_era(&mut s_pre, me2, 4);
+        s_pre.player_mut(me2).techs.insert(TechId::Combustion);
+        s_pre.player_mut(me2).techs.insert(TechId::Automobile);
+        place_resource(
+            &mut s_pre,
+            iron2,
+            Some(me2),
+            Some(cid2),
+            Resource::Iron,
+            true,
+        );
+        place_resource(&mut s_pre, oil2, Some(me2), Some(cid2), Resource::Oil, true);
+        // Add a second city with Forge + Factory so we can hold 2 Machines cleanly.
+        let cid2b = CityId(20);
+        let pos2b = Hex::from_offset(off2.0 + 3, off2.1);
+        let mut c2b = s_pre.cities[&cid2].clone();
+        c2b.id = cid2b;
+        c2b.name = "SecondCity".into();
+        c2b.pos = pos2b;
+        c2b.is_capital = false;
+        c2b.original_capital = false;
+        s_pre.cities.insert(cid2b, c2b);
+        claim_radius_1(&mut s_pre, cid2b, me2, pos2b);
+        for cid_cur in [cid2, cid2b] {
+            let c = s_pre.cities.get_mut(&cid_cur).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
+        }
+        // Create 1st EarlyTank via `resolve_turn` BEFORE observer starts (so industry_supply is valid!).
+        let mut setup_buy = BTreeMap::new();
+        setup_buy.insert(
+            me2,
+            vec![Order::BuyItem {
+                city: cid2,
+                item: ProductionItem::Unit {
+                    unit: UnitKind::EarlyTank,
+                },
+            }],
+        );
+        let (s_pre, _) = resolve_turn(&s_pre, &setup_buy);
+
+        let mut obs2 = Observer::new(&s_pre, None, &no_ignore).unwrap();
+        // Observed turn 1: EarlyTank is already present preturn -> sticky = PreExistingOrOther.
+        obs2.observe_pre_step(&s_pre, &empty);
+        let (s_pre2, ev) = resolve_turn(&s_pre, &empty);
+        obs2.observe_post_step(s_pre.turn, &s_pre2, &ev);
+
+        // Observed turn 2: Buy a 2nd EarlyTank -> must set `first_machines_acquired_event_source = Bought`,
+        // while keeping `first_machines_source_sticky == PreExistingOrOther`!
+        let mut buy2 = BTreeMap::new();
+        buy2.insert(
+            me2,
+            vec![Order::BuyItem {
+                city: cid2b,
+                item: ProductionItem::Unit {
+                    unit: UnitKind::EarlyTank,
+                },
+            }],
+        );
+        assert!(validate_orders(&s_pre2, me2, &buy2[&me2]).is_empty());
+        obs2.observe_pre_step(&s_pre2, &buy2);
+        let (s_pre3, ev) = resolve_turn(&s_pre2, &buy2);
+        obs2.observe_post_step(s_pre2.turn, &s_pre3, &ev);
+
+        let tel2 = obs2.finish();
+        let seat2 = &tel2.seats[&me2.0];
+        assert!(seat2.invariants.all_zero(), "{:?}", seat2.invariants);
+        assert_eq!(
+            seat2.timing.first_machines_source_sticky,
+            Some(MachineAcquisitionSource::PreExistingOrOther)
+        );
+        assert_eq!(
+            seat2.timing.first_machines_acquired_event_turn,
+            Some(s_pre2.turn)
+        );
+        assert_eq!(
+            seat2.timing.first_machines_acquired_event_source,
+            Some(MachineAcquisitionSource::Bought)
+        );
+    }
+
+    #[test]
+    fn local_steel_replace_and_cavalry_atomic_upgrade_not_misclassified_as_siege_blocked() {
+        let mut s = synthetic_six_player_state(60004);
+        let me = first_gold_and_cavalry_seat(&s);
+        let cid = CityId(u32::from(me.0) + 1);
+        let cpos = s.cities[&cid].pos;
+        let off = cpos.to_offset();
+        let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+        let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+
+        grant_techs_through_era(&mut s, me, 4);
+        s.player_mut(me).techs.insert(TechId::Combustion);
+        s.player_mut(me).techs.insert(TechId::Automobile);
+        place_resource(&mut s, iron_tile, Some(me), Some(cid), Resource::Iron, true);
+        place_resource(&mut s, oil_tile, Some(me), Some(cid), Resource::Oil, true);
+        {
+            let c = s.cities.get_mut(&cid).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
             c.producing = Some(ProductionItem::Unit {
                 unit: UnitKind::Cavalry,
             });
@@ -3462,13 +4283,12 @@ mod tests {
         let empty = BTreeMap::new();
         let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
 
-        // Turn 1: Local Steel reservation in working-Factory city -> direct option legal!
+        // Turn 1: Local Steel reservation in working-Factory city -> direct option legal.
         obs.observe_pre_step(&s, &empty);
         let (mut s, ev) = resolve_turn(&s, &empty);
         obs.observe_post_step(1, &s, &ev);
 
-        // Turn 2: Clear city production, add 1 Cavalry in own territory -> steel_spare == 0,
-        // YET Cavalry -> EarlyTank atomically reuses Steel! Direct upgrade legal!
+        // Turn 2: Cavalry -> EarlyTank atomically reuses Steel -> direct upgrade legal.
         s.cities.get_mut(&cid).unwrap().producing = None;
         let cav = add_unit(&mut s, me, UnitKind::Cavalry, iron_tile);
         let mut upg_orders = BTreeMap::new();
@@ -3488,10 +4308,7 @@ mod tests {
             sp.direct_legal_only_via_local_steel_replace_or_atomic_upgrade,
             2
         );
-        assert_eq!(
-            sp.one_steel_short_with_oil_factory_unlocked_and_removable_siege_actionable,
-            0
-        );
+        assert_eq!(sp.one_remove_siege_actionable, 0);
         assert_eq!(
             seat.options_and_blockers
                 .turns_train_net_new_legal_via_local_steel_replace_only,
@@ -3503,7 +4320,16 @@ mod tests {
             1
         );
         assert_eq!(
-            seat.timing.first_machines_acquired_source,
+            seat.options_and_blockers
+                .turns_submitted_vs_resolved_machines_upgrade_mismatch,
+            0
+        );
+        assert_eq!(
+            seat.timing.first_machines_acquired_event_source,
+            Some(MachineAcquisitionSource::UpgradedFromSteel)
+        );
+        assert_eq!(
+            seat.timing.first_machines_source_sticky,
             Some(MachineAcquisitionSource::UpgradedFromSteel)
         );
     }
