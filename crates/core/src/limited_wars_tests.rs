@@ -1153,3 +1153,52 @@ fn the_view_counts_the_conquests_still_remembered_when_a_peace_takes_effect() {
     let c = l.conquests[0];
     assert_eq!((c.points, c.at_signing, c.at_answer), (1, 1, 0));
 }
+
+#[test]
+fn the_view_tells_what_an_open_offer_gives_back_before_peace_is_announced() {
+    // Announced as the offer opens, on its second and on its last turn, then only after it lapses.
+    for (since, open) in [(17, true), (18, true), (19, true), (20, false)] {
+        let (mut w, x, y) = weary();
+        toll(&mut w.s, A, B).since = since;
+        let due = player_view(&w.s, A)
+            .diplomacy
+            .limited
+            .as_ref()
+            .unwrap()
+            .wars[0]
+            .due_turn;
+        assert_eq!(due.is_some(), open, "since {since}");
+        let (mut s, _) = turn(&w.s, &[(A, proposes(&w.s, B, &[x]))]);
+        assert_eq!(fate(&s, A, x), (true, false), "since {since}");
+        assert_eq!(fate(&s, A, y), (!open, open), "since {since}");
+        while at_war(&s, A, B) {
+            s = turn(&s, &[]).0;
+        }
+        if let Some(due) = due {
+            assert_eq!(s.turn, due + 1, "since {since}");
+        }
+        assert_eq!(s.cities[&x].owner, A);
+        assert_eq!(
+            s.cities[&y].owner,
+            if open { B } else { A },
+            "since {since}"
+        );
+    }
+}
+
+#[test]
+fn an_occupied_colony_is_a_colony_again_once_it_is_kept() {
+    let mut w = world();
+    w.s.setup.rule_experiments.colonies = true;
+    let colony = w.b[3];
+    assert!(w.s.overseas(w.s.cities[&colony].pos));
+    take(&mut w.s, colony, A);
+    let colonies = |s: &GameState| {
+        let v = player_view(s, A);
+        let c = v.cities.iter().find(|c| c.id == colony).unwrap();
+        c.detail.as_ref().unwrap().colony
+    };
+    assert!(!colonies(&w.s));
+    let (s, _) = settle(&w.s, A, B, &[colony]);
+    assert!(colonies(&s));
+}

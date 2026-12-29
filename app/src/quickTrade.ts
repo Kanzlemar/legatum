@@ -255,12 +255,12 @@ export function buildQuickTradeRows(
       ? orders.find((o) => sameDiplomaticAction(o, action.order))
       : undefined;
 
-    if (queuedOrder && queuedOrder.type === 'ProposeTreaty') {
+    if (queuedOrder?.type === 'ProposeTreaty' || queuedOrder?.type === 'ProposeSettlement') {
       return {
         team,
         relation,
         status: 'queued',
-        gold: queuedOrder.gold ?? 0,
+        gold: queuedOrder.type === 'ProposeTreaty' ? queuedOrder.gold ?? 0 : 0,
         reason: null,
         action,
         queuedOrder,
@@ -290,7 +290,7 @@ export function buildQuickTradeRows(
     // Limited wars: this Peace is about cities, so there is no Gold price to quote.
     if (kind === 'Peace' && settlementFront(view, team)) {
       return {
-        team, relation, action, status: 'unavailable', gold: null, reason: 'Make a deal to settle the occupied cities.', queuedOrder: undefined,
+        team, relation, action, status: 'unavailable', gold: null, reason: 'Choose who keeps each city.', queuedOrder: undefined,
         canQuickOffer: false, canOpenDeal: !view.finished, replaces: null, joinWar: null,
       };
     }

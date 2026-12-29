@@ -90,6 +90,8 @@ pub const DEALS_OFF: &str = "Deals are off in this game";
 /// The most Gold one offer may carry either way.
 pub const MAX_DEAL_GOLD: i32 = 999;
 /// The most Gold per turn one offer may carry either way.
+/// Turns an offer stands after the one it is made on.
+pub(crate) const OFFER_TURNS: u32 = 3;
 pub const MAX_DEAL_GPT: i32 = 999;
 pub const MAX_DEAL_FOOD: i32 = 999;
 pub const FOOD_DEAL_TURNS: u32 = crate::data::RESOURCE_DEAL_TURNS;
@@ -3668,7 +3670,7 @@ fn resolve_boundary_pass(
                     to: other,
                     proposer: player,
                     created_turn: effective_turn,
-                    respond_by: before.turn + 3,
+                    respond_by: before.turn + OFFER_TURNS,
                     relation_version: version,
                     gold,
                     gold_per_turn,

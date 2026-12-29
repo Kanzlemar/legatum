@@ -1063,6 +1063,8 @@ export interface WarFront {
   enemy: TeamId; mine: Weariness; theirs: Weariness;
   /** Peace comes at the end of this turn, whoever signs. */
   ends_turn?: number;
+  /** Not announced yet, but time alone brings Peace by the end of this turn. */
+  due_turn?: number;
   /** That clock waits: a side holds its victory target. */
   waits?: boolean;
   /** Occupied cities, then those the viewer may ask for. */

@@ -97,3 +97,12 @@ it('says what declining an open offer, or sending one, does in the last turns', 
   expect(noDealText(v, front(v))).toBe('Peace comes at the end of turn 42: you keep City 10. City 12 goes home.');
   expect(noDealText(v, front(v), [])).toBe('Peace comes at the end of turn 42: they keep City 12. City 10 goes home.');
 });
+
+it('warns before Peace is announced that an open offer gives cities back', () => {
+  const v = world({ due_turn: 43, cities: [claim(10, 1, 0), claim(12, 0, 1)] });
+  expect(noDealText(v, front(v))).toBe('Peace comes by the end of turn 43: you keep City 10; they keep City 12.');
+  expect(noDealText(v, front(v), [12])).toBe('Peace comes by the end of turn 43: they keep City 12. City 10 goes home.');
+  const far = world();
+  expect(noDealText(far, front(far), [])).toContain('less what its open offer gives back.');
+  expect(noDealText(far, front(far), [10, 11])).toContain('Each side keeps what it occupies.');
+});

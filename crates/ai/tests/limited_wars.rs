@@ -281,13 +281,13 @@ fn an_offer_that_saves_cities_is_never_declined() {
 
 #[test]
 fn a_quoted_answer_is_the_one_the_ai_gives() {
-    // Peace already announced, announced as the offer opens, and still a turn away.
-    for (since, signed) in [(1, false), (20, false), (21, true)] {
+    // Peace already announced, announced as the offer opens or while it stands, and too far away.
+    for (since, signed) in [(1, false), (20, false), (21, false), (26, true)] {
         let World { mut s, b } = world(true);
         take(&mut s, b[0], A);
         s.diplomacy.as_mut().unwrap().limited.tolls[0].since = since;
         let (s, _) = resolve_turn(&s, &Default::default());
-        // Berlin for Munich: in the last turns the open offer alone brings Berlin home.
+        // Berlin for Munich: near the War's end the open offer alone brings Berlin home.
         let quoted = signs(&s, B, A, &[b[3]]);
         let offer = Order::ProposeSettlement {
             to: TeamId(1),

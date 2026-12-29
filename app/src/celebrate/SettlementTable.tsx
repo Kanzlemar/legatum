@@ -36,7 +36,7 @@ export function SettlementTable({ view, front, offer, close }: { view: PlayerVie
             <button ref={cancel} className="btn quiet" onClick={close}>Cancel</button>
             <button className={`btn ${d.answer === 'no' ? 'quiet' : 'primary'}`} data-testid="settlement-propose" disabled={!!d.blocked || d.unchanged} onClick={send}>{offer ? 'Send counter-offer' : 'Offer Peace'}</button>
           </div>
-          {d.action && !d.blocked && <p className="pt-deal-window">Sent when you end the turn; {them} {front.ends_turn != null && !front.waits ? `can answer until turn ${front.ends_turn}` : `${pluralName(name) ? 'have' : 'has'} up to 3 turns to answer`}.</p>}
+          {d.action && !d.blocked && <p className="pt-deal-window">Sent when you end the turn; {them} {front.ends_turn != null ? `can answer until ${front.waits ? 'the War ends' : `turn ${front.ends_turn}`}` : `${pluralName(name) ? 'have' : 'has'} up to 3 turns to answer`}.</p>}
         </footer>
       </section>
       <People view={view} team={team} />

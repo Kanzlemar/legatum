@@ -58,7 +58,9 @@ it('Limited wars: quotes no Gold for a Peace that settles occupied cities', () =
   const row = () => buildQuickTradeRows(view, [], client, 'buy', 'Peace').find((r) => r.team === 1)!;
   expect(row()).toMatchObject({ status: 'willing', gold: -42 });
   view.diplomacy.limited = { target: 3, memory: 20, gold_percent: 0, wars: [{ enemy: 1, cities: [{ city: 9, name: 'Bern', legal: 1, holder: 0, points: 1 }] }] } as never;
-  expect(row()).toMatchObject({ status: 'unavailable', gold: null, reason: 'Make a deal to settle the occupied cities.', canOpenDeal: true });
+  expect(row()).toMatchObject({ status: 'unavailable', gold: null, reason: 'Choose who keeps each city.', canOpenDeal: true });
+  const sent = { type: 'ProposeSettlement', to: 1, cities: [9] } as never;
+  expect(buildQuickTradeRows(view, [sent], client, 'buy', 'Peace').find((r) => r.team === 1)).toMatchObject({ status: 'queued', queuedOrder: sent });
 });
 
 it('asks the connected teammate for paid Alliance and Open Borders prices', () => {

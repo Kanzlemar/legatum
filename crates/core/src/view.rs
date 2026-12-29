@@ -3463,7 +3463,7 @@ fn tactical_city_detail(state: &GameState, c: &City) -> CityDetail {
             crate::provinces::CityDisposition::Annexed
         },
         province_seat: crate::provinces::enabled(state) && c.province_seat,
-        colony: state.overseas(c.pos),
+        colony: state.overseas(c.pos) && !crate::limited_wars::is_occupied(state, c),
         province_of: crate::provinces::governing_seat(state, c),
         province_manual_override: crate::provinces::enabled(state) && c.province_manual_override,
         annex_remaining_production: None,
@@ -5531,7 +5531,7 @@ fn city_detail(
             crate::provinces::CityDisposition::Annexed
         },
         province_seat: crate::provinces::enabled(state) && c.province_seat,
-        colony: state.overseas(c.pos),
+        colony: state.overseas(c.pos) && !crate::limited_wars::is_occupied(state, c),
         province_of: crate::provinces::governing_seat(state, c),
         province_manual_override: crate::provinces::enabled(state) && c.province_manual_override,
         annex_remaining_production: crate::provinces::annex_remaining_production(state, c),

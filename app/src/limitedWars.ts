@@ -78,7 +78,7 @@ export function settlementTerms(view: PlayerView, p: Pick<PeaceProposal, 'settle
       out.push({ tone: team === view.team ? 'cost' : 'note', text: backlashText(view, {
         team, before: conquestPoints(view, team), after: (row?.after ?? pointsThen(view, team, 'at_signing')) + extra, target: limitedWars(view)?.target ?? 0, joiners }) });
     }
-    // In the last turns their open offer still counts unsigned, so declining it can cost more than waiting.
+    // Near a War's end their open offer still counts unsigned, so declining it can cost more than waiting.
     const waived = (front.cities ?? []).filter((c) => c.waived && !ours(view, c.holder));
     if (p.to === view.team && waived.length > 0) out.push({ tone: 'note', text: `Decline and they keep ${list(waived.map((c) => c.name))}. Leave it open and ${waived.length === 1 ? 'it goes' : 'they go'} home.` });
   }
@@ -96,7 +96,8 @@ export function wearinessParts(w: Weariness): string {
  *  your offer gives back the rest of what you hold, and ends an open offer of theirs. */
 export function noDealText(view: PlayerView, front: WarFront, draft?: readonly CityId[]): string {
   if (front.waits) return 'Peace can’t come by itself while either side holds its victory target.';
-  if (front.ends_turn != null) {
+  const last = front.ends_turn ?? front.due_turn;
+  if (last != null) {
     const stays = (c: ClaimView) => (draft ? !!(c.kept || c.waived) && (!ours(view, c.holder) || draft.includes(c.city)) : !!c.kept);
     const taken = (front.cities ?? []).filter((c) => c.holder !== c.legal);
     const names = (cs: ClaimView[]) => list(cs.map((c) => c.name));
@@ -104,10 +105,11 @@ export function noDealText(view: PlayerView, front: WarFront, draft?: readonly C
     const kept = [mine.length > 0 && `you keep ${names(mine)}`, theirs.length > 0 && `they keep ${names(theirs)}`].filter(Boolean).join('; ');
     const back = home.length > 0 ? `${names(home)} ${home.length === 1 ? 'goes' : 'go'} home` : '';
     const [first, then] = kept ? [kept, back] : [back || 'no city changes hands', ''];
-    return `Peace comes at the end of turn ${front.ends_turn}: ${first}.${then ? ` ${then}.` : ''}`;
+    return `Peace comes ${front.ends_turn == null ? 'by' : 'at'} the end of turn ${last}: ${first}.${then ? ` ${then}.` : ''}`;
   }
   const most = Math.max(front.mine.total, front.theirs.total);
-  return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies.`;
+  const returns = !!draft && (front.cities ?? []).some((c) => c.holder !== c.legal && ours(view, c.holder) && !draft.includes(c.city));
+  return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies${returns ? ', less what its open offer gives back' : ''}.`;
 }
 
 /** The War's place in the Diplomacy panel: how tired each side is, and what it costs you. */

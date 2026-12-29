@@ -273,15 +273,16 @@ pub fn draft_offer(
     cities: &[CityId],
 ) -> Option<(GameState, PeaceProposal)> {
     let from = state.team_of(proposer);
+    let id = crate::diplomacy::ProposalId(u32::MAX);
     let mut offer = PeaceProposal {
         explanation: None,
-        id: crate::diplomacy::ProposalId(u32::MAX),
+        id,
         kind: TreatyKind::Peace,
         from,
         to,
         proposer,
         created_turn: state.turn,
-        respond_by: state.turn + 1,
+        respond_by: state.turn + crate::diplomacy::OFFER_TURNS,
         relation_version: 0,
         gold: 0,
         gold_per_turn: 0,
@@ -296,10 +297,12 @@ pub fn draft_offer(
     let d = state.diplomacy.as_mut()?;
     offer.relation_version = d.relation(from, to)?.version;
     d.proposals.retain(|p| pair(p.from, p.to) != pair(from, to));
-    d.proposals.push(offer.clone());
+    d.proposals.push(offer);
     state.turn += 1;
     let next_turn = state.turn;
     start_countdowns(&mut state, next_turn, &mut Vec::new());
+    let open = &state.diplomacy.as_ref()?.proposals;
+    let offer = open.iter().find(|p| p.id == id)?.clone();
     Some((state, offer))
 }
 
@@ -616,14 +619,45 @@ fn held_since_announcement(state: &GameState, toll: &WarToll) -> Vec<Claim> {
         .collect()
 }
 
+/// `toll` with the countdown time alone starts while an offer made now could still be open, if none
+/// runs yet: more losses only bring it sooner.
+fn with_due_countdown(state: &GameState, toll: &WarToll) -> WarToll {
+    let mut toll = toll.clone();
+    if toll.countdown.is_none() && !waits(state, &toll) {
+        let window = state.turn + 1..=state.turn + crate::diplomacy::OFFER_TURNS;
+        toll.countdown = window
+            .into_iter()
+            .find_map(|turn| tired_side(state, &toll, turn).map(|tired| (turn, tired)))
+            .map(|(turn, tired)| Countdown {
+                ends_turn: turn + COUNTDOWN_TURNS - 1,
+                tired,
+                held: occupations(state, toll.a, toll.b),
+            });
+    }
+    toll
+}
+
+/// The side at full weariness on `turn`, the lower team id first.
+fn tired_side(state: &GameState, t: &WarToll, turn: u32) -> Option<TeamId> {
+    [(t.a, t.b), (t.b, t.a)]
+        .into_iter()
+        .find(|(team, enemy)| weariness_of(state, t, *team, *enemy, turn).total >= WEARY)
+        .map(|(team, _)| team)
+}
+
 /// The cities each side keeps when a countdown runs out: `held_since_announcement`, less those the
-/// holder's own open offer gives back.
+/// holder's own offer gives back if it is still open at the announcement.
 fn kept_at_expiry(state: &GameState, d: &DiplomacyState, toll: &WarToll) -> Vec<CityId> {
+    let announced = toll
+        .countdown
+        .as_ref()
+        .map_or(0, |c| c.ends_turn + 1 - COUNTDOWN_TURNS);
     let mut kept = held_since_announcement(state, toll);
     for p in d
         .proposals
         .iter()
         .filter(|p| p.kind == TreatyKind::Peace && pair(p.from, p.to) == (toll.a, toll.b))
+        .filter(|p| p.respond_by >= announced)
     {
         let Some(s) = &p.settlement else { continue };
         if stale(state, p, &BTreeSet::new()).is_some() {
@@ -788,13 +822,7 @@ fn start_countdowns(state: &mut GameState, next_turn: u32, events: &mut Vec<Even
         if t.countdown.is_some() || waits(state, t) {
             continue;
         }
-        let tired = [(t.a, t.b), (t.b, t.a)]
-            .into_iter()
-            .map(|(team, enemy)| (weariness_of(state, t, team, enemy, next_turn).total, team))
-            .filter(|(w, _)| *w >= WEARY)
-            .map(|(_, team)| team)
-            .next();
-        if let Some(tired) = tired {
+        if let Some(tired) = tired_side(state, t, next_turn) {
             new.push((
                 i,
                 Countdown {
@@ -897,6 +925,10 @@ pub struct WarFront {
     /// Peace comes at the end of this turn, whoever signs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_turn: Option<u32>,
+    /// Not announced yet, but time alone brings Peace by the end of this turn, soon enough that an
+    /// offer made now could still be open then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_turn: Option<u32>,
     /// The clock waits: a side holds its victory target.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waits: bool,
@@ -918,7 +950,7 @@ pub struct ClaimView {
     pub holder: PlayerId,
     /// Conquest points for the empire that gets it.
     pub points: i32,
-    /// Its holder keeps it if the countdown runs out now.
+    /// Its holder keeps it if nobody signs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
     /// Its holder's own open offer is all that gives it back then: declining that offer, or
@@ -966,8 +998,12 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
         .map(|t| {
             let enemy = if t.a == team { t.b } else { t.a };
             let occupied = occupations(state, team, enemy);
-            let held = t.countdown.as_ref().map(|_| kept_at_expiry(state, d, t));
-            let since = held_since_announcement(state, t);
+            let due = with_due_countdown(state, t);
+            let held = due
+                .countdown
+                .as_ref()
+                .map(|_| kept_at_expiry(state, d, &due));
+            let since = held_since_announcement(state, &due);
             let row = |c: &City, legal: PlayerId, kept: bool| ClaimView {
                 city: c.id,
                 name: c.name.clone(),
@@ -998,6 +1034,11 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
                 mine: weariness_of(state, t, team, enemy, state.turn),
                 theirs: weariness_of(state, t, enemy, team, state.turn),
                 ends_turn: t.countdown.as_ref().map(|c| c.ends_turn),
+                due_turn: due
+                    .countdown
+                    .as_ref()
+                    .filter(|_| t.countdown.is_none())
+                    .map(|c| c.ends_turn),
                 waits: waits(state, t),
                 cities,
                 joiners: joiners(state, d, team, team),
