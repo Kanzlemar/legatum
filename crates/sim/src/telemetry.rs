@@ -150,6 +150,9 @@ pub struct BalanceEmpire {
     pub score: u32,
     /// Living players of other teams this empire is at War with.
     pub wars: Vec<u8>,
+    /// Living seats of other teams with a current Alliance, sampled alongside wars.
+    #[serde(default)]
+    pub allies: Vec<u8>,
     /// This empire's land and sea military units.
     #[serde(default)]
     pub units: u32,
@@ -338,6 +341,11 @@ fn balance_row(turn: u32, state: &GameState) -> BalanceRow {
                 fighting,
                 free,
                 threatened: home_defence(state, p.id),
+                allies: state.players.iter()
+                    .filter(|q| p.alive && q.alive && state.team_of(p.id) != state.team_of(q.id)
+                        && state.allied(p.id, q.id))
+                    .map(|q| q.id.0)
+                    .collect(),
                 wars,
             }
         })
@@ -1100,6 +1108,35 @@ impl Collector {
         state: &GameState,
         orders: &legatum_wasm::session::OrderMap,
     ) {
+        // #3894 discovery only. Count distinct new intentions, before resolution.
+        if state.setup.industry {
+            let works = ProductionItem::Building { building: BuildingKind::MunitionsWorks };
+            for (&player, submitted) in orders {
+                let mut starts = BTreeSet::new();
+                for order in submitted {
+                    match order {
+                        Order::SetProduction { city, item } | Order::BuyItem { city, item }
+                            if *item == works => { starts.insert(*city); }
+                        _ => {}
+                    }
+                }
+                if starts.is_empty() {
+                    continue;
+                }
+                let mut queued = 0;
+                for c in state.cities_of(player).filter(|c| c.producing == Some(works)) {
+                    starts.remove(&c.id);
+                    queued += 1;
+                }
+                if !starts.is_empty() {
+                    let s = legatum_core::industry::supply_summary(state, player);
+                    self.investments.entry(player.0).or_default().works_orders.push([
+                        state.turn as i32, s.munitions_works_count, queued, starts.len() as i32,
+                        s.coal_available, s.niter_for_munitions, s.munitions_used,
+                    ]);
+                }
+            }
+        }
         if let Some(sparta) = &mut self.sparta {
             let player = PlayerId(sparta.seat);
             let submitted = orders.get(&player);
@@ -1387,6 +1424,9 @@ pub struct EmpireOpening {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmpireInvestments {
+    /// Turn, working capacity, queued before orders, new cities, coal, free Niter, users.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works_orders: Vec<[i32; 7]>,
     pub city_captures: u32,
     pub completed: BTreeMap<String, u32>,
     pub upgraded: BTreeMap<String, u32>,

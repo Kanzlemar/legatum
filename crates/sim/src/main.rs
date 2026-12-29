@@ -353,7 +353,12 @@ fn main() -> ExitCode {
             }
         };
     }
-    let cli = Cli::parse();
+    // Temporary #3894 observation arm. Hosted matrix supplies --search live for the focal seat.
+    let mut cli = Cli::parse();
+    cli.rules_experiment.push("missions".into());
+    cli.industry = true;
+    cli.deals = true;
+    cli.rival_search = Some(legatum_ai::search::SearchConfig::live_hard());
     if let Some(log) = &cli.retrain {
         return retrain(
             log,
