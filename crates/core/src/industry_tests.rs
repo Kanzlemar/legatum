@@ -5643,3 +5643,546 @@ fn restored_expiring_lease_preserves_delivery_seniority_across_buyers() {
         "junior buyer C must receive the remaining 1 Oil after deposit loss"
     );
 }
+
+/// Diagnostic-only reproduction (#3894): a mission `Prize::Units` awarding a `Machines` unit
+/// resolves inside `scoring::update_with_capture_snapshot` → `missions::update` → `missions::award`
+/// AFTER `resources::update_supply` (`rules/mod.rs:569`). When no strategic `resource_deals` exist
+/// before or after `diplomacy::resolve_boundary`, `rules/mod.rs:625-631` skips the late refresh,
+/// leaving `player.industry_supply` missing the newly spawned `UnitId`(s) for one full turn.
+///
+/// Fixture follows #3919: 6 distinct civilizations drawn from full `Faction::ALL` via the exact
+/// `--players 6 --random-all-factions` Fisher–Yates shuffle on a fixed unselected seed, with
+/// missions, deals, and Industry enabled and zero faction pinning, filtering, or seed retry.
+#[test]
+fn mission_unit_prize_leaves_cached_machines_supply_stale_without_resource_deals() {
+    use crate::diplomacy::ActiveResourceDeal;
+    use crate::events::Event;
+    use crate::industry::ManufacturedGood;
+    use crate::missions::{self, Deed, MissionRecord, Prize, Slot};
+    use crate::resources::SupplyUser;
+    use crate::rules::battle::{self, FightKind, Target};
+
+    const UNSELECTED_SEED: u64 = 1;
+    const PLAYERS: usize = 6;
+
+    // Exact `--players 6 --random-all-factions` draw (`crates/sim/src/runner.rs::shuffle_factions`).
+    let mut pool = Faction::ALL;
+    let mut rng = crate::rng::Rng::derive(UNSELECTED_SEED, &[crate::rng::purpose::SETUP, 9]);
+    for i in (1..pool.len()).rev() {
+        let j = rng.range(0, i as i64) as usize;
+        pool.swap(i, j);
+    }
+    let drawn: [Faction; PLAYERS] = std::array::from_fn(|i| pool[i]);
+    assert_eq!(
+        drawn.iter().copied().collect::<BTreeSet<_>>().len(),
+        PLAYERS,
+        "random-all-factions draw must yield 6 distinct civilizations"
+    );
+
+    let mut setup = GameSetup::all_ai(UNSELECTED_SEED);
+    setup.width = 36;
+    setup.height = 24;
+    setup.players.truncate(PLAYERS);
+    for (seat, (player, faction)) in setup.players.iter_mut().zip(drawn).enumerate() {
+        player.faction = faction;
+        player.team = TeamId(seat as u8);
+        player.difficulty = crate::AiDifficulty::Hard;
+    }
+    setup.deals = true;
+    setup.industry = true;
+    setup.barbarians = false;
+    setup.rule_experiments.missions = true;
+    let setup = industry::apply(&setup);
+
+    let mut base = blank_game(
+        &setup,
+        Map::new(setup.width, setup.height, Terrain::Grassland),
+    );
+    base.turn = 20;
+
+    // Place 6 living capitals (all 6 seats stay alive across `resolve_turn`), plus 2 extra
+    // road-linked cities for seat 0 in case its first Machines-prize mission requires `Deed::Link`.
+    let capitals = [
+        Hex::from_offset(4, 4),
+        Hex::from_offset(14, 4),
+        Hex::from_offset(20, 4),
+        Hex::from_offset(28, 4),
+        Hex::from_offset(14, 16),
+        Hex::from_offset(28, 16),
+    ];
+    for (i, &pos) in capitals.iter().enumerate() {
+        let cid = CityId(i as u32);
+        let owner = PlayerId(i as u8);
+        base.cities
+            .insert(cid, bare_city(cid.0, owner, pos, true, 6));
+        claim_ring(&mut base, cid);
+    }
+    base.next_city_id = PLAYERS as u32;
+
+    let p0 = PlayerId(0);
+    let p0_faction = base.player(p0).faction;
+    let p0_cap = CityId(0);
+
+    // Connect two auxiliary cities of seat 0 by road tiles so `Deed::Link(2)` is satisfied if needed.
+    let link_positions = [Hex::from_offset(4, 10), Hex::from_offset(4, 16)];
+    for &pos in &link_positions {
+        let cid = CityId(base.next_city_id);
+        base.next_city_id += 1;
+        base.cities.insert(cid, bare_city(cid.0, p0, pos, false, 4));
+        claim_ring(&mut base, cid);
+    }
+    for y in 4..=16 {
+        let t = base.map.get_mut(Hex::from_offset(4, y)).expect("road tile");
+        t.road = 1;
+        if t.owner.is_none() {
+            t.owner = Some(p0);
+        }
+    }
+
+    // Prepare an unrelated road + Iron deposit between seats 1 and 2 for the resource-deal control.
+    // Seat 0 intentionally has 0 Iron, 0 Steel, 0 Oil, and 0 working Factories.
+    for x in 14..=20 {
+        base.map
+            .get_mut(Hex::from_offset(x, 4))
+            .expect("p1-p2 road")
+            .road = 1;
+    }
+    put_deposit(
+        &mut base,
+        PlayerId(1),
+        CityId(1),
+        Hex::from_offset(15, 4),
+        Resource::Iron,
+    );
+    if let Some(d) = base.diplomacy.as_mut() {
+        d.meet(TeamId(1), TeamId(2));
+    }
+
+    // Dynamically pick the first mission in seat 0's own tree that awards a `Machines`-using unit
+    // (every civilization in `Faction::ALL` has at least one; no faction pinning or filtering).
+    let (slot, prize_unit, prize_count) = Slot::all()
+        .find_map(|slot| match slot.mission(p0_faction).prize {
+            Prize::Units { unit, count } if industry::unit_machines_need(unit) => {
+                Some((slot, unit, count))
+            }
+            _ => None,
+        })
+        .expect("every faction has at least one mission awarding a Machines unit");
+    let mission = slot.mission(p0_faction);
+
+    // Satisfy every deed of that mission generically via engine state so real `resolve_turn`
+    // completes it during `scoring::update_with_capture_snapshot` → `missions::update`.
+    let mut counts = vec![0u32; mission.deeds.len()];
+    let mut taken = BTreeSet::new();
+    let mut gifts = BTreeMap::new();
+    for (idx, deed) in mission.deeds.iter().enumerate() {
+        match *deed {
+            Deed::Grow(n) => {
+                counts[idx] = n as u32;
+                base.cities.get_mut(&p0_cap).unwrap().population = 6 + n;
+            }
+            Deed::Build(building) => {
+                economy::install_building(base.cities.get_mut(&p0_cap).unwrap(), building);
+            }
+            Deed::Fortify(n) => {
+                let c = base.cities.get_mut(&p0_cap).unwrap();
+                c.walls_level = 1;
+                c.walls_upgrades = n;
+            }
+            Deed::Road | Deed::Link(_) => {}
+            Deed::Garrison { turns, .. } | Deed::Peace(turns) | Deed::Abroad { turns, .. } => {
+                counts[idx] = turns;
+            }
+            Deed::Muster { units, .. } => {
+                counts[idx] = units as u32;
+            }
+            Deed::Camps(n) | Deed::Found(n) | Deed::Work(_, n) | Deed::Repel(n) | Deed::Raid(n) => {
+                counts[idx] = n;
+            }
+            Deed::Treasury(n) => {
+                counts[idx] = n as u32;
+            }
+            Deed::Conquer(n) => {
+                for k in 0..n {
+                    taken.insert(CityId(900 + k));
+                }
+            }
+            Deed::Gift(n) => {
+                gifts.insert(TeamId(1), n);
+            }
+            Deed::Friends(n) => {
+                let d = base.diplomacy.as_mut().expect("diplomacy enabled");
+                for k in 1..=(n as u8) {
+                    d.meet(TeamId(0), TeamId(k));
+                    d.open_borders.insert((TeamId(0), TeamId(k)));
+                }
+            }
+            Deed::Improve(kind, n) => {
+                let cap_pos = base.cities[&p0_cap].pos;
+                let mut improved = 0;
+                for h in cap_pos.within(1) {
+                    if h == cap_pos || improved >= n {
+                        continue;
+                    }
+                    if let Some(t) = base.map.get_mut(h) {
+                        t.owner = Some(p0);
+                        t.city = Some(p0_cap);
+                        t.improved = true;
+                        t.terrain_improvement = Some(kind);
+                        improved += 1;
+                    }
+                }
+                assert_eq!(improved, n, "enough capital ring tiles for Improve deed");
+            }
+            Deed::Veterans { level, units } => {
+                let cap_pos = base.cities[&p0_cap].pos;
+                let xp = u32::from(level) * 100;
+                for h in cap_pos.within(1).into_iter().take(units.max(0) as usize) {
+                    let id = spawn_unit(&mut base, p0, UnitKind::Spearman, h);
+                    base.units.get_mut(&id).unwrap().xp = xp;
+                }
+            }
+            Deed::GreatDeed | Deed::Wonder(_) => {
+                unreachable!("unexpected GreatDeed/Wonder on first Machines-prize mission")
+            }
+        }
+    }
+    let city_name = base.cities[&p0_cap].name.clone();
+    let started = base.turn - 1;
+    base.player_mut(p0).missions.insert(
+        slot.key(),
+        MissionRecord {
+            city: p0_cap,
+            city_name,
+            started,
+            base_population: 6,
+            base_gold: 0,
+            active: true,
+            done: None,
+            scoring: false,
+            counts,
+            ran: None,
+            auto: false,
+            taken,
+            gifts,
+            done_in: None,
+        },
+    );
+
+    // Ensure pre-turn cached supply is 100% consistent before `resolve_turn`.
+    resources::update_supply(&mut base, &mut Vec::new());
+
+    let live_machine_ids = |st: &GameState, p: PlayerId| -> BTreeSet<UnitId> {
+        let mut ids: BTreeSet<UnitId> = st
+            .units_of(p)
+            .filter(|u| industry::unit_machines_need(u.kind))
+            .map(|u| u.id)
+            .collect();
+        for a in &st.aircraft {
+            if st.cities.get(&a.city).is_some_and(|c| c.owner == p)
+                && industry::unit_machines_need(a.kind)
+            {
+                ids.insert(a.id);
+            }
+        }
+        let from_core: BTreeSet<UnitId> = resources::current_industry_users(st, p)
+            .into_iter()
+            .filter(|&(_, m)| m == ManufacturedGood::Machines)
+            .map(|(u, _)| match u {
+                SupplyUser::Unit { unit } => unit,
+                other => panic!("unexpected Machines SupplyUser variant: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            ids, from_core,
+            "live Machines IDs must match current_industry_users"
+        );
+        assert_eq!(
+            industry::supply_summary(st, p).machines_used,
+            ids.len() as i32,
+            "supply_summary.machines_used must equal live Machines user count"
+        );
+        ids
+    };
+
+    let cached_machine_ids = |st: &GameState, p: PlayerId| -> (BTreeSet<UnitId>, i32, i32) {
+        let mut ids = BTreeSet::new();
+        let mut covered = 0i32;
+        let mut idle = 0i32;
+        for r in &st.player(p).industry_supply {
+            if r.material != ManufacturedGood::Machines {
+                continue;
+            }
+            let uid = match r.user {
+                SupplyUser::Unit { unit } => unit,
+                other => panic!("unexpected cached Machines SupplyUser variant: {other:?}"),
+            };
+            assert!(
+                ids.insert(uid),
+                "duplicate cached Machines record for {uid:?}"
+            );
+            if r.idle {
+                idle += 1;
+            } else {
+                covered += 1;
+            }
+        }
+        (ids, covered, idle)
+    };
+
+    assert!(live_machine_ids(&base, p0).is_empty());
+    assert!(cached_machine_ids(&base, p0).0.is_empty());
+    assert!(
+        base.diplomacy
+            .as_ref()
+            .expect("diplomacy")
+            .resource_deals
+            .is_empty()
+    );
+    let pre_next_unit_id = base.next_unit_id;
+
+    // -------------------------------------------------------------------------
+    // 1) Primary case: real `resolve_turn` completes the mission with NO resource_deals.
+    // -------------------------------------------------------------------------
+    let (after, events) = resolve_turn(&base, &BTreeMap::new());
+    let prize_event = events.iter().any(|e| {
+        matches!(
+            e,
+            Event::MissionCompleted {
+                player,
+                chapter,
+                route,
+                again: false,
+                prize: Some(Prize::Units { unit, count }),
+                ..
+            } if *player == p0
+                && *chapter == slot.chapter
+                && *route == slot.route
+                && *unit == prize_unit
+                && *count == prize_count
+        )
+    });
+    assert!(
+        prize_event,
+        "real resolve_turn must complete mission ({}, {}) for {:?} and award {}x {:?}",
+        slot.chapter, slot.route, p0_faction, prize_count, prize_unit
+    );
+
+    let spawned_ids: BTreeSet<UnitId> = after
+        .units_of(p0)
+        .filter(|u| u.id.0 >= pre_next_unit_id && u.kind == prize_unit)
+        .map(|u| u.id)
+        .collect();
+    assert_eq!(
+        spawned_ids.len(),
+        usize::from(prize_count),
+        "mission prize must spawn exact expected unit count"
+    );
+
+    let live_after = live_machine_ids(&after, p0);
+    let (cached_after, covered_after, idle_after) = cached_machine_ids(&after, p0);
+    assert_eq!(live_after, spawned_ids);
+    assert!(
+        cached_after.is_empty(),
+        "stale player.industry_supply misses newly spawned mission prize Machines units"
+    );
+    let missing_from_cache: BTreeSet<UnitId> =
+        live_after.difference(&cached_after).copied().collect();
+    let extra_in_cache: BTreeSet<UnitId> = cached_after.difference(&live_after).copied().collect();
+    assert_eq!(missing_from_cache, spawned_ids);
+    assert!(extra_in_cache.is_empty());
+    assert_eq!(
+        covered_after + idle_after,
+        industry::supply_summary(&after, p0).machines_used - i32::from(prize_count),
+        "cached covered + idle undercounts live machines_used by exact spawned prize count"
+    );
+
+    // Clone refreshed immediately after `resolve_turn` reconciles the cache completely.
+    let mut refreshed = after.clone();
+    resources::update_supply(&mut refreshed, &mut Vec::new());
+    let (cached_refreshed, covered_refreshed, idle_refreshed) = cached_machine_ids(&refreshed, p0);
+    assert_eq!(cached_refreshed, live_after);
+    assert_eq!(covered_refreshed, 0);
+    assert_eq!(idle_refreshed, i32::from(prize_count));
+    assert_eq!(
+        covered_refreshed + idle_refreshed,
+        industry::supply_summary(&refreshed, p0).machines_used
+    );
+
+    // Actual functional core effect: with 0 Iron / 0 Steel / 0 Oil / 0 working Factories,
+    // the unrecorded spawned unit is erroneously treated as supplied and skips the -25% combat
+    // penalty in `battle::plan_fight`, whereas the refreshed clone marks it unsupplied/penalized.
+    let first_spawned = *spawned_ids.iter().next().unwrap();
+    assert_eq!(
+        resources::unit_body_unsupplied_manufactured(&after, &after.units[&first_spawned]),
+        None,
+        "stale cache omits manufactured shortage on the spawned unit"
+    );
+    assert!(
+        !resources::unit_is_unsupplied(&after, &after.units[&first_spawned]),
+        "stale cache causes core unit_is_unsupplied to return false"
+    );
+    assert!(
+        matches!(
+            resources::unit_body_unsupplied_manufactured(
+                &refreshed,
+                &refreshed.units[&first_spawned]
+            ),
+            Some((ManufacturedGood::Machines, Some(_)))
+        ),
+        "refreshed clone reports Machines shortage on the spawned unit"
+    );
+    assert!(
+        resources::unit_is_unsupplied(&refreshed, &refreshed.units[&first_spawned]),
+        "refreshed clone marks the spawned unit unsupplied"
+    );
+
+    // Compare actual melee attack strength via `battle::plan_fight` against an identical foe.
+    let unit_pos = after.units[&first_spawned].pos;
+    let foe_pos = unit_pos
+        .neighbors()
+        .into_iter()
+        .find(|&h| {
+            after.map.get(h).is_some()
+                && after.city_at(h).is_none()
+                && after.units_at(h).next().is_none()
+        })
+        .expect("free adjacent hex for combat strength comparison");
+    let mut stale_combat = after.clone();
+    let mut refreshed_combat = refreshed.clone();
+    let foe_stale = spawn_unit(&mut stale_combat, PlayerId(1), UnitKind::Spearman, foe_pos);
+    let foe_refreshed = spawn_unit(
+        &mut refreshed_combat,
+        PlayerId(1),
+        UnitKind::Spearman,
+        foe_pos,
+    );
+    let fight_stale = battle::plan_fight(
+        &stale_combat,
+        first_spawned,
+        Target::Unit(foe_stale),
+        FightKind::Melee,
+    );
+    let fight_refreshed = battle::plan_fight(
+        &refreshed_combat,
+        first_spawned,
+        Target::Unit(foe_refreshed),
+        FightKind::Melee,
+    );
+    let expected_penalty =
+        resources::unsupplied_penalty(data::unit_stats_for(p0_faction, prize_unit).strength);
+    assert!(expected_penalty > 0);
+    assert_eq!(
+        fight_stale.attacker_strength.total - fight_refreshed.attacker_strength.total,
+        expected_penalty,
+        "stale cache grants full strength on turn T+1 (missing the exact -25% unsupplied penalty)"
+    );
+
+    // Stepping one more turn self-heals the cache, but with `since == base.turn + 1` (1 turn late).
+    let (after_next, _) = resolve_turn(&after, &BTreeMap::new());
+    let (cached_next, covered_next, idle_next) = cached_machine_ids(&after_next, p0);
+    assert_eq!(cached_next, live_machine_ids(&after_next, p0));
+    assert_eq!(covered_next, 0);
+    assert_eq!(idle_next, i32::from(prize_count));
+    let stale_since = industry::industry_record(
+        after_next.player(p0),
+        SupplyUser::Unit {
+            unit: first_spawned,
+        },
+        ManufacturedGood::Machines,
+    )
+    .expect("recorded on turn T+1")
+    .since;
+    assert_eq!(stale_since, base.turn + 1);
+
+    // -------------------------------------------------------------------------
+    // 2) Matching no-prize control: identical fixture with seat 0's mission absent.
+    // -------------------------------------------------------------------------
+    let mut no_prize = base.clone();
+    no_prize.player_mut(p0).missions.clear();
+    let (after_no_prize, events_no_prize) = resolve_turn(&no_prize, &BTreeMap::new());
+    assert!(
+        !events_no_prize
+            .iter()
+            .any(|e| matches!(e, Event::MissionCompleted { player, .. } if *player == p0)),
+        "no-prize control must not complete a mission for seat 0"
+    );
+    let live_ctrl = live_machine_ids(&after_no_prize, p0);
+    let (cached_ctrl, covered_ctrl, idle_ctrl) = cached_machine_ids(&after_no_prize, p0);
+    assert_eq!(live_ctrl, cached_ctrl);
+    assert_eq!(
+        covered_ctrl + idle_ctrl,
+        industry::supply_summary(&after_no_prize, p0).machines_used
+    );
+
+    // -------------------------------------------------------------------------
+    // 3) Resource-deal refresh control: identical mission prize PLUS an unrelated active
+    //    strategic resource deal between seats 1 and 2 (`rules/mod.rs:625-631` refresh gate).
+    // -------------------------------------------------------------------------
+    let mut with_deal = base.clone();
+    with_deal
+        .diplomacy
+        .as_mut()
+        .expect("diplomacy enabled")
+        .resource_deals
+        .push(ActiveResourceDeal {
+            from: PlayerId(1),
+            to: PlayerId(2),
+            resource: Resource::Iron,
+            amount: 1,
+            turns_left: 5,
+        });
+    let (after_deal, events_deal) = resolve_turn(&with_deal, &BTreeMap::new());
+    assert!(
+        events_deal.iter().any(|e| {
+            matches!(
+                e,
+                Event::MissionCompleted {
+                    player,
+                    chapter,
+                    route,
+                    again: false,
+                    prize: Some(Prize::Units { unit, count }),
+                    ..
+                } if *player == p0
+                    && *chapter == slot.chapter
+                    && *route == slot.route
+                    && *unit == prize_unit
+                    && *count == prize_count
+            )
+        }),
+        "resource-deal control must still complete the same mission and award the same prize"
+    );
+    let live_deal = live_machine_ids(&after_deal, p0);
+    let (cached_deal, covered_deal, idle_deal) = cached_machine_ids(&after_deal, p0);
+    assert_eq!(live_deal, spawned_ids);
+    assert_eq!(
+        cached_deal, live_deal,
+        "unrelated third-party resource_deal triggers late update_supply and removes the mismatch"
+    );
+    assert_eq!(covered_deal, 0);
+    assert_eq!(idle_deal, i32::from(prize_count));
+    assert_eq!(
+        covered_deal + idle_deal,
+        industry::supply_summary(&after_deal, p0).machines_used
+    );
+    assert!(
+        resources::unit_is_unsupplied(&after_deal, &after_deal.units[&first_spawned]),
+        "with unrelated resource_deal refresh, spawned unit is immediately unsupplied on turn T+1"
+    );
+    let deal_since = industry::industry_record(
+        after_deal.player(p0),
+        SupplyUser::Unit {
+            unit: first_spawned,
+        },
+        ManufacturedGood::Machines,
+    )
+    .expect("recorded on turn T via late update_supply")
+    .since;
+    assert_eq!(
+        deal_since, base.turn,
+        "late update_supply records since == base.turn (1 turn earlier than the unrefreshed path)"
+    );
+    // Keep `missions` import anchored to confirm missions mode is truly enabled on the fixture.
+    assert!(missions::enabled(&after));
+}
