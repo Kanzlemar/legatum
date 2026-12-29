@@ -971,6 +971,20 @@ impl Arena {
                 false,
                 a.unsupplied_steel,
             );
+            if let Some(material) = a.also_unsupplied {
+                record_unit_shortage(
+                    rules,
+                    &mut own_air_supply_records,
+                    &mut own_air_ind_supply,
+                    a.id,
+                    a.kind,
+                    false,
+                    None,
+                    Some(material),
+                    false,
+                    false,
+                );
+            }
             self.state.next_unit_id = self.state.next_unit_id.max(a.id.0 + 1);
             if !is_external_striker && !is_passive_held_guard {
                 own_planes.push(a.id);

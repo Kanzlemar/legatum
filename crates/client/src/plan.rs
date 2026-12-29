@@ -1366,7 +1366,12 @@ impl SimSupply {
                 .units
                 .iter()
                 .filter(|u| u.owner == view.me && industry::unit_munitions_need(u.kind))
-                .count() as i32;
+                .count() as i32
+                + view
+                    .aircraft
+                    .iter()
+                    .filter(|a| a.owner == view.me && industry::unit_munitions_need(a.kind))
+                    .count() as i32;
             let mach_used = view
                 .units
                 .iter()
@@ -1723,7 +1728,7 @@ impl SimSupply {
                 };
             }
             if industry::unit_munitions_need(to) {
-                return if industry::unit_munitions_need(from) {
+                let covered = if industry::unit_munitions_need(from) {
                     self.revealed[Resource::Niter as usize]
                         && self.revealed[Resource::Coal as usize]
                         && self.munitions_capacity >= 1
@@ -1735,6 +1740,9 @@ impl SimSupply {
                         && self.revealed[Resource::Coal as usize]
                         && self.munitions_spare() >= 1
                 };
+                if !covered {
+                    return false;
+                }
             }
             if industry::unit_machines_need(to) {
                 if industry::unit_machines_need(from) {
@@ -1813,10 +1821,13 @@ impl SimSupply {
         if self.has_industry && industry::item_steel_need(item) {
             return self.revealed[Resource::Iron as usize] && self.steel_spare() >= 1;
         }
-        if self.has_industry && industry::item_munitions_need(item) {
-            return self.revealed[Resource::Niter as usize]
-                && self.revealed[Resource::Coal as usize]
-                && self.munitions_spare() >= 1;
+        if self.has_industry
+            && industry::item_munitions_need(item)
+            && (!self.revealed[Resource::Niter as usize]
+                || !self.revealed[Resource::Coal as usize]
+                || self.munitions_spare() < 1)
+        {
+            return false;
         }
         if self.has_industry && industry::item_machines_need(item) {
             let oil_ok = self.revealed[Resource::Oil as usize] && self.machines_spare() >= 1;
@@ -3728,7 +3739,9 @@ fn sim_start_supply_blocked(
                 >= 1
             && (supply.spare[Resource::Niter as usize] + returned_niter) >= 1
             && (supply.spare[Resource::Coal as usize] + returned_coal) >= 1;
-        return !ok;
+        if !ok {
+            return true;
+        }
     }
     if supply.has_industry && industry::item_machines_need(item) {
         if !supply.has_supply {
