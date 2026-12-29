@@ -141,7 +141,9 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
       <div className={`up-status ${!observerActive && (why.length || stopped) ? 'bad' : !observerActive && state.kind === 'ordered' ? 'pending' : !observerActive && unanswered && !quiet ? '' : 'standing'}`}>{quiet ? withoutAsk(status) : status}</div>
       {!observerActive && why.length > 0 && <p className="up-status-why" data-testid="unit-order-error">{why[0]}</p>}
       {short && <p className="up-status-why up-unsupplied" data-testid={plane.unsupplied ? 'unit-unsupplied' : 'unit-unsupplied-steel'}>
-        <Icon name="ui-alert" size={12} className="ui-mark" /> −{UNSUPPLIED_STRENGTH_PERCENT}%: no {short} supply{missingGood && !plane.also_unsupplied && ` — ${unsuppliedConverterHint(missingGood)}`}.
+        <Icon name="ui-alert" size={12} className="ui-mark" /> {missingGood
+          ? `−${UNSUPPLIED_STRENGTH_PERCENT}%: no ${short} supply${plane.also_unsupplied ? '' : ` — ${unsuppliedConverterHint(missingGood)}`}.`
+          : `No ${short} supply: strikes and interceptions are ${UNSUPPLIED_STRENGTH_PERCENT}% weaker.`}
       </p>}
     </div>
     <div className="unit-panel-body" ref={scroll} tabIndex={overflow ? 0 : undefined} role="region" aria-label="Unit details and actions">
