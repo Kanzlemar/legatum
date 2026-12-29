@@ -38,6 +38,7 @@ pub mod towns;
 mod unveil;
 mod walls;
 mod wind;
+mod windows;
 mod wonders;
 pub mod works;
 
@@ -82,6 +83,7 @@ struct Uniform {
     shadow_texel: f32,
     reach: [f32; 4],
     marks: [f32; 4],
+    windows: [[f32; 4]; windows::MOST],
 }
 
 struct Light {
@@ -105,6 +107,8 @@ pub struct Board {
     spray: spray::Spray,
     /// The waterfalls in view, for their spray.
     falls: Vec<spray::Falls>,
+    /// The windows that tall towns open for the pieces they would hide.
+    windows: windows::Windows,
     /// The turning propellers in view.
     discs: flight::Discs,
     campfires: campfire::Campfires,
@@ -153,8 +157,9 @@ pub struct Board {
     towns: BTreeMap<u32, Town>,
     /// The towns to put together once the land lies still: laid out anew, or with other ground under their feet.
     unbuilt: BTreeSet<u32>,
-    /// The garrison of each large town that has one.
-    garrisons: BTreeMap<u32, Garrison>,
+    /// The ground that pieces take of each large town, and which of its places make way for them.
+    taken: BTreeMap<u32, Vec<plan::Taken>>,
+    cleared: BTreeMap<u32, Vec<usize>>,
     /// Whether the ground under a town is worn in other places than what was sent.
     worn_anew: bool,
     bridges: Vec<bridges::Bridge>,
@@ -200,7 +205,20 @@ const PASS: f32 = 18.;
 /// How far from its owner gear stands before a small town: clear of a rider's base.
 const GEAR_OFF: f32 = 26.;
 
-/// Who stands in a large town.
+/// The same on open ground (`stackOffset` in grid.ts and `gearSpot` in unitPoses.ts). There the first of two stands nearer to the
+/// middle the further the view is zoomed in, so both ends of that count: the place never changes with the zoom.
+const OPEN_PAIR: [[f32; 2]; 2] = [[18.4, -4.75], [8.7, -2.25]];
+const OPEN_GEAR_ALONE: [[f32; 2]; 2] = [[20., 5.], [23., 6.]];
+const OPEN_GEAR_PAIRED: [[f32; 2]; 2] = [[14., 17.], [5., 21.]];
+/// A War Elephant with siege gear stands aside for it (`ELEPHANT_ASIDE` and `ELEPHANT_GEAR`). Only a base so wide is one.
+const ELEPHANT: f32 = 18.5;
+const ELEPHANT_ASIDE: [f32; 2] = [-6., -4.];
+const ELEPHANT_GEAR: [f32; 2] = [23., 13.2];
+/// Half as wide as siege gear, and the room a piece on open ground has to the nearest building.
+const GEAR_WIDE: f32 = 11.5;
+const BERTH: f32 = 1.5;
+
+/// Who stands in a large town, or on a hex beside one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Garrison {
     two: bool,
@@ -223,7 +241,36 @@ impl Garrison {
         };
         if self.gear {
             let at = if self.two { GEAR_PAIRED } else { GEAR_ALONE };
-            all.push(plan::Taken(at, 11.5));
+            all.push(plan::Taken(at, GEAR_WIDE));
+        }
+        all
+    }
+
+    /// The ground it takes on an open hex, whose middle is `from` the town's.
+    fn takes_beside(&self, from: [f32; 2]) -> Vec<plan::Taken> {
+        let mut all = vec![];
+        let mut take = |[x, y]: [f32; 2], wide| {
+            all.push(plan::Taken([from[0] + x, from[1] + y], wide + BERTH));
+        };
+        if self.two {
+            for at in OPEN_PAIR {
+                take(at, self.base);
+                take(at.map(|v| -v), self.base);
+            }
+        } else {
+            take([0.; 2], self.base);
+        }
+        if self.gear {
+            let spots = if self.two {
+                OPEN_GEAR_PAIRED
+            } else {
+                OPEN_GEAR_ALONE
+            };
+            spots.into_iter().for_each(|at| take(at, GEAR_WIDE));
+            if !self.two && self.base > ELEPHANT {
+                take(ELEPHANT_ASIDE, self.base);
+                take(ELEPHANT_GEAR, GEAR_WIDE);
+            }
         }
         all
     }
@@ -385,6 +432,7 @@ impl Board {
             spray: spray::Spray::new(d, &lit),
             discs: flight::Discs::new(d, &lit),
             falls: vec![],
+            windows: Default::default(),
             campfires: campfire::Campfires::new(d, &lit),
             fires: vec![],
             light: Light {
@@ -423,7 +471,8 @@ impl Board {
             lots: BTreeMap::new(),
             towns: BTreeMap::new(),
             unbuilt: BTreeSet::new(),
-            garrisons: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            cleared: BTreeMap::new(),
             worn_anew: false,
             bridges: vec![],
             bridges_changed: false,
@@ -714,31 +763,34 @@ impl Board {
             let shut = self.shut(city);
             let of = (look, age(city), city.tier.min(3), city.walls, roads, shut);
             let old = before.remove(&city.tile);
+            let plan = |city: &City| {
+                let [x, y] = geom::center(city.tile as i32 % w, city.tile as i32 / w);
+                let site = plan::Site {
+                    tile: city.tile as usize,
+                    scale: plan::scale(lots),
+                    roads,
+                    walled: city.walls > 0,
+                    room: plan::Room {
+                        reach: reach(city),
+                        shut,
+                        dry: &|[a, b]| self.land.dry(x + a, y + b),
+                    },
+                };
+                let chosen = towns::chosen(lots, age(city), population(city));
+                plan::plan(lots, &chosen, &site)
+            };
             // What stood there, or would have, had its pack been here.
             let had = self.settling.grew(city.tile).map(|was| {
                 let laid = old.as_ref().filter(|o| o.of.0 == of.0);
                 match laid {
                     Some(old) => old.plan.numbers().into_iter().collect(),
-                    None => BTreeSet::from_iter(towns::chosen(lots, age(was), population(was))),
+                    None => plan(was).numbers().into_iter().collect(),
                 }
             });
             let new = match old {
                 Some(old) if old.of == of && !old.stale => old,
                 old => {
-                    let [x, y] = geom::center(city.tile as i32 % w, city.tile as i32 / w);
-                    let site = plan::Site {
-                        tile: city.tile as usize,
-                        scale: plan::scale(lots),
-                        roads,
-                        walled: city.walls > 0,
-                        room: plan::Room {
-                            reach: reach(city),
-                            shut,
-                            dry: &|[a, b]| self.land.dry(x + a, y + b),
-                        },
-                    };
-                    let chosen = towns::chosen(lots, age(city), population(city));
-                    let plan = plan::plan(lots, &chosen, &site);
+                    let plan = plan(city);
                     // A road that meets no house still opens a gate.
                     let same = old.as_ref().is_some_and(|o| {
                         let walls = o.of.3 == of.3 && (of.3 == 0 || o.of.4 == of.4);
@@ -855,12 +907,11 @@ impl Board {
         if let (Some(city), Some(own)) = (city, self.towns.get(&tile)) {
             let (from, roads) = (town(city), self.roads[tile as usize]);
             let lots = &self.lots[&from];
-            let taken = (self.garrisons.get(&tile)).map_or(vec![], Garrison::takes);
-            let clear = |p: &&plan::Place| !taken.iter().any(|t| p.under(t));
-            let places = own.plan.places.iter().zip(own.plan.numbers());
-            let places = places.filter(|(p, _)| clear(p));
+            let cleared = self.cleared.get(&tile).map_or(&[][..], |c| c);
+            let places = own.plan.places.iter().zip(own.plan.numbers()).enumerate();
+            let places = places.filter(|(k, _)| !cleared.contains(k));
             let (houses, numbers): (Vec<_>, Vec<_>) = places
-                .map(|(p, n)| ((&lots[p.lot].model[..], *p), n))
+                .map(|(_, (p, n))| ((&lots[p.lot].model[..], *p), n))
                 .unzip();
             let walls = |pieces| own.plan.walls.as_ref().map(|w| (w, pieces));
             let ring = walls(towns::ring(city.walls, roads).collect());
@@ -898,13 +949,20 @@ impl Board {
         }
     }
 
-    /// What each garrison takes of its town. It goes by the hex a piece belongs to and never by where it is on its way, so
-    /// nothing is built again while one moves.
-    fn garrisons(&self) -> BTreeMap<u32, Garrison> {
-        let wide = self.cities.iter().filter(|c| plan::wide(reach(c)));
-        let mut all: BTreeMap<_, _> = wide.map(|c| (c.tile, (0, Garrison::default()))).collect();
+    /// What the pieces in each large town and on the hexes beside it take of its ground. It goes by the hex a piece belongs to and
+    /// never by where it is on its way, so nothing is built again while one moves.
+    fn takes(&self) -> BTreeMap<u32, Vec<plan::Taken>> {
+        let wide: Vec<_> = (self.cities.iter())
+            .filter(|c| plan::wide(reach(c)))
+            .map(|c| (c.tile, [0, 1, 2, 3, 4, 5].map(|e| self.beside(c.tile, e))))
+            .collect();
+        let near = wide
+            .iter()
+            .flat_map(|(t, beside)| beside.iter().flatten().chain([t]));
+        let mut there: BTreeMap<u32, (u32, Garrison)> =
+            near.map(|&t| (t, Default::default())).collect();
         for p in self.poses.iter().filter(|p| p.fade < 1.) {
-            if let Some((many, own)) = all.get_mut(&p.home) {
+            if let Some((many, own)) = there.get_mut(&p.home) {
                 let loaded = self.models.find(&self.piece(p).0);
                 let base = loaded.and_then(|m| m.1.base).map_or(0., |b| b.radius);
                 *many += 1;
@@ -915,8 +973,42 @@ impl Board {
                 };
             }
         }
-        all.retain(|_, own| own.0 > 0);
-        all.into_iter().map(|(tile, own)| (tile, own.1)).collect()
+        let who = |t: &u32| there.get(t).filter(|own| own.0 > 0).map(|own| own.1);
+        let all = wide.iter().map(|(tile, beside)| {
+            let mut all = who(tile).map_or(vec![], |own| own.takes());
+            for (e, next) in beside.iter().enumerate() {
+                if let Some(own) = next.as_ref().and_then(who) {
+                    let (sin, cos) = (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                    all.extend(own.takes_beside([geom::HEX_W * cos, geom::HEX_W * sin]));
+                }
+            }
+            (*tile, all)
+        });
+        all.filter(|(_, all)| !all.is_empty()).collect()
+    }
+
+    /// Have the buildings make way for whoever has come, and come back where he has left. Only a town in which that changes a
+    /// building is put together again.
+    fn make_way(&mut self) {
+        let taken = self.takes();
+        let either: BTreeSet<u32> = self.taken.keys().chain(taken.keys()).copied().collect();
+        for tile in either {
+            if taken.get(&tile) == self.taken.get(&tile) && !self.unbuilt.contains(&tile) {
+                continue;
+            }
+            let places = self.towns.get(&tile).map_or(&[][..], |t| &t.plan.places);
+            let under = |p: &plan::Place| {
+                taken
+                    .get(&tile)
+                    .is_some_and(|t| t.iter().any(|t| p.under(t)))
+            };
+            let now: Vec<_> = (0..places.len()).filter(|&k| under(&places[k])).collect();
+            if self.cleared.get(&tile).map_or(&[][..], |c| c) != now {
+                self.unbuilt.insert(tile);
+                self.cleared.insert(tile, now);
+            }
+        }
+        self.taken = taken;
     }
 
     /// The ground round each kind of land work, then under each town.
@@ -1557,12 +1649,7 @@ impl Board {
             };
             self.unbuilt.extend(self.towns.keys().filter(on));
         }
-        let garrisons = self.garrisons();
-        let taken = |all: &BTreeMap<u32, Garrison>, t| all.get(t).map_or(vec![], Garrison::takes);
-        let either = self.garrisons.keys().chain(garrisons.keys());
-        let changed = either.filter(|t| taken(&self.garrisons, t) != taken(&garrisons, t));
-        self.unbuilt.extend(changed);
-        self.garrisons = garrisons;
+        self.make_way();
         // A whole new map takes many steps, and a town needs only the last.
         if self.land.raised() {
             for tile in std::mem::take(&mut self.unbuilt) {
@@ -1885,6 +1972,7 @@ impl Board {
                 view.depth() * density,
             ],
             marks: self.marks,
+            windows: self.windows.rows(),
         }
     }
 
@@ -1968,7 +2056,10 @@ impl Board {
             self.settling.below(Kind::Town, tile, seconds, high)
         };
         let near = scale(&view, 1.);
-        if (self.flags).fly(d, q, &self.cities, &self.land, &sees, near, down) && seconds > 0. {
+        let windows = &self.windows;
+        if (self.flags).fly(d, q, &self.cities, &self.land, &sees, near, down, windows)
+            && seconds > 0.
+        {
             self.ambient = self.ambient.max(8);
         }
         self.discs.send(d, q);
@@ -2201,6 +2292,7 @@ impl Board {
                 visible
             };
         let mut room = Vec::new();
+        let mut shown = Vec::new();
         for (p, ((name, piece), [x, y], gear_at)) in self.poses.iter().zip(pieces) {
             let unit = &self.units[p.unit];
             let Some((pack, loaded)) = models.find(&name) else {
@@ -2264,6 +2356,11 @@ impl Board {
                 let at = [x, y, at[2] - down];
                 room.push(scatter::Stand {
                     at: [x, y],
+                    base,
+                    high: (model.high - down).max(0.),
+                });
+                shown.push(windows::Piece {
+                    at: [x, y, at[2] + down],
                     base,
                     high: (model.high - down).max(0.),
                 });
@@ -2341,6 +2438,11 @@ impl Board {
                     base: model.radius,
                     high: (model.high - down).max(0.),
                 });
+                shown.push(windows::Piece {
+                    at: [x, y, land.at(x, y)],
+                    base: model.radius,
+                    high: (model.high - down).max(0.),
+                });
                 let body = Stand::new([x, y, land.at(x, y) - down], 0., true);
                 stand(pack, model, body, PIECES_FINE.map(|k| k * model.high), 1.);
             }
@@ -2396,12 +2498,41 @@ impl Board {
                 }
             }
         }
+        let whole = |tile| {
+            models
+                .find(&built_town(tile))?
+                .1
+                .pack
+                .models
+                .get(models::TOWN)
+        };
+        let tall = self.cities.iter().filter_map(|c| {
+            let model = whole(c.tile).filter(|m| m.high > windows::TALL)?;
+            let [x, y] = geom::center(c.tile as i32 % land.width(), c.tile as i32 / land.width());
+            let at = [x, y, land.at(x, y)];
+            let middle = [x, y, at[2] + model.high / 2.];
+            sees(middle, model.radius.hypot(model.high / 2.)).then_some(windows::Tall {
+                tile: c.tile,
+                at,
+                reach: model.radius,
+                high: model.high,
+            })
+        });
+        let tall: Vec<_> = tall.collect();
+        if !tall.is_empty() {
+            shown.retain(|p| {
+                let [x, y, z] = p.at;
+                sees([x, y, z + p.high / 2.], p.base.hypot(p.high / 2.))
+            });
+        }
+        self.windows = windows::Windows::find(view.eye_at(), &tall, &shown);
         for city in &self.cities {
             let [x, y] = geom::center(
                 city.tile as i32 % land.width(),
                 city.tile as i32 / land.width(),
             );
             let at = [x, y, land.at(x, y)];
+            let windows = self.windows.of(city.tile).map(|n| n as i16);
             for name in [built_town(city.tile), built_walls(city.tile)] {
                 let Some((pack, own)) = models.find(&name) else {
                     continue;
@@ -2420,6 +2551,7 @@ impl Board {
                     // Low roofs and walls spread wide: they turn finer by how large the map shows, not by their height.
                     let body = Stand {
                         rows: towns::fires(city.id, city.burnt),
+                        tip: windows,
                         ..Stand::new(at, 0., live(city.tile))
                     };
                     let visible = stand(pack, model, body, [1.8 * model.high, 0.], 1.);
@@ -2720,7 +2852,7 @@ fn changed<T: PartialEq>(before: &[T], after: &[T], tile: impl Fn(&T) -> u32) ->
 }
 
 /// How far from its middle a town of any size changes the ground.
-const TOWN: f32 = 64.;
+const TOWN: f32 = works::TOWN / 2.;
 /// How far a tomb's court reaches from the middle, or a ruin's, or a natural wonder.
 const COURT: f32 = 26.;
 /// The same for a wonder an empire built.
@@ -3350,6 +3482,96 @@ mod tests {
             assert_eq!(with(2., away).0, beside, "built again while it moves");
         }
         assert_eq!(with(0., 0.).0, all, "the gear has left");
+    }
+
+    /// The buildings of a large town that reach under whoever stands on the next hex make way, on the hex he belongs to and not on
+    /// his way there, and come back. A town of which no building changes is not put together again.
+    #[test]
+    fn a_unit_beside_a_large_town_stands_clear_of_its_houses() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return eprintln!("skipped: no graphics here");
+        };
+        let (d, q) = &pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut board = Board::new(d, TextureFormat::Rgba8Unorm);
+        let tiles = vec![("Grassland", true, 0); 81];
+        let land = serde_json::json!({"format": packets::FORMAT, "seat": 0, "size": [9, 9], "tiles": tiles, "wonders": []});
+        board.update(d, &land.to_string()).unwrap();
+        let size = [293u32, 252];
+        let dry = [255, 0, 0, 58].repeat((size[0] * size[1]) as usize);
+        (board.update_shores(d, q, size, [0, 0, size[0], size[1]], &dry)).unwrap();
+        let cities = serde_json::json!([0, [[40, 1, 3, 9, "Sparta", 0, 0, 0]]]);
+        board.update_cities(&cities.to_string()).unwrap();
+        let color = [20, 80, 100, 255];
+        let units = serde_json::json!([0, [{"id": 1, "kind": "Tank", "color": color}, {"id": 2, "kind": "Spearman", "color": color},
+            {"id": 3, "kind": "Spearman", "color": color, "gear": "ladders"}]]);
+        board.update_units(&units.to_string()).unwrap();
+        let pack = towns::pack(towns::look(8, 13));
+        for name in [&pack[..], "unit-foot", "unit-tank"] {
+            (board.install_pack(d, q, name, &pack::files(name), &|_, _, _| Ok(()))).unwrap();
+        }
+        let [x, y] = geom::center(4, 4);
+        board.set_view([x, y], 1.25, 50., 0., [1440., 900.]);
+        board.prepare(d, q);
+        // The skylines to come go further out than the towns of today: these houses stand at their very edge, one toward each
+        // neighbour, and one in the middle.
+        let house = board.towns[&40].plan.places[0];
+        let places = (0..7).map(|e| {
+            let far = if e < 6 { 57. } else { 14. };
+            let (sin, cos) = (e as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+            let mut own = house;
+            own.at = [far * cos, far * sin];
+            own
+        });
+        board.towns.get_mut(&40).unwrap().plan.places = places.collect();
+        board.unbuilt.insert(40);
+        let row = |unit: f32, home: u32, [a, b]: [f32; 2]| {
+            let mut row = [0.; POSE];
+            (row[0], row[1], row[2], row[3]) = (unit, home as f32, a, b);
+            (row[11], row[12], row[13], row[14]) = (a + 20., b + 5., a, b);
+            row
+        };
+        // How many of the seven still stand, and whether the town was put together again.
+        let mut stand = |rows: &[[f32; POSE]]| {
+            board.pose_units(rows.as_flattened());
+            board.make_way();
+            let anew = board.unbuilt.contains(&40);
+            board.prepare(d, q);
+            let town = &board.models.find(&built_town(40)).unwrap().1.pack.models["town"];
+            (town.levels[0].indices.len(), anew)
+        };
+        let all = stand(&[]).0;
+        let one = all / 7;
+        for side in 0..6 {
+            let next = noise::neighbor_index(40, side, 9, 9).unwrap() as u32;
+            let at = geom::center(next as i32 % 9, next as i32 / 9);
+            let away = [0, 1].map(|k| at[k] + 0.4 * ([x, y][k] - at[k]));
+            for unit in [0., 1.] {
+                assert_eq!(stand(&[row(unit, next, at)]), (all - one, true), "{side}");
+                assert_eq!(
+                    stand(&[row(unit, next, away)]),
+                    (all - one, false),
+                    "it moves"
+                );
+                assert_eq!(stand(&[]), (all, true), "it has left");
+            }
+            // One in the middle, who needs no more than the open place there, changes nothing.
+            assert_eq!(stand(&[row(1., 40, [x, y])]), (all, false));
+        }
+        // On a hex further off nobody takes any of it, nor does a body that is gone.
+        assert_eq!(stand(&[row(0., 42, geom::center(6, 4))]), (all, false));
+        let mut gone = row(0., 41, geom::center(5, 4));
+        gone[10] = 1.;
+        assert_eq!(stand(&[gone]), (all, false));
+        // Two who share the next hex, and siege gear.
+        let next = geom::center(3, 4);
+        let two = [row(0., 39, next), row(1., 39, next)];
+        assert_eq!(stand(&two), (all - one, true));
+        assert_eq!(
+            stand(&[row(2., 39, next)]),
+            (all - one, false),
+            "the same house"
+        );
     }
 
     /// The first of two before a small town lunges to each side, on foot and mounted: it gains ground in a straight line, and the

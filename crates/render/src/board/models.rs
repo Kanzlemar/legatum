@@ -37,7 +37,8 @@ pub struct Stand {
     /// What grows has the wind here instead (`wind::give`), and a land work how far its parts are (`works::moved`).
     pub blend: [u8; 4],
     /// How much higher it lies for each unit east and south of its foot, for a boat on the swell (`afloat::ride`) and for
-    /// what leans (`lean::give`).
+    /// what leans (`lean::give`). A town of
+    /// tall buildings has its windows here instead (`windows::Windows::of`).
     pub tip: [i16; 2],
 }
 
@@ -130,6 +131,8 @@ pub struct Models {
     halve: RenderPipeline,
     /// Still, then bending, each for the eye and for the sun.
     pipes: [[RenderPipeline; 2]; 2],
+    /// Still, for the eye, with windows.
+    town: RenderPipeline,
     packs: Vec<Loaded>,
     names: BTreeMap<String, usize>,
 }
@@ -138,7 +141,8 @@ pub struct Models {
 #[derive(Default)]
 pub struct Crowd {
     lists: BTreeMap<(usize, u32), (Level, Vec<Stand>)>,
-    draws: Vec<(usize, Level, std::ops::Range<u32>)>,
+    /// And whether it has windows.
+    draws: Vec<(usize, Level, std::ops::Range<u32>, bool)>,
     rows: Rows,
 }
 
@@ -173,8 +177,9 @@ impl Crowd {
             if !list.is_empty() {
                 let from = all.len() as u32;
                 all.extend(list);
+                let windows = list.iter().any(|s| s.tip != [0; 2]);
                 self.draws
-                    .push((*pack, level.clone(), from..all.len() as u32));
+                    .push((*pack, level.clone(), from..all.len() as u32, windows));
             }
         }
         self.rows.set(d, q, &all);
@@ -210,6 +215,7 @@ impl Models {
         );
         let parts = [
             include_str!("light.wgsl"),
+            include_str!("windows.wgsl"),
             include_str!("ground.wgsl"),
             include_str!("water.wgsl"),
             include_str!("wind.wgsl"),
@@ -240,7 +246,8 @@ impl Models {
         );
         let still = [corners.clone(), stands.clone()];
         let bending = [corners, stands, holds];
-        let pipe = |vertex, sun: bool, buffers| {
+        let pipe = |vertex, fragment: Option<&str>, buffers| {
+            let sun = fragment.is_none();
             let draw = Draw {
                 module: &module,
                 groups: &[
@@ -250,7 +257,7 @@ impl Models {
                     &layout,
                 ],
                 vertex,
-                fragment: (!sun).then_some("solid_color"),
+                fragment,
                 buffers,
                 strip: false,
             };
@@ -259,14 +266,15 @@ impl Models {
         Self {
             pipes: [
                 [
-                    pipe("still", false, &still),
-                    pipe("still_sun", true, &still),
+                    pipe("still", Some("solid_color"), &still),
+                    pipe("still_sun", None, &still),
                 ],
                 [
-                    pipe("bending", false, &bending),
-                    pipe("bending_sun", true, &bending),
+                    pipe("bending", Some("solid_color"), &bending),
+                    pipe("bending_sun", None, &bending),
                 ],
             ],
+            town: pipe("still", Some("town_color"), &still),
             halve: halver.pipeline(d, TextureFormat::Rgba8UnormSrgb),
             halver,
             layout,
@@ -574,9 +582,14 @@ impl Models {
         pass.set_bind_group(1, &ground[0], &[]);
         pass.set_bind_group(2, &ground[1], &[]);
         pass.set_vertex_buffer(1, rows.slice(..));
-        for (pack, level, stands) in &crowd.draws {
+        for (pack, level, stands, windows) in &crowd.draws {
             let p = &self.packs[*pack];
-            pass.set_pipeline(&self.pipes[usize::from(p.holds.is_some())][usize::from(sun)]);
+            // A boat tips by the numbers that are a town's windows. The sun sees every town whole.
+            pass.set_pipeline(if *windows && !sun && p.holds.is_none() {
+                &self.town
+            } else {
+                &self.pipes[usize::from(p.holds.is_some())][usize::from(sun)]
+            });
             pass.set_bind_group(3, &p.group, &[]);
             pass.set_vertex_buffer(0, p.corners.slice(..));
             if let Some(holds) = &p.holds {

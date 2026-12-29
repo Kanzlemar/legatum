@@ -9,6 +9,7 @@ use super::packets::City;
 use super::plan::Place;
 use super::relief::smooth;
 use super::walls::Walls;
+use super::windows::Windows;
 use crate::geom;
 use crate::noise::rnd;
 use std::collections::BTreeMap;
@@ -319,6 +320,8 @@ struct Row {
     color: [u8; 4],
     /// How many times its true size it stands.
     size: f32,
+    /// The windows of its town, which it goes with (`windows::Windows::of`).
+    windows: [u16; 2],
 }
 
 pub struct Flags {
@@ -332,6 +335,7 @@ impl Flags {
     pub fn new(d: &Device, light: &BindGroupLayout) -> Self {
         let parts = [
             include_str!("light.wgsl"),
+            include_str!("windows.wgsl"),
             include_str!("wind.wgsl"),
             include_str!("flags.wgsl"),
         ];
@@ -344,7 +348,7 @@ impl Flags {
         let rows = VertexBufferLayout {
             array_stride: size_of::<Row>() as u64,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Float32],
+            attributes: &vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Float32, 3 => Uint16x2],
         };
         let color = wgpu::ColorTargetState {
             format: gpu::PICTURE,
@@ -401,7 +405,7 @@ impl Flags {
     }
 
     /// Set out the pennants in view, and say whether any of them moves with the clock. `near` is the page's pixels to a unit at a
-    /// place, and `down` how far the new houses of a town still are below theirs.
+    /// place, `down` how far the new houses of a town still are below theirs, and `windows` those its towers open.
     #[allow(clippy::too_many_arguments)]
     pub fn fly(
         &mut self,
@@ -412,6 +416,7 @@ impl Flags {
         sees: &impl Fn([f32; 3], f32) -> bool,
         near: impl Fn([f32; 3]) -> f32,
         down: impl Fn(u32) -> Option<f32>,
+        windows: &Windows,
     ) -> bool {
         let mut rows = vec![];
         for city in cities {
@@ -437,6 +442,7 @@ impl Flags {
                         shown,
                         color: [r, g, b, if live { 255 } else { 0 }],
                         size,
+                        windows: windows.of(city.tile),
                     });
                 }
             }
