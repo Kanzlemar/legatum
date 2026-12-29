@@ -1057,6 +1057,8 @@ export interface WarFront {
   enemy: TeamId; mine: Weariness; theirs: Weariness;
   /** Peace comes at the end of this turn, whoever signs. */
   ends_turn?: number;
+  /** That clock waits: a side holds its victory target. */
+  waits?: boolean;
   /** Occupied cities, then those the viewer may ask for. */
   cities?: ClaimView[];
   /** Teams that could unite against the viewer, and against the enemy. */
@@ -1065,7 +1067,7 @@ export interface WarFront {
 /** Limited wars (Beta): core `limited_wars::LimitedWarsView`. */
 export interface LimitedWarsView {
   conquests?: { team: TeamId; points: number }[];
-  /** Points at which the neighbors may unite, and the turns a conquest is remembered. */
+  /** Points at which the neighbours may unite, and the turns a conquest is remembered. */
   target: number; memory: number;
   wars?: WarFront[];
   /** Percent of the viewer's city Gold lost to weariness. */

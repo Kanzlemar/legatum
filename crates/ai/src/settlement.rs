@@ -145,7 +145,10 @@ impl Planner<'_> {
                 return false;
             }
         }
-        if o.front.ends_turn.is_none() && self.fatal(o, cities) {
+        // Never sign away survival, unless waiting out the deadline costs it too.
+        if self.fatal(o, cities)
+            && (o.front.ends_turn.is_none() || !self.fatal(o, &o.default_cities))
+        {
             return false;
         }
         self.terms_value(o, cities) + o.weariness / 5 >= self.terms_value(o, &o.default_cities)
@@ -253,8 +256,11 @@ impl Planner<'_> {
         }
         let o = self.outlook(&front, self.view().team);
         if s.claims.is_empty() {
-            return (o.weariness >= TIRED_AT && p.gold >= 0 && p.gold_per_turn >= 0)
-                .then(|| !self.settlement_vetoed(other));
+            let plain = p.gold == 0
+                && p.gold_per_turn == 0
+                && p.food_per_turn == 0
+                && p.resources.is_empty();
+            return (plain && o.weariness >= TIRED_AT).then(|| !self.settlement_vetoed(other));
         }
         Some(known && !self.settlement_vetoed(other) && self.accepts(&o, &cities))
     }

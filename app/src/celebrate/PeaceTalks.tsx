@@ -18,7 +18,7 @@ import './peaceTalks.css';
 import { DealTable } from './DealTable';
 import { AnswerTable, CallTable } from './AnswerTable';
 import { SettlementTable } from './SettlementTable';
-import { warFront } from '../limitedWars';
+import { settlementFront } from '../limitedWars';
 import { keepNameTogether } from '../ui/nameWrap';
 
 function focusables(root: HTMLElement): HTMLElement[] {
@@ -180,8 +180,8 @@ export function PeaceTalks() {
   if (screen.kind === 'deal') {
     const { team, offer, initialKind: kind, initialGold: gold, initialGpt: gpt, initialFood: food, initialResources: resources } = screen;
     const key = `${seat}:${team}:${offer?.id ?? ''}:${kind ?? ''}:${gold ?? 0}:${gpt ?? 0}:${food ?? 0}:${JSON.stringify(resources ?? [])}`;
-    // Limited wars: at War the deal is a Peace about cities.
-    const front = warFront(view, team);
+    // Limited wars: while a city is occupied, Peace is about cities.
+    const front = settlementFront(view, team, offer);
     if (front) return <SettlementTable key={key} view={view} front={front} offer={offer} close={closeManual} />;
     // With an offer of theirs open, a deal is an answer to it: any other terms replace it.
     return offer ? <AnswerTable key={key} view={view} offer={offer} asked={gold !== undefined ? { kind, gold, gpt, food, resources } : undefined} chain={false} close={closeManual} />

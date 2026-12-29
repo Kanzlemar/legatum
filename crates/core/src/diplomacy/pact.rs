@@ -76,6 +76,9 @@ pub struct PactView {
     /// Limited wars (Beta): the conquest points that made this team the target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conquest: Option<i32>,
+    /// The viewer's team knows a city of that conqueror within reach of its own: it may be next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub neighbour: bool,
     /// Why the viewer's team can't join (`None` when it may, or is a member).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_blocked: Option<String>,
@@ -112,6 +115,14 @@ pub struct PactPart {
 /// `scoring::NEAR_VICTORY_VP` of their target (or holding it), else the race leader once it
 /// leads the next living team by `PACT_LEAD` VP, counted on a 10-VP race. Ties have none.
 pub fn pact_target(state: &GameState) -> Option<TeamId> {
+    pact_target_with(state, state.diplomacy.as_ref().map(|d| &d.limited))
+}
+
+/// `pact_target` while the diplomacy record is out of the state (the turn boundary).
+fn pact_target_with(
+    state: &GameState,
+    limited: Option<&crate::limited_wars::LimitedWars>,
+) -> Option<TeamId> {
     let teams: Vec<(TeamId, u32, u32)> = state
         .teams()
         .into_iter()
@@ -142,7 +153,7 @@ pub fn pact_target(state: &GameState) -> Option<TeamId> {
     if let Some((t, _, _)) = near {
         return Some(*t);
     }
-    if let Some(t) = crate::limited_wars::conquest_target(state) {
+    if let Some(t) = crate::limited_wars::conquest_target_in(state, limited) {
         return Some(t);
     }
     // Scores in hundredths of a VP on a 10-VP race: targets are 10 per seat, so exact.
@@ -544,7 +555,9 @@ pub(crate) fn resolve(
         pact.members.retain(|m, _| after.team_alive(*m));
     }
     let dissolve = d.pact.as_ref().is_some_and(|p| {
-        p.members.is_empty() || !after.team_alive(p.target) || pact_target(after) != Some(p.target)
+        p.members.is_empty()
+            || !after.team_alive(p.target)
+            || pact_target_with(after, Some(&d.limited)) != Some(p.target)
     });
     if dissolve {
         let pact = d.pact.take().expect("checked above");
@@ -629,6 +642,7 @@ pub(crate) fn view_with_target(
             })
             .collect()
     };
+    let conquest = crate::limited_wars::conquest_target(state) == Some(pact.target);
     Some(PactView {
         target: pact.target,
         members: pact.members.keys().copied().collect(),
@@ -636,8 +650,8 @@ pub(crate) fn view_with_target(
         strength: strength_of(state, pact.target, standing.into_iter()),
         target_strength: team_army(state, pact.target),
         launch_percent: LAUNCH_PERCENT,
-        conquest: (crate::limited_wars::conquest_target(state) == Some(pact.target))
-            .then(|| crate::limited_wars::conquest_points(state, pact.target)),
+        conquest: conquest.then(|| crate::limited_wars::conquest_points(state, pact.target)),
+        neighbour: conquest && crate::limited_wars::within_reach(state, team, pact.target),
         join_blocked,
         parts,
     })

@@ -310,6 +310,7 @@ pub fn governing_seat(state: &GameState, city: &City) -> Option<CityId> {
         || city.province_seat
         || city.disposition != CityDisposition::Annexed
         || city.razing
+        || crate::limited_wars::is_occupied(state, city)
     {
         return None;
     }
@@ -411,6 +412,7 @@ pub fn on_feudalism_learned(state: &mut GameState, player: PlayerId, events: &mu
         .filter(|c| {
             !c.province_seat
                 && !c.razing
+                && !crate::limited_wars::is_occupied(state, c)
                 && c.resistance == 0
                 && c.disposition == CityDisposition::Annexed
                 && data::has_building(&c.buildings, BuildingKind::Roadworks)
@@ -467,6 +469,9 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
                         "{} needs {rw_name} to become a provincial Seat",
                         c.name
                     ));
+                }
+                if crate::limited_wars::is_occupied(state, c) {
+                    return Err(crate::limited_wars::occupied_refusal(&c.name));
                 }
                 if c.disposition != CityDisposition::Annexed {
                     return Err(format!(

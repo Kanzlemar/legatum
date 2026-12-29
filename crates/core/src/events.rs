@@ -579,10 +579,10 @@ pub enum Event {
     /// or because their occupier had no War with their owner.
     WarSettled {
         /// Cities that changed legal owner.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         ceded: Vec<crate::limited_wars::SettledCity>,
         /// Occupied cities that went home.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         returned: Vec<crate::limited_wars::SettledCity>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forced: bool,

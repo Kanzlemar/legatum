@@ -2662,15 +2662,25 @@ fn settled_line(
         }
         out
     };
+    let listed = |names: &[String]| match names {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    };
     let mut parts: Vec<String> = groups(ceded)
         .into_iter()
-        .map(|(to, names)| format!("{} now belongs to {}", names.join(", "), ctx.whom(to)))
+        .map(|(to, names)| {
+            let verb = if names.len() == 1 {
+                "belongs"
+            } else {
+                "belong"
+            };
+            format!("{} now {verb} to {}", listed(&names), ctx.whom(to))
+        })
         .collect();
-    parts.extend(
-        groups(returned)
-            .into_iter()
-            .map(|(to, names)| format!("{} goes back to {}", names.join(", "), ctx.whom(to))),
-    );
+    parts.extend(groups(returned).into_iter().map(|(to, names)| {
+        let verb = if names.len() == 1 { "goes" } else { "go" };
+        format!("{} {verb} back to {}", listed(&names), ctx.whom(to))
+    }));
     let won = ceded.iter().any(|r| ctx.mine(r.to)) || returned.iter().any(|r| ctx.mine(r.to));
     let lost =
         ceded.iter().any(|r| ctx.mine(r.legal)) || returned.iter().any(|r| ctx.mine(r.holder));

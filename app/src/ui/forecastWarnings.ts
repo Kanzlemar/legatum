@@ -58,7 +58,8 @@ export function occupationLockShort(view: PlayerView, mover: UnitView | undefine
 
 /** Rules 134: taking an empire's last city eliminates it, and its army turns barbarian rebel next to the city. Null when the owner keeps another city. */
 export function lastCityWarning(view: PlayerView, city: CityView | undefined): string | null {
-  if (!city || city.owner === view.me) return null;
+  // Limited wars: an occupied city is still its owner's, so only the Celts, who burn it, take a last one.
+  if (!city || city.owner === view.me || (view.diplomacy?.limited && (city.original_capital || view.players.find((p) => p.id === view.me)?.faction !== 'Celts'))) return null;
   const owner = view.players.find((p) => p.id === city.owner);
   if (!owner || owner.cities !== 1) return null;
   const fate = barbariansSpareMe(view) ? 'turns barbarian, but leaves the Celts alone' : 'turns barbarian and raids the cities taken from them';

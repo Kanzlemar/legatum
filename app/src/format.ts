@@ -1440,8 +1440,9 @@ function formatEventLine(e: Event, ctx: ReportContext): ReportLine {
         for (const r of rows) out.set(r.to, [...(out.get(r.to) ?? []), r.name]);
         return [...out];
       };
-      const parts = [...groups(e.ceded).map(([to, names]) => `${names.join(', ')} now belongs to ${whom(ctx, to)}`),
-        ...groups(e.returned).map(([to, names]) => `${names.join(', ')} goes back to ${whom(ctx, to)}`)];
+      const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+      const parts = [...groups(e.ceded).map(([to, names]) => `${listed(names)} now ${names.length === 1 ? 'belongs' : 'belong'} to ${whom(ctx, to)}`),
+        ...groups(e.returned).map(([to, names]) => `${listed(names)} ${names.length === 1 ? 'goes' : 'go'} back to ${whom(ctx, to)}`)];
       const all = [...e.ceded, ...e.returned];
       const won = all.some((r) => mine(r.to));
       const lost = e.ceded.some((r) => mine(r.legal)) || e.returned.some((r) => mine(r.holder));

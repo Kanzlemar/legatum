@@ -185,3 +185,47 @@ fn without_the_beta_no_settlement_is_offered() {
     assert_eq!(offered(&s, A), None);
     assert_eq!(offered(&s, B), None);
 }
+
+#[test]
+fn nobody_signs_its_last_city_away_when_waiting_saves_one() {
+    let World { mut s, b } = world(true);
+    for c in &b[..3] {
+        take(&mut s, *c, A);
+    }
+    s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 1;
+    let (mut s, _) = resolve_turn(&s, &Default::default());
+    assert!(
+        s.diplomacy.as_ref().unwrap().limited.tolls[0]
+            .countdown
+            .is_some()
+    );
+    // Taken after the announcement: it goes home if nobody signs.
+    take(&mut s, b[3], A);
+    let offer = Order::ProposeSettlement {
+        to: TeamId(1),
+        cities: b.clone(),
+    };
+    let (s, _) = resolve_turn(&s, &[(A, vec![offer])].into());
+    let id = s.diplomacy.as_ref().unwrap().proposals[0].id;
+    for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+        let signed = brain(&s, B, level)
+            .orders(&player_view(&s, B))
+            .iter()
+            .any(|o| {
+                matches!(o, Order::RespondToProposal { proposal, accept: true, .. } if *proposal == id)
+            });
+        assert!(!signed, "{level:?} signed away its survival");
+    }
+}
+
+#[test]
+fn a_peace_that_asks_for_food_is_priced_as_any_deal() {
+    let World { mut s, .. } = world(true);
+    s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 15;
+    let mut offer = limited_wars::draft_offer(&s, A, TeamId(1), &[]).unwrap();
+    let hard =
+        |offer: &_| brain(&s, B, AiDifficulty::Hard).would_settle(&player_view(&s, B), offer);
+    assert_eq!(hard(&offer), Some(true), "a tired side signs a plain Peace");
+    offer.food_per_turn = -4;
+    assert_eq!(hard(&offer), None, "the ordinary deal scoring answers it");
+}

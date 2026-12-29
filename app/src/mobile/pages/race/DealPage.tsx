@@ -22,7 +22,7 @@ import type { Faction, PeaceProposal, PlayerView, Resource, ResourceTerm, TeamId
 import { Icon } from '../../../ui/index';
 import { PageNav, Portrait, TreatyMark } from './parts';
 import { SettlementPage } from './SettlementPage';
-import { warFront } from '../../../limitedWars';
+import { settlementFront } from '../../../limitedWars';
 
 /** What would it take? and Use their price put Offer deal under the finger that tapped them: it ignores taps for this long after. */
 const SWAP_GUARD_MS = 400;
@@ -35,9 +35,9 @@ type DealPageProps = {
   /** Their open offer to you: the page opens on its terms, and sending changed ones is a counter-offer that ends it. */
   offer?: PeaceProposal; onClose: (sent: boolean) => void;
 };
-/** Limited wars: at War the deal is a Peace about cities, on its own page. */
+/** Limited wars: while a city is occupied, Peace is about cities, on its own page. */
 export function DealPage(props: DealPageProps) {
-  const front = warFront(props.view, props.team);
+  const front = settlementFront(props.view, props.team, props.offer);
   return front ? <SettlementPage view={props.view} front={front} offer={props.offer} onClose={props.onClose} /> : <TermsPage {...props} />;
 }
 

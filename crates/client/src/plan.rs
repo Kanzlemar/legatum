@@ -5602,13 +5602,18 @@ fn raze_forecast_single_pass(
                 {
                     continue;
                 }
+                let own_people = || {
+                    sim_cities
+                        .values()
+                        .filter(|s| s.view.occupied_from.is_none())
+                        .map(|s| (s.view.id, s.population))
+                };
                 let spare_pop =
-                    goals::spare_population_from(sim_cities.values().map(|s| s.population));
+                    goals::spare_population_from(own_people().map(|(_, population)| population));
                 if spare_pop < goals::AZTEC_NEW_FIRE_POPULATION {
                     continue;
                 }
-                let plan =
-                    goals::swarm_plan_from(sim_cities.values().map(|s| (s.view.id, s.population)));
+                let plan = goals::swarm_plan_from(own_people());
                 for (cid, lost) in plan {
                     if let Some(sim) = sim_cities.get_mut(&cid) {
                         sim.population -= lost;

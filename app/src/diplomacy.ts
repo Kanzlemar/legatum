@@ -37,6 +37,7 @@ export function diplomaticTeams(event: Event): TeamId[] {
   if ('call' in event) return [event.call.ally, event.call.team];
   switch (event.type) {
     case 'TreatyEnded':
+    case 'WarWearied':
     case 'BordersOpened':
     case 'BordersClosed': return [event.a, event.b];
     case 'TreatyBreached': return [event.by, event.with];

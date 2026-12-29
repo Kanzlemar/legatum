@@ -388,9 +388,16 @@ pub fn spare_population_from(populations: impl IntoIterator<Item = i32>) -> i32 
     populations.into_iter().map(|pop| (pop - 1).max(0)).sum()
 }
 
+/// `p`'s cities but the ones it only occupies (Limited wars): their people aren't its to spend.
+fn own_cities(state: &GameState, p: PlayerId) -> impl Iterator<Item = &crate::state::City> {
+    state
+        .cities_of(p)
+        .filter(|c| !crate::limited_wars::is_occupied(state, c))
+}
+
 /// Population the empire can offer: every city keeps at least 1.
 pub fn spare_population(state: &GameState, p: PlayerId) -> i32 {
-    spare_population_from(state.cities_of(p).map(|c| c.population))
+    spare_population_from(own_cities(state, p).map(|c| c.population))
 }
 
 /// Russia, Scorched Earth: `(standing owned improvements, total owned improvements including
@@ -450,7 +457,7 @@ pub fn swarm_plan_from(cities: impl IntoIterator<Item = (CityId, i32)>) -> Vec<(
 /// that much (the action is then invalid). Validation, the view's preview and resolution all
 /// read this.
 pub fn swarm_plan(state: &GameState, p: PlayerId) -> Vec<(CityId, i32)> {
-    swarm_plan_from(state.cities_of(p).map(|c| (c.id, c.population)))
+    swarm_plan_from(own_cities(state, p).map(|c| (c.id, c.population)))
 }
 
 /// Cities of `p` with a Ruhr Foundry standing, including cities in resistance.

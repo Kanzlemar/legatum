@@ -268,6 +268,7 @@ fn joining_offers_an_alliance_to_its_enemies_and_pledges_to_the_pact() {
     );
     v.diplomacy.pact = Some(PactView {
         conquest: None,
+        neighbour: false,
         target: TeamId(1),
         members: vec![TeamId(2)],
         launched: None,
@@ -294,6 +295,7 @@ fn joining_offers_an_alliance_to_its_enemies_and_pledges_to_the_pact() {
     strangers.diplomacy.relations.clear();
     let pact = PactView {
         conquest: None,
+        neighbour: false,
         members: vec![TeamId(1), TeamId(2), strangers.team],
         ..strangers.diplomacy.pact.clone().unwrap()
     };

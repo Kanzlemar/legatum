@@ -3799,7 +3799,8 @@ pub(crate) fn wonder_building_allowed_at_era(
     starting: bool,
     era: u8,
 ) -> bool {
-    if crate::provinces::is_occupied_outpost(state, city)
+    if crate::limited_wars::is_occupied(state, city)
+        || crate::provinces::is_occupied_outpost(state, city)
         || crate::provinces::is_pending_disposition(state, city)
     {
         return false;

@@ -1616,6 +1616,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
                 .is_none_or(|prev| state.team_of(captor) != state.team_of(prev)))
         .then_some(c.owner)
     });
+    let spared = limited && !crate::limited_wars::first_storm(state, city, captor);
     let Some(c) = state.cities.get_mut(&city) else {
         return;
     };
@@ -1665,7 +1666,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     c.auto_queued = None;
     // A captured city loses half its population (rounded down, never below 1); one coming home
     // to its founder keeps it all, and in a limited war only the first capture costs it.
-    if c.founder != captor && !occupied_before {
+    if c.founder != captor && !occupied_before && !spared {
         c.population = (c.population / 2).max(1);
     }
     c.food_stored = 0;

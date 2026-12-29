@@ -2,9 +2,9 @@
 import { useEffect } from 'react';
 import { dealName, dealSubject } from '../../../dealDraft';
 import { feel } from '../../../feel';
-import { useSettlementDraft } from '../../../limitedWars';
+import { useSettlementDraft } from '../../../settlementDraft';
 import type { PeaceProposal, PlayerView, WarFront } from '../../../types';
-import { settlementVerdict, SettlementTerms } from '../../../ui/SettlementTerms';
+import { settlementVerdict, SettlementTerms } from '../../shared';
 import { PageNav } from './parts';
 
 export function SettlementPage({ view, front, offer, onClose }: { view: PlayerView; front: WarFront; offer?: PeaceProposal; onClose(sent: boolean): void }) {

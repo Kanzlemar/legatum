@@ -636,7 +636,7 @@ impl Planner<'_> {
         if pact.conquest.is_some()
             && !pact.members.contains(&v.team)
             && pact.join_blocked.is_none()
-            && self.helper_reach_percent(v.team, pact.target) > 0
+            && pact.neighbour
         {
             return Some(Order::Coalition {
                 against: pact.target,

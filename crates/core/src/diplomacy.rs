@@ -3227,9 +3227,9 @@ fn resolve_boundary_pass(
                     food_per_turn: 0,
                     resources: Vec::new(),
                 },
-                cities,
+                Some(cities),
             ),
-            order => (order, Vec::new()),
+            order => (order, None),
         };
         match order {
             Order::BreakTreaty {
@@ -3607,17 +3607,21 @@ fn resolve_boundary_pass(
                     }
                 }
                 // Only a counter-offer that stands ends theirs, and it is not a refusal: no cooldown.
-                if let Some(i) = d.proposals.iter().position(|p| Some(p.id) == countered) {
-                    let p = d.proposals.remove(i);
-                    events.push(Event::ProposalInvalidated {
-                        proposal: proposal_for_event(&d, p),
-                        effective_turn,
-                        reason: COUNTERED.into(),
-                    });
-                }
                 let settlement = if kind == TreatyKind::Peace && crate::limited_wars::enabled(after)
                 {
-                    match crate::limited_wars::terms(after, player, other, &demanded) {
+                    let cities = demanded.as_deref().unwrap_or_default();
+                    let now = crate::limited_wars::terms(after, player, other, cities);
+                    // A named settlement was planned on the map as it stood.
+                    let moved = demanded.is_some()
+                        && now != crate::limited_wars::terms(before, player, other, cities);
+                    match now {
+                        _ if moved => {
+                            events.push(Event::OrderFailed {
+                                player,
+                                reason: crate::limited_wars::WAR_MOVED_ON.into(),
+                            });
+                            continue;
+                        }
                         Ok(s) if commercial && !s.claims.is_empty() => {
                             events.push(Event::OrderFailed {
                                 player,
@@ -3634,6 +3638,14 @@ fn resolve_boundary_pass(
                 } else {
                     None
                 };
+                if let Some(i) = d.proposals.iter().position(|p| Some(p.id) == countered) {
+                    let p = d.proposals.remove(i);
+                    events.push(Event::ProposalInvalidated {
+                        proposal: proposal_for_event(&d, p),
+                        effective_turn,
+                        reason: COUNTERED.into(),
+                    });
+                }
                 d.next_proposal_id += 1;
                 let p = PeaceProposal {
                     settlement,

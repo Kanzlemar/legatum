@@ -1,7 +1,8 @@
 // Limited wars (Beta): the cities a Peace settles, as the peace table's body. One component for the desktop plate
 // (celebrate/SettlementTable.tsx) and the phone page (mobile/pages/race/SettlementPage.tsx), which frame it.
 import { useState } from 'react';
-import { backlashText, noDealText, wearinessParts, type SettlementDraft } from '../limitedWars';
+import { backlashText, noDealText, wearinessParts } from '../limitedWars';
+import type { SettlementDraft } from '../settlementDraft';
 import type { CityId, ClaimView, PlayerView, Weariness } from '../types';
 import { Icon } from './bits';
 import './settlementTerms.css';
@@ -36,7 +37,7 @@ export function SettlementTerms({ view, draft: d, name }: { view: PlayerView; dr
       <ul>{d.held.map((c) => <Row key={c.city} c={c} on={on(c)} keep="Keep" back="Give back" note={points(c)} toggle={d.toggle} />)}</ul></section>}
     {d.lost.length > 0 && <section aria-label="Cities they occupy"><h3>They occupy</h3>
       <ul>{d.lost.map((c) => <Row key={c.city} c={c} on={on(c)} keep="Let them keep" back="Get back" note={points(c)} toggle={d.toggle} />)}</ul></section>}
-    {d.held.length + d.lost.length === 0 && <p className="st-note">Neither side occupies a city: Peace changes no borders.</p>}
+    {d.held.length + d.lost.length === 0 && <p className="st-note">{d.cities.length === 0 ? 'Neither side occupies a city: Peace changes no borders.' : 'Neither side occupies a city.'}</p>}
     {d.others.length > 0 && <section aria-label="Cities you may ask for">
       {more ? <><h3>Ask for more</h3>
         <p className="st-note">Your army doesn’t hold these. Each counts as 2 conquests.</p>
@@ -46,14 +47,16 @@ export function SettlementTerms({ view, draft: d, name }: { view: PlayerView; dr
     {d.backlash.map((b) => <p key={b.team} className={`st-backlash${b.after >= b.target ? ' hot' : ''}`} data-testid="settle-backlash"><Icon name="ui-alert" size={13} />{backlashText(view, b)}</p>)}
     <section aria-label="War weariness"><h3>War weariness</h3>
       <Tired who="You" w={d.front.mine} /><Tired who={name} w={d.front.theirs} />
-      <p className="st-note" data-testid="settle-no-deal">{noDealText(d.front)}</p></section>
+      <p className="st-note" data-testid="settle-no-deal">{noDealText(view, d.front)}</p></section>
   </div>;
 }
+
+const lowerThe = (name: string) => name.replace(/^The /, 'the ');
 
 /** Their answer to the cities on the table: an AI empire's is live, a player's is their own. */
 export function settlementVerdict(d: SettlementDraft, they: string): { tone: 'yes' | 'no' | 'muted'; text: string } | null {
   if (d.unchanged) return null;
   return d.answer === 'yes' ? { tone: 'yes', text: `${they} would sign this now.` }
     : d.answer === 'no' ? { tone: 'no', text: `${they} won’t sign this now.` }
-      : d.answer === 'human' ? { tone: 'muted', text: `${they} answer for themselves: a player leads them.` } : null;
+      : d.answer === 'human' ? { tone: 'muted', text: `A player leads ${lowerThe(they)}: they answer for themselves.` } : null;
 }

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { backlash, backlashText, limitedWarLines, noDealText, occupiedLine, settlementTerms } from './limitedWars';
+import { formatEvent } from './format';
+import { backlash, backlashText, limitedWarLines, noDealText, occupiedLine, settlementFront, settlementTerms } from './limitedWars';
 import type { ClaimView, PlayerView, WarFront } from './types';
 
 const claim = (city: number, legal: number, holder: number, points = 1): ClaimView => ({ city, name: `City ${city}`, legal, holder, points, kept: legal !== holder }) as ClaimView;
@@ -25,10 +26,10 @@ it('counts only the cities each side would gain as its conquests', () => {
   expect(backlash(v, front(v), [12]).map((b) => [b.team, b.after])).toEqual([[1, 1]]);
 });
 
-it('says when greed would unite the neighbors', () => {
+it('says when greed would unite the neighbours', () => {
   const v = world();
-  expect(backlashText(v, backlash(v, front(v), [10])[0]!)).toBe('Your conquests: 0 → 1. Neighbors may unite against you at 3.');
-  expect(backlashText(v, backlash(v, front(v), [10, 11])[0]!)).toMatch(/^Your conquests: 0 → 3\. Neighbors may unite against you: .+\.$/);
+  expect(backlashText(v, backlash(v, front(v), [10])[0]!)).toBe('Your conquests: 0 → 1. Neighbours may unite against you at 3.');
+  expect(backlashText(v, backlash(v, front(v), [10, 11])[0]!)).toMatch(/^Your conquests: 0 → 3\. Neighbours may unite against you: .+\.$/);
   const alone = world({ joiners: [] });
   expect(backlashText(alone, backlash(alone, front(alone), [10, 11])[0]!)).toContain('none can reach you');
 });
@@ -42,9 +43,41 @@ it('reads an offer as what you keep, give back and lose', () => {
 
 it('explains weariness, the deadline and whose city it is', () => {
   const v = world();
-  expect(limitedWarLines(v, 1)[0]).toBe('War weariness: you 40, they 58 of 100. It costs you 20% of your cities’ Gold.');
-  expect(noDealText(front(v))).toContain('(now 58)');
-  expect(noDealText({ ...front(v), ends_turn: 42 })).toContain('at the end of turn 42, signed or not');
+  expect(limitedWarLines(v, 1)[0]).toBe('War weariness: you 40, they 58 of 100. Your wars cost 20% of your cities’ Gold.');
+  expect(noDealText(v, front(v))).toContain('(now 58)');
+  expect(noDealText(v, { ...front(v), ends_turn: 42 })).toContain('at the end of turn 42.');
   expect(occupiedLine(v, { owner: 1, occupied_from: 0 } as never)).toContain('belongs to you');
   expect(limitedWarLines({ ...v, diplomacy: { ...v.diplomacy, limited: undefined } } as PlayerView, 1)).toEqual([]);
+});
+
+it('counts a city they only ask for, even when no city is occupied', () => {
+  const v = world();
+  const lines = settlementTerms(v, { from: 1, to: 0, proposer: 1, settlement: { cities: [20], claims: [{ city: 20, legal: 0, holder: 0 }] } } as never).map((l) => l.text);
+  expect(lines[0]).toBe('You also give up A city.');
+  expect(lines[1]).toMatch(/conquests: 0 → 2\./);
+});
+
+it('says who keeps what when the clock runs out, and when it waits', () => {
+  const v = world(), f = front(v);
+  const cities = f.cities!.map((c) => ({ ...c, kept: c.city === 10 || c.city === 12 }));
+  expect(noDealText(v, { ...f, ends_turn: 42, cities })).toBe('Peace comes at the end of turn 42. You keep City 10. They keep City 12. City 11 goes back to its owner.');
+  expect(noDealText(v, { ...f, ends_turn: 42, cities: [] })).toBe('Peace comes at the end of turn 42. No city changes hands.');
+  expect(noDealText(v, { ...f, ends_turn: 42, waits: true })).toContain('victory target');
+});
+
+it('settles cities only while one is occupied, so Gold and Food can still buy an ordinary Peace', () => {
+  const v = world(), free = world({ cities: [claim(13, 1, 1, 2)] });
+  const deals = (x: PlayerView) => ({ ...x, diplomacy: { ...x.diplomacy, deals: true } }) as PlayerView;
+  expect(settlementFront(deals(v), 1)).toBeDefined();
+  expect(settlementFront(deals(free), 1)).toBeUndefined();
+  expect(settlementFront(free, 1)).toBeDefined();
+  expect(settlementFront(deals(free), 1, { settlement: { cities: [13], claims: [claim(13, 1, 1, 2)] } })).toBeDefined();
+});
+
+// The JSON core sends (`Event::WarSettled`): both lists always, `forced` only when true.
+it('reports what a Peace settled, whichever list is empty', () => {
+  const ctx = { me: 0, team: [0], playerName: (id: number) => `AI ${id}`, unitKind: () => null, cityName: () => 'Cologne', cityPos: () => null } as never;
+  const row = { city: 10, name: 'Cologne', legal: 1, holder: 0, to: 1 };
+  expect(formatEvent({ type: 'WarSettled', ceded: [], returned: [row] } as never, ctx)?.text).toContain('Cologne');
+  expect(formatEvent({ type: 'WarSettled', ceded: [{ ...row, to: 0 }], returned: [], forced: true } as never, ctx)?.text).toContain('Cologne');
 });

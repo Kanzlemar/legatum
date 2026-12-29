@@ -388,7 +388,7 @@ fn celts_demand_nothing_and_mongols_pull_the_walls_down() {
             cities: vec![w.b[1]],
         },
     );
-    assert!(why.contains("Celts"), "{why}");
+    assert!(why.contains("sack"), "{why}");
     let mut w = world_with(true, [Faction::Mongols, Faction::Germany, Faction::Athens]);
     let asked = w.b[1];
     let c = w.s.cities.get_mut(&asked).unwrap();
@@ -679,4 +679,314 @@ fn a_beta_state_survives_a_save() {
     assert_eq!((held.legal, held.holder), (B, A));
     let back: GameState = serde_json::from_str(&serde_json::to_string(&w.s).unwrap()).unwrap();
     assert_eq!(back.diplomacy, w.s.diplomacy);
+}
+
+#[test]
+fn an_occupied_city_view_offers_nothing_to_build() {
+    let mut w = world();
+    let techs = crate::types::TechId::ALL;
+    w.s.player_mut(A).techs.extend(techs.iter().copied());
+    take(&mut w.s, w.b[1], A);
+    let v = player_view(&w.s, A);
+    let c = v.cities.iter().find(|c| c.id == w.b[1]).unwrap();
+    assert!(c.detail.as_ref().unwrap().options.is_empty());
+}
+
+/// A has just annexed enough to unite its neighbours; C stands close with an army.
+fn conqueror() -> World {
+    let mut w = world();
+    add_city(&mut w.s, C, Hex::from_offset(8, 14), 4);
+    let team = w.s.team_of(A);
+    let turn = w.s.turn;
+    w.s.diplomacy
+        .as_mut()
+        .unwrap()
+        .limited
+        .conquests
+        .push(Conquest {
+            team,
+            turn,
+            points: 3,
+        });
+    w
+}
+
+#[test]
+fn a_pact_against_a_conqueror_stands_until_it_launches() {
+    let w = conqueror();
+    let (ta, tb, tc) = (w.s.team_of(A), w.s.team_of(B), w.s.team_of(C));
+    let pledge = |join| Order::Coalition { against: ta, join };
+    let (s, events) = turn(&w.s, &[(C, pledge(true))]);
+    let pact = |s: &GameState| s.diplomacy.as_ref().unwrap().pact.clone();
+    assert!(
+        pact(&s).is_some_and(|p| p.members.contains_key(&tc)),
+        "{events:?}"
+    );
+    let (mut s, _) = turn(&s, &[(B, pledge(true))]);
+    let p = pact(&s).expect("still standing");
+    assert!(p.members.contains_key(&tb) && p.members.contains_key(&tc));
+    for x in 0..6 {
+        spawn_unit(&mut s, C, UnitKind::Tank, Hex::from_offset(24 + x, 20));
+    }
+    let (s, _) = turn(&s, &[]);
+    assert!(pact(&s).unwrap().launched.is_some());
+    assert!(at_war(&s, A, C));
+}
+
+#[test]
+fn only_a_neighbour_that_knows_the_conqueror_is_called_one() {
+    let mut w = conqueror();
+    let ta = w.s.team_of(A);
+    let near = |s: &GameState| {
+        player_view(s, C)
+            .diplomacy
+            .pact
+            .clone()
+            .is_some_and(|p| p.target == ta && p.neighbour)
+    };
+    assert!(near(&w.s));
+    let tiles = w.s.map.tiles.len();
+    w.s.player_mut(C).explored = crate::bitset::BitSet::new(tiles);
+    w.s.player_mut(C).tile_memory.clear();
+    assert!(!near(&w.s), "it knows none of A's cities");
+}
+
+#[test]
+fn a_fallen_enemy_stops_the_weariness() {
+    let mut w = world();
+    war(&mut w.s, B, C);
+    w.s.turn = 20;
+    for (a, b) in [(A, B), (B, C)] {
+        toll(&mut w.s, a, b).since = 1;
+    }
+    for c in w.b.clone() {
+        take(&mut w.s, c, A);
+    }
+    assert!(limited_wars::highest_weariness(&w.s, C) > 0);
+    let (s, _) = settle(&w.s, A, B, &w.b);
+    assert!(!s.player(B).alive);
+    assert_eq!(limited_wars::highest_weariness(&s, C), 0);
+    assert!(s.diplomacy.as_ref().unwrap().limited.tolls.is_empty());
+}
+
+#[test]
+fn a_war_counts_the_losses_of_the_turn_it_is_declared() {
+    let mut w = world();
+    let (ta, tc) = (w.s.team_of(A), w.s.team_of(C));
+    let at = Hex::from_offset(9, 9);
+    let near = at.neighbors()[0];
+    let tank = spawn_unit(&mut w.s, A, UnitKind::Tank, at);
+    spawn_unit(&mut w.s, C, UnitKind::Spearman, near);
+    let (s, _) = turn(
+        &w.s,
+        &[
+            (
+                A,
+                Order::DeclareWar {
+                    against: tc,
+                    breach: false,
+                },
+            ),
+            (
+                A,
+                Order::MoveUnit {
+                    unit: tank,
+                    to: near,
+                },
+            ),
+        ],
+    );
+    let d = s.diplomacy.as_ref().unwrap();
+    let t = d
+        .limited
+        .tolls
+        .iter()
+        .find(|t| (t.a, t.b) == pair(ta, tc))
+        .unwrap();
+    assert_eq!(t.units_lost, [0, 1]);
+}
+
+#[test]
+fn an_offer_whose_maker_has_fallen_limits_nothing() {
+    let mut setup_world = world();
+    let w = &mut setup_world;
+    let (ta, tb) = (w.s.team_of(A), w.s.team_of(B));
+    take(&mut w.s, w.b[1], A);
+    w.s.turn = 40;
+    toll(&mut w.s, A, B).since = 1;
+    let (s, _) = turn(&w.s, &[]);
+    let give_all = Order::ProposeSettlement {
+        to: tb,
+        cities: Vec::new(),
+    };
+    let (mut s, _) = turn(&s, &[(A, give_all)]);
+    let kept = |s: &GameState| {
+        player_view(s, A)
+            .diplomacy
+            .limited
+            .as_ref()
+            .unwrap()
+            .wars
+            .iter()
+            .find(|f| f.enemy == tb)
+            .unwrap()
+            .cities
+            .iter()
+            .any(|c| c.kept)
+    };
+    assert!(!kept(&s), "the forecast reads the open offer");
+    // The proposer falls while its teammate holds the city: the offer can no longer be signed.
+    s.player_mut(C).team = ta;
+    s.cities.get_mut(&w.b[1]).unwrap().owner = C;
+    for t in &mut s.diplomacy.as_mut().unwrap().limited.tolls {
+        for c in &mut t.countdown.as_mut().unwrap().held {
+            c.holder = C;
+        }
+    }
+    for p in &mut s.diplomacy.as_mut().unwrap().proposals {
+        for c in &mut p.settlement.as_mut().unwrap().claims {
+            c.holder = C;
+        }
+    }
+    s.player_mut(A).alive = false;
+    let before = s.clone();
+    limited_wars::settle(&before, &mut s, &mut Vec::new());
+    let c = &s.cities[&w.b[1]];
+    assert_eq!((c.owner, c.occupied_from), (C, None));
+}
+
+#[test]
+fn a_named_settlement_lapses_when_the_city_is_freed_the_same_turn() {
+    let mut w = world();
+    let town = w.b[1];
+    take(&mut w.s, town, A);
+    w.s.units.clear();
+    w.s.cities.get_mut(&town).unwrap().hp = 0;
+    let pos = w.s.cities[&town].pos;
+    let freer = spawn_unit(&mut w.s, B, UnitKind::Spearman, pos.neighbors()[0]);
+    let to = w.s.team_of(B);
+    let (s, events) = turn(
+        &w.s,
+        &[
+            (
+                A,
+                Order::ProposeSettlement {
+                    to,
+                    cities: vec![town],
+                },
+            ),
+            (
+                B,
+                Order::MoveUnit {
+                    unit: freer,
+                    to: pos,
+                },
+            ),
+        ],
+    );
+    assert_eq!(
+        (s.cities[&town].owner, s.cities[&town].occupied_from),
+        (B, None)
+    );
+    assert!(s.diplomacy.as_ref().unwrap().proposals.is_empty());
+    assert!(events.iter().any(|e| matches!(e,
+        Event::OrderFailed { reason, .. } if reason == limited_wars::WAR_MOVED_ON)));
+}
+
+#[test]
+fn the_clock_runs_after_a_won_game_goes_on() {
+    let mut w = world();
+    let team = w.s.team_of(A);
+    w.s.turn = 40;
+    toll(&mut w.s, A, B).since = 1;
+    w.s.vp_holds.insert(team, 1);
+    let counting = |s: &GameState| {
+        let mut after = s.clone();
+        limited_wars::settle(s, &mut after, &mut Vec::new());
+        after.diplomacy.unwrap().limited.tolls[0]
+            .countdown
+            .is_some()
+    };
+    assert!(!counting(&w.s));
+    w.s.continued_after_victory = true;
+    assert!(counting(&w.s));
+}
+
+#[test]
+fn the_announcement_reopens_the_talks() {
+    let w = world();
+    let (ta, tb) = (w.s.team_of(A), w.s.team_of(B));
+    let (s, _) = turn(
+        &w.s,
+        &[(
+            A,
+            Order::ProposeSettlement {
+                to: tb,
+                cities: Vec::new(),
+            },
+        )],
+    );
+    let (mut s, _) = turn(&s, &[(B, answer(&s, false))]);
+    let closed = |s: &GameState| {
+        s.diplomacy
+            .as_ref()
+            .unwrap()
+            .peace_cooldowns
+            .iter()
+            .any(|c| pair(c.from, c.to) == pair(ta, tb))
+    };
+    assert!(closed(&s));
+    s.turn = 40;
+    toll(&mut s, A, B).since = 1;
+    let (s, _) = turn(&s, &[]);
+    assert!(!closed(&s));
+}
+
+#[test]
+fn an_occupied_city_gives_no_people_to_the_new_fire() {
+    let mut w = world_with(true, [Faction::Aztecs, Faction::Germany, Faction::Athens]);
+    for c in w.a.clone() {
+        w.s.cities.get_mut(&c).unwrap().population = 15;
+    }
+    let spare = crate::goals::spare_population(&w.s, A);
+    take(&mut w.s, w.b[1], A);
+    assert_eq!(crate::goals::spare_population(&w.s, A), spare);
+    let plan = crate::goals::swarm_plan(&w.s, A);
+    assert!(plan.iter().all(|(c, _)| *c != w.b[1]));
+}
+
+#[test]
+fn an_occupied_city_seats_no_province() {
+    let mut w = world();
+    w.s.setup.rule_experiments.provinces = true;
+    let town = w.b[1];
+    take(&mut w.s, town, A);
+    for t in [TechId::Engineering, TechId::Feudalism] {
+        w.s.player_mut(A).techs.insert(t);
+    }
+    let c = w.s.cities.get_mut(&town).unwrap();
+    c.buildings.insert(BuildingKind::Roadworks);
+    c.resistance = 0;
+    let why = refused(
+        &w.s,
+        A,
+        Order::SetProvinceSeat {
+            city: town,
+            active: true,
+        },
+    );
+    assert!(why.contains("occupied"), "{why}");
+}
+
+#[test]
+fn a_city_changing_hands_again_in_one_war_is_halved_once() {
+    let mut w = world();
+    let town = w.b[1];
+    for by in [A, B, A] {
+        w.s.units.clear();
+        take(&mut w.s, town, by);
+        assert_eq!(w.s.cities[&town].population, 3);
+    }
+    let (s, _) = settle(&w.s, A, B, &[]);
+    assert!(s.diplomacy.as_ref().unwrap().limited.stormed.is_empty());
 }
