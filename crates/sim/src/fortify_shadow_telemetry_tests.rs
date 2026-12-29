@@ -5,8 +5,7 @@ use legatum_core::missions::{Deed, MissionRecord, Slot};
 use legatum_core::objectives::EraRecord;
 use legatum_core::state::Tile;
 use legatum_core::{
-    AiDifficulty, BuildingKind, CityId, Faction, GameSetup, GameState, Hex, Order, PlayerId,
-    TechId, Terrain,
+    AiDifficulty, BuildingKind, CityId, Faction, GameState, Hex, Order, PlayerId, TechId, Terrain,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,29 +95,45 @@ fn classify_mission_diff_is_mutually_exclusive_and_order_insensitive() {
     assert!(diff.stop_changed && diff.start_changed);
 }
 
-/// Build a minimal valid two-player `GameState` with Athens (P0) and a surviving rival (P1),
-/// missions + deals + industry enabled, era unlocked through Industrial, and two Athens cities:
-/// - Constantinople (no walls, high production via Workshop + Factory + Hills)
-/// - Thessalonica (`walls_level = 1, walls_upgrades = 2` -> 3/4 Fortify, lower production)
+/// Build a synthetic 6-player random-all-factions `GameState` from the original public #3894
+/// repro seed `1531071` (`players = 6`, `factions = None`, `random_all_factions = true`,
+/// `include_faction = None`, no player replacement), where Athens naturally sits at seat 4, with
+/// missions + deals + Industry enabled and era unlocked through World War Age (era 7):
+/// - Constantinople (no walls, high production via Mill + Workshop + Hills)
+/// - Thessalonica (`walls_level = 1, walls_upgrades = 2` -> 3/4 Fortify, moderate production)
+/// - All five naturally drawn rival seats alive with one capital each well away from Athens.
 fn athens_fortify3_state(
     athens_turn: u32,
     raid_active_since: Option<u32>,
     second_active_since: Option<u32>,
-    keep_other_chapter5_open: bool,
-) -> (GameState, Slot, CityId, CityId) {
-    let mut setup = GameSetup::all_ai(1531071);
-    setup.width = 24;
-    setup.height = 14;
-    setup.players.truncate(2);
-    setup.players[0].faction = Faction::Athens;
-    setup.players[0].difficulty = AiDifficulty::Hard;
-    setup.players[1].faction = Faction::Rome;
-    setup.players[1].difficulty = AiDifficulty::Hard;
-    setup.rule_experiments.missions = true;
-    setup.rule_experiments.industry = true;
-    setup.deals = true;
-    setup.barbarians = false;
-    setup.turn_limit = None;
+    keep_other_chapter6_open: bool,
+) -> (GameState, PlayerId, Slot, CityId, CityId) {
+    let mut opts = crate::runner::RunOpts::default();
+    opts.lobby.players = 6;
+    opts.lobby.factions = None;
+    opts.lobby.random_all_factions = true;
+    opts.lobby.include_faction = None;
+    opts.rule_experiments.missions = true;
+    opts.rule_experiments.industry = true;
+    opts.deals = true;
+    opts.barbarians = false;
+    opts.tuning.difficulty = Some(AiDifficulty::Hard);
+    opts.turn_limit = None;
+
+    let setup = crate::runner::setup_for(1531071, &opts);
+    assert_eq!(setup.players.len(), 6);
+    let distinct: BTreeSet<Faction> = setup.players.iter().map(|p| p.faction).collect();
+    assert_eq!(
+        distinct.len(),
+        6,
+        "seed 1531071 must draw 6 distinct full-roster factions"
+    );
+    let athens = PlayerId(4);
+    assert_eq!(
+        setup.players[usize::from(athens.0)].faction,
+        Faction::Athens,
+        "seed 1531071 naturally seats Athens at seat 4 per #3894"
+    );
 
     let mut state = legatum_core::new_game(&setup);
     let city_template = state
@@ -165,13 +180,10 @@ fn athens_fortify3_state(
         p.gold = 900;
     }
 
-    let p0 = PlayerId(0);
-    let p1 = PlayerId(1);
     // Distant(5) requires >= 5 hexes from home capital Athens.
     let pos_athens = Hex::from_offset(2, 6);
     let pos_const = Hex::from_offset(8, 6);
     let pos_thess = Hex::from_offset(13, 6);
-    let pos_rome = Hex::from_offset(19, 6);
 
     let add_city = |st: &mut GameState,
                     id: CityId,
@@ -210,7 +222,6 @@ fn athens_fortify3_state(
     let cid_athens = CityId(1);
     let cid_const = CityId(2);
     let cid_thess = CityId(3);
-    let cid_rome = CityId(4);
 
     legatum_core::roads::connect(&mut state.map, pos_const, &[pos_athens, pos_thess]);
     legatum_core::roads::connect(&mut state.map, pos_athens, &[pos_const, pos_thess]);
@@ -218,7 +229,7 @@ fn athens_fortify3_state(
     add_city(
         &mut state,
         cid_athens,
-        p0,
+        athens,
         "Athens",
         pos_athens,
         true,
@@ -232,7 +243,7 @@ fn athens_fortify3_state(
             BuildingKind::StockExchange,
         ],
     );
-    // Constantinople: unwalled (0/4 Fortify), high production (Workshop + Hills) & Gold.
+    // Constantinople: unwalled (0/4 Fortify), high production (Mill + Workshop + Hills) & Gold.
     for h in pos_const.neighbors() {
         if h != pos_const
             && let Some(t) = state.map.get_mut(h)
@@ -243,7 +254,7 @@ fn athens_fortify3_state(
     add_city(
         &mut state,
         cid_const,
-        p0,
+        athens,
         "Constantinople",
         pos_const,
         false,
@@ -258,9 +269,7 @@ fn athens_fortify3_state(
             BuildingKind::StockExchange,
         ],
     );
-    // Thessalonica: 3/4 Fortify (`walls_level = 1, walls_upgrades = 2`), moderate production
-    // (lower than Constantinople so control picks Constantinople at 4*100=400, higher than
-    // Constantinople's shadow 1060 so shadow flips to Thessalonica).
+    // Thessalonica: 3/4 Fortify (`walls_level = 1, walls_upgrades = 2`), moderate production.
     for h in pos_thess.neighbors().into_iter().take(2) {
         if let Some(t) = state.map.get_mut(h) {
             t.terrain = Terrain::Hills;
@@ -269,7 +278,7 @@ fn athens_fortify3_state(
     add_city(
         &mut state,
         cid_thess,
-        p0,
+        athens,
         "Thessalonica",
         pos_thess,
         false,
@@ -284,7 +293,36 @@ fn athens_fortify3_state(
             BuildingKind::StockExchange,
         ],
     );
-    add_city(&mut state, cid_rome, p1, "Rome", pos_rome, true, 0, 0, &[]);
+
+    // Give each of the five naturally drawn rival seats one surviving capital well away from Athens.
+    let rival_spots = [
+        Hex::from_offset(26, 6),
+        Hex::from_offset(34, 6),
+        Hex::from_offset(42, 6),
+        Hex::from_offset(26, 18),
+        Hex::from_offset(36, 18),
+    ];
+    let rival_ids: Vec<(PlayerId, Faction)> = state
+        .players
+        .iter()
+        .filter(|p| p.id != athens)
+        .map(|p| (p.id, p.faction))
+        .collect();
+    assert_eq!(rival_ids.len(), 5);
+    for (idx, ((rival, faction), pos)) in rival_ids.into_iter().zip(rival_spots).enumerate() {
+        let cid = CityId(10 + idx as u32);
+        add_city(
+            &mut state,
+            cid,
+            rival,
+            &format!("{faction:?} Capital"),
+            pos,
+            true,
+            0,
+            0,
+            &[],
+        );
+    }
 
     let fortify_slot = Slot::all()
         .find(|s| s.mission(Faction::Athens).deeds.contains(&Deed::Fortify(3)))
@@ -313,7 +351,7 @@ fn athens_fortify3_state(
         done_in: None,
     };
 
-    let records = &mut state.players[0].missions;
+    let records = &mut state.players[usize::from(athens.0)].missions;
     records.clear();
     for ch in 1..fortify_slot.chapter {
         for rt in 1..=legatum_core::missions::ROUTES {
@@ -332,7 +370,7 @@ fn athens_fortify3_state(
             );
         }
     }
-    // Chapter 5 Route 1 is Athens's Raid(5) ("Blow up the viaduct"); Route 2 is Fortify(3) ("Hide the statues").
+    // Chapter 6 Route 1 is Athens's Raid(5) ("Blow up the viaduct"); Route 2 is Fortify(3) ("Hide the statues").
     let other_route = if fortify_slot.route == 1 { 2 } else { 1 };
     let other_slot = Slot::new(fortify_slot.chapter, other_route).unwrap();
     if let Some(since) = raid_active_since {
@@ -349,7 +387,7 @@ fn athens_fortify3_state(
             other_slot.key(),
             mk_record(cid_athens, "Athens", since, true, None, false, counts),
         );
-    } else if !keep_other_chapter5_open {
+    } else if !keep_other_chapter6_open {
         records.insert(
             other_slot.key(),
             mk_record(
@@ -365,7 +403,7 @@ fn athens_fortify3_state(
     }
 
     if let Some(since) = second_active_since {
-        // Put a Chapter 4 mission active as the second occupied hand (so both slots are full on T241).
+        // Put a Chapter 5 mission active as the second occupied hand (so both slots are full on T241).
         let second_slot = Slot::new(fortify_slot.chapter - 1, 2).unwrap();
         records.insert(
             second_slot.key(),
@@ -387,16 +425,16 @@ fn athens_fortify3_state(
         }
     }
 
-    (state, fortify_slot, cid_const, cid_thess)
+    (state, athens, fortify_slot, cid_const, cid_thess)
 }
 
 #[test]
 fn athens_t242_same_slot_different_city_and_live_parity() {
-    let (state, fortify_slot, cid_const, cid_thess) = athens_fortify3_state(242, None, None, false);
-    let p0 = PlayerId(0);
+    let (state, athens, fortify_slot, cid_const, cid_thess) =
+        athens_fortify3_state(242, None, None, false);
 
     // Use SearchBrain(Live Hard) — matching the replay configuration.
-    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, p0, AiDifficulty::Hard);
+    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, athens, AiDifficulty::Hard);
     let mut live_brain: Box<dyn Brain> =
         Box::new(SearchBrain::new(base, SearchConfig::live_hard()));
     let ignore = [false; 8];
@@ -406,7 +444,7 @@ fn athens_t242_same_slot_different_city_and_live_parity() {
     let prepared = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .expect("missions enabled");
@@ -415,14 +453,14 @@ fn athens_t242_same_slot_different_city_and_live_parity() {
     let mut live_cache = ViewCache::default();
     let live_view = legatum_core::player_view_cached(
         &state,
-        p0,
+        athens,
         &public,
         legatum_core::ViewDetail::Decisions,
         &mut live_cache,
     );
     let live_orders = live_brain.orders(&live_view);
     let mut order_map = BTreeMap::new();
-    order_map.insert(p0, live_orders);
+    order_map.insert(athens, live_orders);
 
     obs.observe_turn(&state, prepared, &order_map);
     let tel = obs.finish(&state).expect("missions telemetry present");
@@ -452,7 +490,7 @@ fn athens_t242_same_slot_different_city_and_live_parity() {
 
     let row = &tel.turns[0];
     assert_eq!(row.turn, 242);
-    assert_eq!(row.seat, 0);
+    assert_eq!(row.seat, athens.0);
     assert_eq!(row.faction, Faction::Athens);
     assert!(row.changed);
     assert!(row.live_vs_ctrl_orders_exact_match);
@@ -507,10 +545,9 @@ fn athens_t242_same_slot_different_city_and_live_parity() {
 
 #[test]
 fn athens_t241_stop_turn_records_both_active_and_rival_options() {
-    let (state, fortify_slot, cid_const, cid_thess) =
+    let (state, athens, fortify_slot, cid_const, cid_thess) =
         athens_fortify3_state(241, Some(150), Some(235), false);
-    let p0 = PlayerId(0);
-    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, p0, AiDifficulty::Hard);
+    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, athens, AiDifficulty::Hard);
     let mut live_brain: Box<dyn Brain> =
         Box::new(SearchBrain::new(base, SearchConfig::live_hard()));
     let ignore = [false; 8];
@@ -520,7 +557,7 @@ fn athens_t241_stop_turn_records_both_active_and_rival_options() {
     let prepared = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .expect("missions enabled");
@@ -529,7 +566,7 @@ fn athens_t241_stop_turn_records_both_active_and_rival_options() {
     let mut live_cache = ViewCache::default();
     let live_view = legatum_core::player_view_cached(
         &state,
-        p0,
+        athens,
         &public,
         legatum_core::ViewDetail::Decisions,
         &mut live_cache,
@@ -542,13 +579,14 @@ fn athens_t241_stop_turn_records_both_active_and_rival_options() {
         "expected control Athens T241 to stop the stalled peacetime Raid"
     );
     let mut order_map = BTreeMap::new();
-    order_map.insert(p0, live_orders);
+    order_map.insert(athens, live_orders);
 
     obs.observe_turn(&state, prepared, &order_map);
     let tel = obs.finish(&state).expect("telemetry");
     assert_eq!(tel.turns.len(), 1);
     let row = &tel.turns[0];
     assert_eq!(row.turn, 241);
+    assert_eq!(row.seat, athens.0);
     assert!(row.live_vs_ctrl_orders_exact_match);
     assert!(row.ctrl_batch_valid && row.treat_batch_valid);
     assert!(row.ctrl_vs_treat_non_mission_orders_exact_match);
@@ -576,14 +614,14 @@ fn athens_t241_stop_change_when_shadow_fortify_cost_cancels_raid_drop() {
     // unwalled cities are available for Fortify(3):
     // - Control rates Constantinople at 4*100=400 -> rival > 2 * Raid value -> STOPS Raid!
     // - Shadow rates Constantinople at 100+240+320+400=1060 -> rival <= 2 * Raid value -> KEEPS Raid!
-    let (mut state, _, _, cid_thess) = athens_fortify3_state(241, Some(215), Some(235), false);
+    let (mut state, athens, _, _, cid_thess) =
+        athens_fortify3_state(241, Some(215), Some(235), false);
     let thess = state.cities.get_mut(&cid_thess).unwrap();
     thess.walls_level = 0;
     thess.walls_upgrades = 0;
     thess.buildings.remove(&BuildingKind::Walls);
 
-    let p0 = PlayerId(0);
-    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, p0, AiDifficulty::Hard);
+    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, athens, AiDifficulty::Hard);
     let mut live_brain: Box<dyn Brain> =
         Box::new(SearchBrain::new(base, SearchConfig::live_hard()));
     let ignore = [false; 8];
@@ -593,7 +631,7 @@ fn athens_t241_stop_change_when_shadow_fortify_cost_cancels_raid_drop() {
     let prepared = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .expect("missions enabled");
@@ -601,18 +639,19 @@ fn athens_t241_stop_change_when_shadow_fortify_cost_cancels_raid_drop() {
     let mut live_cache = ViewCache::default();
     let live_view = legatum_core::player_view_cached(
         &state,
-        p0,
+        athens,
         &public,
         legatum_core::ViewDetail::Decisions,
         &mut live_cache,
     );
     let mut order_map = BTreeMap::new();
-    order_map.insert(p0, live_brain.orders(&live_view));
+    order_map.insert(athens, live_brain.orders(&live_view));
     obs.observe_turn(&state, prepared, &order_map);
 
     let tel = obs.finish(&state).unwrap();
     assert_eq!(tel.turns.len(), 1);
     let row = &tel.turns[0];
+    assert_eq!(row.seat, athens.0);
     assert!(row.changed);
     assert!(row.live_vs_ctrl_orders_exact_match);
     assert!(row.ctrl_vs_treat_non_mission_orders_exact_match);
@@ -634,17 +673,14 @@ fn athens_t241_stop_change_when_shadow_fortify_cost_cancels_raid_drop() {
 #[test]
 fn displaced_route_and_stop_change_recorded_with_full_batch_validation() {
     // Displaced route: remove Thessalonica's existing walls so Fortify(3) is expensive everywhere
-    // under shadow, and leave a competing non-Fortify mission open in Chapter 4 (Route 1:
-    // "Settle the refugees" or Chapter 3 Route 2: "Rail the way to the port") with 1 free hand.
-    let (mut state, fortify_slot, cid_const, cid_thess) =
+    // under shadow, and leave a competing non-Fortify mission open ("Rail the way to the port")
+    // with 1 free hand.
+    let (mut state, athens, fortify_slot, cid_const, cid_thess) =
         athens_fortify3_state(242, Some(235), None, false);
-    // Demolish Thessalonica's walls so neither city has 3/4 Fortify.
     let thess = state.cities.get_mut(&cid_thess).unwrap();
     thess.walls_level = 0;
     thess.walls_upgrades = 0;
     thess.buildings.remove(&BuildingKind::Walls);
-    // Re-open Chapter 3 Route 2 ("Rail the way to the port": Distant(5), Link(2), Treasury(420), Grow(2))
-    // as a competing non-Fortify route while 1 hand is occupied by Raid (started T235, not old).
     let competing_slot = Slot::all()
         .find(|s| {
             s.chapter < fortify_slot.chapter
@@ -659,10 +695,11 @@ fn displaced_route_and_stop_change_recorded_with_full_batch_validation() {
                     .any(|d| matches!(d, Deed::Treasury(420)))
         })
         .expect("Athens Rail the way to the port slot");
-    state.players[0].missions.remove(&competing_slot.key());
+    state.players[usize::from(athens.0)]
+        .missions
+        .remove(&competing_slot.key());
 
-    let p0 = PlayerId(0);
-    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, p0, AiDifficulty::Hard);
+    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, athens, AiDifficulty::Hard);
     let mut live_brain: Box<dyn Brain> =
         Box::new(SearchBrain::new(base, SearchConfig::live_hard()));
     let ignore = [false; 8];
@@ -672,7 +709,7 @@ fn displaced_route_and_stop_change_recorded_with_full_batch_validation() {
     let prepared = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .expect("missions enabled");
@@ -680,18 +717,19 @@ fn displaced_route_and_stop_change_recorded_with_full_batch_validation() {
     let mut live_cache = ViewCache::default();
     let live_view = legatum_core::player_view_cached(
         &state,
-        p0,
+        athens,
         &public,
         legatum_core::ViewDetail::Decisions,
         &mut live_cache,
     );
     let mut order_map = BTreeMap::new();
-    order_map.insert(p0, live_brain.orders(&live_view));
+    order_map.insert(athens, live_brain.orders(&live_view));
     obs.observe_turn(&state, prepared, &order_map);
 
     let tel = obs.finish(&state).unwrap();
     assert_eq!(tel.turns.len(), 1);
     let row = &tel.turns[0];
+    assert_eq!(row.seat, athens.0);
     assert!(row.live_vs_ctrl_orders_exact_match);
     assert!(row.ctrl_vs_treat_non_mission_orders_exact_match);
     assert!(row.ctrl_batch_valid && row.treat_batch_valid);
@@ -712,9 +750,8 @@ fn displaced_route_and_stop_change_recorded_with_full_batch_validation() {
 
 #[test]
 fn duplicate_turn_observation_is_ignored_and_summary_reconciles() {
-    let (state, _, _, _) = athens_fortify3_state(242, None, None, false);
-    let p0 = PlayerId(0);
-    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, p0, AiDifficulty::Hard);
+    let (state, athens, _, _, _) = athens_fortify3_state(242, None, None, false);
+    let base = ScriptedBrain::with_difficulty(Faction::Athens, 42, athens, AiDifficulty::Hard);
     let mut live_brain: Box<dyn Brain> =
         Box::new(SearchBrain::new(base, SearchConfig::fast_hard()));
     let ignore = [false; 8];
@@ -724,14 +761,14 @@ fn duplicate_turn_observation_is_ignored_and_summary_reconciles() {
     let p_first = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .unwrap();
     let p_dup = Observer::prepare_turn(
         &state,
         &ignore,
-        |id| (id == p0).then_some(live_brain.as_ref()),
+        |id| (id == athens).then_some(live_brain.as_ref()),
         &mut cache,
     )
     .unwrap();
@@ -740,13 +777,13 @@ fn duplicate_turn_observation_is_ignored_and_summary_reconciles() {
     let mut live_cache = ViewCache::default();
     let live_view = legatum_core::player_view_cached(
         &state,
-        p0,
+        athens,
         &public,
         legatum_core::ViewDetail::Decisions,
         &mut live_cache,
     );
     let mut order_map = BTreeMap::new();
-    order_map.insert(p0, live_brain.orders(&live_view));
+    order_map.insert(athens, live_brain.orders(&live_view));
 
     obs.observe_turn(&state, p_first, &order_map);
     obs.observe_turn(&state, p_dup, &order_map);
@@ -775,9 +812,17 @@ fn duplicate_turn_observation_is_ignored_and_summary_reconciles() {
 
 #[test]
 fn non_missions_game_omits_fortify_shadow_telemetry() {
-    let mut setup = GameSetup::all_ai(999);
-    setup.players.truncate(2);
-    setup.rule_experiments.missions = false;
+    let mut opts = crate::runner::RunOpts::default();
+    opts.lobby.players = 6;
+    opts.lobby.factions = None;
+    opts.lobby.random_all_factions = true;
+    opts.lobby.include_faction = None;
+    opts.rule_experiments.missions = false;
+    opts.tuning.difficulty = Some(AiDifficulty::Hard);
+    let setup = crate::runner::setup_for(1531071, &opts);
+    assert_eq!(setup.players.len(), 6);
+    let distinct: BTreeSet<Faction> = setup.players.iter().map(|p| p.faction).collect();
+    assert_eq!(distinct.len(), 6);
     let state = legatum_core::new_game(&setup);
     let obs = Observer::default();
     assert!(obs.finish(&state).is_none());
@@ -786,36 +831,46 @@ fn non_missions_game_omits_fortify_shadow_telemetry() {
 #[test]
 fn runner_preserves_determinism_and_parity_with_fortify_shadow_observer() {
     let mut opts = crate::runner::RunOpts::default();
-    opts.lobby.players = 2;
-    opts.lobby.map_size = crate::lobby::MapSize::Small;
-    opts.lobby.factions = Some([
-        Faction::Athens,
-        Faction::Rome,
-        Faction::Sparta,
-        Faction::Byzantium,
-        Faction::Egypt,
-        Faction::India,
-        Faction::Russia,
-        Faction::Switzerland,
-    ]);
+    opts.lobby.players = 6;
+    opts.lobby.factions = None;
+    opts.lobby.random_all_factions = true;
+    opts.lobby.include_faction = None;
     opts.rule_experiments.missions = true;
     opts.rule_experiments.industry = true;
     opts.deals = true;
     opts.tuning.difficulty = Some(AiDifficulty::Hard);
     opts.tuning.search = Some(SearchConfig::live_hard());
     opts.tuning.search_rotation = true;
-    opts.safety_cap = Some(12);
+    opts.tuning.rival_search = Some(SearchConfig::live_hard());
+    opts.safety_cap = Some(6);
     opts.record = true;
     opts.determinism = true;
 
+    assert_eq!(
+        crate::runner::validate_search_schedule(&opts, 1),
+        Ok(()),
+        "Live Hard rotation + live rivals schedule must validate"
+    );
+
     let (rec, tape) = crate::runner::run_game(0, 77701, &opts);
     assert_eq!(rec.panic, None);
+    assert_eq!(rec.players.len(), 6);
+    let distinct_factions: BTreeSet<Faction> = rec.players.iter().map(|p| p.faction).collect();
+    assert_eq!(
+        distinct_factions.len(),
+        6,
+        "expected six distinct randomly sampled full-roster factions, got {:?}",
+        rec.players.iter().map(|p| p.faction).collect::<Vec<_>>()
+    );
+    let tape = tape.expect("recorded tape present");
+    assert_eq!(tape.setup.players.len(), 6);
+    let setup_factions: BTreeSet<Faction> = tape.setup.players.iter().map(|p| p.faction).collect();
+    assert_eq!(setup_factions, distinct_factions);
     assert!(
         rec.determinism.as_ref().is_some_and(|d| d.ok),
         "determinism must pass with shadow observer active: {:?}",
         rec.determinism
     );
-    assert!(tape.is_some());
     let shadow = rec
         .telemetry
         .as_ref()
