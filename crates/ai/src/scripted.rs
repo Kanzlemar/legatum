@@ -753,7 +753,7 @@ impl ScriptedBrain {
     }
 
     /// The planner as diplomacy sees it: set up, the campaign reconciled and the plan chosen.
-    fn planner_through_plan<'a>(
+    pub(crate) fn planner_through_plan<'a>(
         &'a self,
         view: &'a PlayerView,
         production_trace: bool,

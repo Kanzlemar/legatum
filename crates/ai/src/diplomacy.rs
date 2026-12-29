@@ -6,13 +6,13 @@ use legatum_core::{Hex, Order, PlayerView, TeamId, UnitKind};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
-struct AllianceExplanation {
-    notes: Vec<String>,
-    terms: Vec<(&'static str, i32)>,
+pub(crate) struct AllianceExplanation {
+    pub(crate) notes: Vec<String>,
+    pub(crate) terms: Vec<(&'static str, i32)>,
 }
 
 impl AllianceExplanation {
-    fn finish(self, score: Option<i32>) -> legatum_core::diplomacy::DecisionExplanation {
+    pub(crate) fn finish(self, score: Option<i32>) -> legatum_core::diplomacy::DecisionExplanation {
         // Core accepts at most twelve reasons. Reserve the last for the decision.
         let mut reasons = self.notes;
         reasons.truncate(10);
@@ -1651,7 +1651,7 @@ impl Planner<'_> {
             .ok()
     }
 
-    fn treaty_score_with_veto(
+    pub(crate) fn treaty_score_with_veto(
         &self,
         other: TeamId,
         kind: TreatyKind,
@@ -1844,6 +1844,10 @@ impl Planner<'_> {
                     ),
                     ("Wars we give up", -opportunity),
                     (
+                        "Coalition against a runaway leader",
+                        self.runaway_bloc_value(other),
+                    ),
+                    (
                         "Shared vision",
                         -self.decisions.ally_vision_cost * self.ctx.own_cities.len() as i32 / 2,
                     ),
@@ -1864,10 +1868,6 @@ impl Planner<'_> {
                     (
                         "Ally against a runaway leader",
                         self.runaway_alliance_value(other),
-                    ),
-                    (
-                        "Coalition against a runaway leader",
-                        self.runaway_bloc_value(other),
                     ),
                     ("Unprepared for war", -warning.min(100) * unready),
                 ];

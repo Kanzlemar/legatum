@@ -762,21 +762,37 @@ impl Planner<'_> {
             } else {
                 0
             };
-        if !v.teams_at_war(v.team, threat)
-            && !self.reachable_war_force(threat)
-            && !self.busy_leader_front(threat)
-            && fall_warning == 0
-        {
+        let normal_pass = v.teams_at_war(v.team, threat)
+            || self.reachable_war_force(threat)
+            || self.busy_leader_front(threat)
+            || fall_warning > 0;
+        let reach_me = self.helper_reach_percent(v.team, threat);
+        let reach_other = self.helper_reach_percent(other, threat);
+        let relaxed_peaceful = self.decisions.defensive_bloc > 0
+            && !v.teams_at_war(v.team, threat)
+            && !v.teams_at_war(other, threat)
+            && crate::diplomacy::alliance_acquainted(v)
+            && reach_me > 0
+            && reach_other > 0
+            && self.diplomatic_target() != Some(other)
+            && crate::hold::rival_hold_of(v, other).is_none();
+        if !normal_pass && !relaxed_peaceful {
             return 0;
+        }
+        let brought = army(v, v.team) * reach_me / 100 + army(v, other) * reach_other / 100;
+        let slow = (brought * 100 / army(v, threat).max(1)).clamp(0, 100);
+        let near = nearest_known(v, other).is_some_and(|d| d <= 8);
+        let raw = strength_w * 40 / 100
+            + slow * 30 / 100
+            + 10 * i32::from(near)
+            + fall_warning.min(50) / 2;
+        if relaxed_peaceful && self.decisions.defensive_bloc >= 2 {
+            return raw * (4 * strength_w).min(100) / 100;
         }
         if !self.wary_draw(1, u64::from(other.0) << 8 | u64::from(threat.0), strength_w) {
             return 0;
         }
-        let brought = army(v, v.team) * self.helper_reach_percent(v.team, threat) / 100
-            + army(v, other) * self.helper_reach_percent(other, threat) / 100;
-        let slow = (brought * 100 / army(v, threat).max(1)).clamp(0, 100);
-        let near = nearest_known(v, other).is_some_and(|d| d <= 8);
-        strength_w * 40 / 100 + slow * 30 / 100 + 10 * i32::from(near) + fall_warning.min(50) / 2
+        raw
     }
 
     /// The empire both we and `other` are wary of, and the weaker of the two scores.
@@ -1622,5 +1638,221 @@ mod tests {
         assert_ne!(why, Err("army not away"));
         assert_ne!(why, Err("bit 2 off"));
         assert_ne!(why, Err("no runaway"));
+    }
+
+    /// Two weaker neighbours (`ME` and `THIRD`) both within reach of a stronger peaceful threat
+    /// (`ENEMY`), with `ME` having no units near `ENEMY` (`!reachable_war_force`).
+    fn peaceful_pincer_view(turn: u32, threat_army: i32) -> PlayerView {
+        let mut v = ViewBuilder::new(40, 30)
+            .faction(Faction::Athens)
+            .gold(500)
+            .city(1, ME, off(4, 5), 3)
+            .city(2, ENEMY, off(10, 5), 3)
+            .city(3, THIRD, off(8, 9), 3)
+            .unit(1, ME, UnitKind::Spearman, off(1, 25))
+            .build();
+        v.turn = turn;
+        v.diplomacy.legacy = false;
+        standings(&mut v, [(0, 2), (2, 2), (3, 2)]);
+        armies(&mut v, [(ME, 1000), (ENEMY, threat_army), (THIRD, 1000)]);
+        let (me, threat, third) = (v.team, v.team_of(ENEMY), v.team_of(THIRD));
+        v.diplomacy.relations = vec![
+            relation(me, threat, RelationState::Peace),
+            relation(third, threat, RelationState::Peace),
+            relation(me, third, RelationState::Peace),
+        ];
+        v.diplomacy.met = vec![threat, third];
+        v
+    }
+
+    #[test]
+    fn defensive_bloc_qualifies_two_weaker_neighbours_without_war_force() {
+        let v = peaceful_pincer_view(20, 2000);
+        let (threat, third) = (v.team_of(ENEMY), v.team_of(THIRD));
+        assert!(!planner(&v, 4).reachable_war_force(threat));
+
+        // Mode 0 (legacy): blocked by the offensive force gate.
+        let mut p0 = planner(&v, 4);
+        p0.decisions.defensive_bloc = 0;
+        assert_eq!(p0.runaway_bloc_value(third), 0);
+
+        // Mode 1: relaxed gate + draw (forced true in unit test helper).
+        let mut p1 = planner(&v, 4);
+        p1.decisions.defensive_bloc = 1;
+        assert!(p1.runaway_bloc_value(third) > 0);
+
+        // Mode 2: relaxed gate + smooth ramp, deterministic (no draw).
+        let mut p2 = planner_seeded(&v, 4, 42);
+        p2.decisions.defensive_bloc = 2;
+        assert!(p2.runaway_bloc_value(third) > 0);
+    }
+
+    #[test]
+    fn defensive_bloc_rejects_distant_partner() {
+        let mut v = peaceful_pincer_view(20, 2000);
+        let third = v.team_of(THIRD);
+        for c in v.cities.iter_mut().filter(|c| c.owner == THIRD) {
+            c.pos = off(35, 28);
+        }
+        let mut p1 = planner(&v, 4);
+        p1.decisions.defensive_bloc = 1;
+        assert_eq!(p1.runaway_bloc_value(third), 0);
+        let mut p2 = planner_seeded(&v, 4, 42);
+        p2.decisions.defensive_bloc = 2;
+        assert_eq!(p2.runaway_bloc_value(third), 0);
+    }
+
+    #[test]
+    fn defensive_bloc_keeps_force_gate_when_partner_already_at_war_with_threat() {
+        let mut v = peaceful_pincer_view(20, 2000);
+        let (threat, third) = (v.team_of(ENEMY), v.team_of(THIRD));
+        for r in &mut v.diplomacy.relations {
+            if r.between(third, threat) {
+                r.state = RelationState::War;
+            }
+        }
+        let mut p1 = planner(&v, 4);
+        p1.decisions.defensive_bloc = 1;
+        assert_eq!(p1.runaway_bloc_value(third), 0);
+        let mut p2 = planner_seeded(&v, 4, 42);
+        p2.decisions.defensive_bloc = 2;
+        assert_eq!(p2.runaway_bloc_value(third), 0);
+    }
+
+    #[test]
+    fn defensive_bloc_gives_no_relaxed_bonus_to_leader_or_vp_holder() {
+        // Partner holds victory countdown: never gets relaxed defensive bloc bonus.
+        let mut v = peaceful_pincer_view(20, 2000);
+        let third = v.team_of(THIRD);
+        v.standings
+            .iter_mut()
+            .find(|s| s.team == third)
+            .unwrap()
+            .victory_hold = Some(legatum_core::view::VictoryHold {
+            turns_held: 2,
+            turns_needed: 10,
+        });
+        let mut p2 = planner_seeded(&v, 4, 42);
+        p2.decisions.defensive_bloc = 2;
+        assert_eq!(p2.runaway_bloc_value(third), 0);
+
+        // Partner is diplomatic_target() (clear VP leader >= 70% of target): no relaxed bonus.
+        let mut v2 = peaceful_pincer_view(20, 2000);
+        standings(&mut v2, [(0, 2), (2, 4), (3, 9)]);
+        let mut p_lead = planner_seeded(&v2, 4, 42);
+        p_lead.decisions.defensive_bloc = 2;
+        assert_eq!(p_lead.diplomatic_target(), Some(third));
+        assert_eq!(p_lead.runaway_bloc_value(third), 0);
+    }
+
+    #[test]
+    fn defensive_bloc_turns_1_to_15_give_identical_orders_including_human_offer() {
+        for turn in [3u32, 15] {
+            let mut v = peaceful_pincer_view(turn, 2000);
+            let (me, third) = (v.team, v.team_of(THIRD));
+            v.players[THIRD.0 as usize].is_human = true;
+            v.diplomacy
+                .proposals
+                .push(legatum_core::diplomacy::PeaceProposal {
+                    explanation: None,
+                    id: legatum_core::diplomacy::ProposalId(99),
+                    from: third,
+                    to: me,
+                    proposer: THIRD,
+                    kind: TreatyKind::Alliance,
+                    created_turn: turn,
+                    respond_by: turn + 3,
+                    relation_version: 1,
+                    gold: 0,
+                    gold_per_turn: 0,
+                    food_per_turn: 0,
+                    resources: Vec::new(),
+                    consents: Vec::new(),
+                    needs: vec![me],
+                    required_teams: vec![third, me],
+                });
+            for accept in [true, false] {
+                v.diplomacy.actions.push(DiplomaticAction {
+                    new_wars: Vec::new(),
+                    calls: Vec::new(),
+                    also_agree: Vec::new(),
+                    order: Order::RespondToProposal {
+                        proposal: legatum_core::diplomacy::ProposalId(99),
+                        accept,
+                        explanation: None,
+                    },
+                    effective_turn: turn,
+                    cost: 0,
+                    blocked_reason: None,
+                    upkeep: 0,
+                    betrayal: false,
+                });
+            }
+            let run_mode = |mode: i32| {
+                let mut p = planner_seeded(&v, 4, 42);
+                p.decisions.defensive_bloc = mode;
+                assert_eq!(p.runaway_bloc_value(third), 0);
+                p.plan_diplomacy();
+                p.orders
+            };
+            let o0 = run_mode(0);
+            assert_eq!(run_mode(1), o0, "turn {turn} mode 1 changed orders");
+            assert_eq!(run_mode(2), o0, "turn {turn} mode 2 changed orders");
+        }
+    }
+
+    #[test]
+    fn defensive_bloc_mode_2_ramps_smoothly_without_cliff() {
+        // Matches design-review table (#3978): two equal neighbours (1000 each, near, reach 100%,
+        // level VP, 0 captures) against threat army 1.00x..2.50x.
+        let expected = [
+            (1000, 0),
+            (1050, 1),
+            (1200, 6),
+            (1500, 17),
+            (2000, 38),
+            (2500, 46),
+        ];
+        for (threat_army, want) in expected {
+            let v = peaceful_pincer_view(20, threat_army);
+            let third = v.team_of(THIRD);
+            let mut p = planner_seeded(&v, 4, 7);
+            p.decisions.defensive_bloc = 2;
+            assert_eq!(
+                p.runaway_bloc_value(third),
+                want,
+                "threat_army={threat_army}"
+            );
+        }
+    }
+
+    #[test]
+    fn defensive_bloc_explanation_surfaces_bloc_term_above_other_factors() {
+        let v = peaceful_pincer_view(20, 2000);
+        let third = v.team_of(THIRD);
+        let mut p = planner_seeded(&v, 4, 7);
+        p.decisions.defensive_bloc = 2;
+        let order = Order::ProposeTreaty {
+            to: third,
+            kind: TreatyKind::Alliance,
+            gold: 0,
+            gold_per_turn: 0,
+            food_per_turn: 0,
+            resources: Vec::new(),
+        };
+        let budget = crate::diplomacy::TreatyBudget { held: 1 };
+        let mut exp = crate::diplomacy::AllianceExplanation::default();
+        let score = p
+            .treaty_score_with_veto(third, TreatyKind::Alliance, &order, &budget, Some(&mut exp))
+            .expect("alliance score");
+        let finished = exp.finish(Some(score));
+        assert!(
+            finished
+                .reasons
+                .iter()
+                .any(|r| r.starts_with("Coalition against a runaway leader: +")),
+            "bloc reason missing or folded: {:?}",
+            finished.reasons
+        );
     }
 }
