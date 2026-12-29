@@ -8,7 +8,7 @@
 value = raw * min(100, 4 * strength_w) / 100
 ```
 
-This applies **only** when both acquainted teams (`alliance_acquainted(v)`, i.e. turn > 15) are at Peace with the shared threat, both have positive reach (`helper_reach_percent > 0`), and the partner is neither `diplomatic_target()` nor on a victory hold. Everywhere else (turns 1–15, partners already at War with the threat, or leader/holder partners), the legacy `reachable_war_force` gate and `wary_draw` remain unchanged. `runaway_bloc_waives_size` and its draw also remain unchanged.
+This applies **only** when both acquainted teams (`alliance_acquainted(v)`, i.e. turn > 15) are at actual `RelationState::Peace` with the shared threat (excluding both `War` and `Alliance` on either leg), both have positive reach (`helper_reach_percent > 0`), and the partner is neither `diplomatic_target()` nor on a victory hold. Everywhere else (turns 1–15, partners already at War or allied with the threat, or leader/holder partners), the legacy `reachable_war_force` gate and `wary_draw` remain unchanged. `runaway_bloc_waives_size` and its draw also remain unchanged.
 
 **Why:** In a 6-player game, two weaker neighbours both threatened by a stronger peaceful empire should be able to form a defensive pact before the war begins (`16-alliances-balance-of-power.md`). Previously, `runaway_bloc_value` required `reachable_war_force(threat)` (an offensive attack check) AND required both sides to independently win `wary_draw` at `strength_w%`. On 261 peaceful pincer pairs across 8 Live Hard games (`#3978`), those two gates accounted for 154 of 256 (60.2%) non-offered pairs and produced `0` mutual same-turn Alliances.
 

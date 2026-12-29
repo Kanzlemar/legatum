@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct AllianceExplanation {
-    pub(crate) notes: Vec<String>,
+    notes: Vec<String>,
     pub(crate) terms: Vec<(&'static str, i32)>,
 }
 

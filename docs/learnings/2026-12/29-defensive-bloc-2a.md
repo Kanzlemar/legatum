@@ -7,12 +7,12 @@ Design decision: [`docs/design/decisions/2026-12/29-defensive-bloc-ramp.md`](../
 
 ## Mechanism
 
-- **Gene (`crates/ai/src/params.rs`):** `defensive_bloc: 2` (`0..=2`, Hard-only default `2`; Easy/Normal untouched at `0`).
+- **Gene (`crates/ai/src/params.rs`):** `defensive_bloc: 2` (`0..=2`; shared `DecisionParams` default is `2` across all levels, with behavior gated strictly to Hard by `runaway_gene(4)` — Easy and Normal never evaluate `runaway_bloc_value`).
 - **Scoring (`crates/ai/src/runaway.rs::runaway_bloc_value(&self, other: TeamId) -> i32`):**
   - Previously, `runaway_bloc_value` gated every coalition-bloc bonus behind `reachable_war_force(threat)` (an offensive attack check) **and** a seeded `wary_draw` coin flip at `strength_w%`. Two weaker neighbours at Peace with a mutual stronger threat could almost never both clear the force gate and win independent coin flips on the same turn.
-  - With `defensive_bloc == 2`, when **both** teams are acquainted (`alliance_acquainted(v)`, turn `> 15`), **both** are at Peace with `threat` (`!teams_at_war(v.team, threat) && !teams_at_war(other, threat)`), **both** have positive reach (`helper_reach_percent > 0`), and `other` is neither `diplomatic_target()` nor holding victory (`rival_hold_of(v, other).is_none()`), the bonus uses a smooth deterministic ramp with no force gate and no draw:
+  - With `defensive_bloc == 2`, when **both** teams are acquainted (`alliance_acquainted(v)`, turn `> 15`), **both** are at actual `RelationState::Peace` with `threat` (excluding both `War` and `Alliance` on either leg), **both** have positive reach (`helper_reach_percent > 0`), and `other` is neither `diplomatic_target()` nor holding victory (`rival_hold_of(v, other).is_none()`), the bonus uses a smooth deterministic ramp with no force gate and no draw:
     `raw * (4 * strength_w).min(100) / 100`.
-  - Turns `1..=15`, partners already at War with `threat`, and leader/holder partners keep the legacy `reachable_war_force` + `wary_draw` path unchanged. `runaway_bloc_waives_size` and its draw remain untouched.
+  - Turns `1..=15`, partners already at War or allied with `threat`, and leader/holder partners keep the legacy `reachable_war_force` + `wary_draw` path unchanged. `runaway_bloc_waives_size` and its draw remain untouched.
 - **Explanation readability (`crates/ai/src/diplomacy.rs::treaty_score_with_veto`):** promoted `"Coalition against a runaway leader"` above `"Shared vision"` so the bloc reason surfaces cleanly instead of being folded into `"Other factors"`.
 
 ## Causal Probe (8 × 6p Live Hard, T1..200)
@@ -29,7 +29,7 @@ On `261` peaceful pincer pairs (`B` at Peace with mutual threat `T`; full breakd
 
 - **Run:** [`52470711971`](https://github.com/samcorcos/legatum/actions/runs/52470711971) (`1,200` total games, `600` seeds `1725001–1725600`, 6p random all-factions Hard, Standard pre-1a baseline; scratch swap branches deleted after run).
 - **Headline:** **`625/1,200 (52.08%, 17.36%/seat)` ON vs `575/1,200 (47.92%, 15.97%/seat)` OFF** (`+50` wins, `+1.39 pp/seat`, `+8.7%` relative lift; unpaired sign `p = 0.1572`, **paired seed-level McNemar `88` ON > OFF vs `63` OFF > ON, `p = 0.0504`**).
-- **Survival & VP:** eliminations/seat fell **`24.67% (888/3,600) -> 23.56% (848/3,600)` (`-40` eliminations)**; mean final VP `5.864 -> 5.949`.
+- **Survival & VP:** eliminations/seat fell **`24.67% (888/3,600) -> 23.56% (848/3,600)` (`-40` eliminations)**; mean final VP across all `3,600` seats per arm (using each run's actual faction assignments) rose **`5.898 (21,234/3,600) -> 5.979 (21,525/3,600)`**.
 - **Per-faction breadth:** `10/13` factions positive in H2H, led by **Athens `6.1% -> 10.8% (+4.7 pp)`**, Aztecs `11.0% -> 15.7% (+4.6 pp)`, Russia `18.2% -> 21.8% (+3.6 pp)`.
 
 ### 2. Isolated 600-game paired Standard all-on (`ally_deterrence = 0`)
@@ -72,4 +72,4 @@ On `261` peaceful pincer pairs (`B` at Peace with mutual threat `T`; full breakd
 
 ## Pin Impact
 
-- `crates/sim/tests/pins.json`: `default_ai_tapes_are_pinned` (Easy/Normal) **unchanged**; Hard-only `scripted_hard_city_fire_tape` refreshed (`13047367036714154056 -> 10364592667720332613`).
+- `crates/sim/tests/pins.json`: `default_ai_tapes_are_pinned` (Normal scripted and random seats) **unchanged**; Hard-only `scripted_hard_city_fire_tape` refreshed (`13047367036714154056 -> 10364592667720332613`).

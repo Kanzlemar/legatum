@@ -733,9 +733,12 @@ impl Planner<'_> {
 
     /// Bit 4 (a standing bloc before any war): what an Alliance with `other` is worth against
     /// the empire we are both wary of: the weaker of the two wariness scores, the share of that
-    /// empire's army the pair can bring, and 10 for a partner next door. The choice to seek or
-    /// accept it is a seeded draw at the weaker wariness as a percent. The Alliance is the pact:
-    /// the threat attacks one member and the Alliance brings the rest in at once.
+    /// empire's army the pair can bring, and 10 for a partner next door. On the legacy path the
+    /// choice to seek or accept it is a seeded draw at the weaker wariness as a percent; on the
+    /// relaxed peaceful defensive-bloc path (`defensive_bloc >= 2`, both acquainted teams at
+    /// `RelationState::Peace` with the threat), the draw is replaced by a smooth deterministic
+    /// ramp `(4 * strength_w).min(100) / 100`. The Alliance is the pact: the threat attacks one
+    /// member and the Alliance brings the rest in at once.
     pub(crate) fn runaway_bloc_value(&self, other: TeamId) -> i32 {
         if !self.runaway_gene(4) {
             return 0;
@@ -768,9 +771,16 @@ impl Planner<'_> {
             || fall_warning > 0;
         let reach_me = self.helper_reach_percent(v.team, threat);
         let reach_other = self.helper_reach_percent(other, threat);
+        let at_peace_with = |a: TeamId, b: TeamId| {
+            v.diplomacy
+                .relations
+                .iter()
+                .find(|r| r.between(a, b))
+                .is_none_or(|r| r.state == legatum_core::diplomacy::RelationState::Peace)
+        };
         let relaxed_peaceful = self.decisions.defensive_bloc > 0
-            && !v.teams_at_war(v.team, threat)
-            && !v.teams_at_war(other, threat)
+            && at_peace_with(v.team, threat)
+            && at_peace_with(other, threat)
             && crate::diplomacy::alliance_acquainted(v)
             && reach_me > 0
             && reach_other > 0
@@ -1824,6 +1834,105 @@ mod tests {
                 "threat_army={threat_army}"
             );
         }
+    }
+
+    #[test]
+    fn defensive_bloc_rejects_partner_or_self_allied_with_threat() {
+        // Either leg allied with the threat must NOT qualify for the relaxed peaceful path,
+        // and must not flip a paid incoming human Alliance proposal from decline to accept.
+        for allied_leg in ["other_allied_with_threat", "self_allied_with_threat"] {
+            let mut v = peaceful_pincer_view(20, 2000);
+            let (me, threat, third) = (v.team, v.team_of(ENEMY), v.team_of(THIRD));
+            for r in &mut v.diplomacy.relations {
+                if (allied_leg == "other_allied_with_threat" && r.between(third, threat))
+                    || (allied_leg == "self_allied_with_threat" && r.between(me, threat))
+                {
+                    r.state = RelationState::Alliance;
+                }
+            }
+            for mode in [0, 1, 2] {
+                let mut p = planner_seeded(&v, 4, 42);
+                p.decisions.defensive_bloc = mode;
+                assert_eq!(
+                    p.runaway_bloc_value(third),
+                    0,
+                    "{allied_leg} mode={mode} must not award relaxed defensive bloc bonus"
+                );
+            }
+        }
+
+        // Paid incoming Alliance response when THIRD is allied with ENEMY (turn 20, seed 42,
+        // Deals enabled, THIRD a commercial partner offering 900 Gold): mode 2 must match mode 0.
+        let mut v = peaceful_pincer_view(20, 2000);
+        let (me, threat, third) = (v.team, v.team_of(ENEMY), v.team_of(THIRD));
+        for r in &mut v.diplomacy.relations {
+            if r.between(third, threat) {
+                r.state = RelationState::Alliance;
+            }
+        }
+        v.diplomacy.deals = true;
+        v.diplomacy.commercial_partners = vec![THIRD];
+        v.players[THIRD.0 as usize].is_human = true;
+        v.diplomacy
+            .proposals
+            .push(legatum_core::diplomacy::PeaceProposal {
+                explanation: None,
+                id: legatum_core::diplomacy::ProposalId(101),
+                from: third,
+                to: me,
+                proposer: THIRD,
+                kind: TreatyKind::Alliance,
+                created_turn: 20,
+                respond_by: 23,
+                relation_version: 1,
+                gold: 900,
+                gold_per_turn: 0,
+                food_per_turn: 0,
+                resources: Vec::new(),
+                consents: Vec::new(),
+                needs: vec![me],
+                required_teams: vec![third, me],
+            });
+        for accept in [true, false] {
+            v.diplomacy.actions.push(DiplomaticAction {
+                new_wars: Vec::new(),
+                calls: Vec::new(),
+                also_agree: Vec::new(),
+                order: Order::RespondToProposal {
+                    proposal: legatum_core::diplomacy::ProposalId(101),
+                    accept,
+                    explanation: None,
+                },
+                effective_turn: 20,
+                cost: 0,
+                blocked_reason: None,
+                upkeep: 0,
+                betrayal: false,
+            });
+        }
+        let run_reply = |mode: i32| {
+            let mut p = planner_seeded(&v, 4, 42);
+            p.decisions.defensive_bloc = mode;
+            p.plan_diplomacy();
+            p.orders
+        };
+        let o0 = run_reply(0);
+        assert!(
+            o0.iter().any(|o| matches!(
+                o,
+                Order::RespondToProposal {
+                    proposal,
+                    accept: false,
+                    ..
+                } if *proposal == legatum_core::diplomacy::ProposalId(101)
+            )),
+            "expected mode 0 baseline to decline paid offer from threat's ally: {o0:?}"
+        );
+        assert_eq!(
+            run_reply(2),
+            o0,
+            "mode 2 must decline identically to mode 0 when partner is allied with threat"
+        );
     }
 
     #[test]
