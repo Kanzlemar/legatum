@@ -6148,6 +6148,7 @@ mod tests {
             for (offer_gold, expect_accept) in [(60, true), (59, false)] {
                 let mut v_live = v.clone();
                 v_live.diplomacy.proposals.push(PeaceProposal {
+                    settlement: None,
                     id: ProposalId(77),
                     kind: TreatyKind::Alliance,
                     from: TeamId(1),
