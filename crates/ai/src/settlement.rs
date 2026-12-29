@@ -232,16 +232,30 @@ impl Planner<'_> {
             .war_front(other)
             .filter(|_| p.kind == TreatyKind::Peace)?;
         let s = p.settlement.as_ref()?;
-        let o = self.outlook(front, self.view().team);
-        if s.claims.is_empty() {
-            return (o.weariness >= TIRED_AT && p.gold >= 0 && p.gold_per_turn >= 0)
-                .then(|| !self.settlement_vetoed(other));
-        }
         let cities: BTreeSet<CityId> = s.cities.iter().copied().collect();
         // Terms naming a city we can't place are not terms we understand.
         let known = cities
             .iter()
             .all(|id| front.cities.iter().any(|c| c.city == *id) || self.owns(*id));
+        // Our own list holds no city of ours they merely ask for: the offer's claims do.
+        let mut front = front.clone();
+        for c in &s.claims {
+            if !front.cities.iter().any(|known| known.city == c.city) {
+                front.cities.push(ClaimView {
+                    city: c.city,
+                    name: String::new(),
+                    legal: c.legal,
+                    holder: c.holder,
+                    points: 2,
+                    kept: false,
+                });
+            }
+        }
+        let o = self.outlook(&front, self.view().team);
+        if s.claims.is_empty() {
+            return (o.weariness >= TIRED_AT && p.gold >= 0 && p.gold_per_turn >= 0)
+                .then(|| !self.settlement_vetoed(other));
+        }
         Some(known && !self.settlement_vetoed(other) && self.accepts(&o, &cities))
     }
 

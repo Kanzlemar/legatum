@@ -1,0 +1,187 @@
+//! Limited wars (Beta): what the AI offers, signs and does about a conqueror.
+mod common;
+
+use common::{at, brain, found_city_at};
+use legatum_ai::Brain;
+use legatum_core::diplomacy::{RelationState, pair};
+use legatum_core::game::{blank_game, spawn_unit};
+use legatum_core::limited_wars::{self, Conquest, WarToll};
+use legatum_core::rules::battle::capture_city;
+use legatum_core::state::{GameSetup, GameState, Map};
+use legatum_core::*;
+
+const A: PlayerId = PlayerId(0);
+const B: PlayerId = PlayerId(1);
+const C: PlayerId = PlayerId(2);
+
+/// A (strong) is at War with B, whose capital and three cities stand beside it; C is B's other neighbor.
+struct World {
+    s: GameState,
+    b: Vec<CityId>,
+}
+
+fn city(s: &mut GameState, owner: PlayerId, x: i32, y: i32) -> CityId {
+    let id = found_city_at(s, owner, at(x, y));
+    s.cities.get_mut(&id).unwrap().population = 5;
+    id
+}
+
+fn world(limited: bool) -> World {
+    let mut setup = GameSetup::all_ai(11);
+    setup.width = 36;
+    setup.height = 24;
+    setup.barbarians = false;
+    setup.rule_experiments.limited_wars = limited;
+    setup.rule_experiments.start_met = true;
+    setup.players.truncate(3);
+    for (p, f) in setup
+        .players
+        .iter_mut()
+        .zip([Faction::Rome, Faction::Germany, Faction::Athens])
+    {
+        p.faction = f;
+    }
+    let mut s = blank_game(&setup, Map::new(36, 24, Terrain::Grassland));
+    s.turn = 40;
+    city(&mut s, A, 6, 6);
+    city(&mut s, A, 6, 12);
+    let b = [(14, 6), (14, 11), (14, 16), (20, 11)]
+        .map(|(x, y)| city(&mut s, B, x, y))
+        .to_vec();
+    city(&mut s, C, 27, 11);
+    for p in &mut s.players {
+        for i in 0..s.map.tiles.len() {
+            p.explored.set(i);
+        }
+    }
+    for x in 7..12 {
+        spawn_unit(&mut s, A, UnitKind::Horseman, at(x, 9));
+    }
+    for y in 9..13 {
+        spawn_unit(&mut s, C, UnitKind::Horseman, at(25, y));
+    }
+    let d = s.diplomacy.as_mut().unwrap();
+    let teams = pair(TeamId(0), TeamId(1));
+    d.relations
+        .iter_mut()
+        .find(|r| (r.a, r.b) == teams)
+        .unwrap()
+        .state = RelationState::War;
+    if limited {
+        d.limited.tolls.push(WarToll {
+            a: teams.0,
+            b: teams.1,
+            since: 30,
+            units_lost: [0, 5],
+            cities_destroyed: [0; 2],
+            countdown: None,
+        });
+    }
+    World { s, b }
+}
+
+fn take(s: &mut GameState, city: CityId, by: PlayerId) {
+    capture_city(s, city, by, &mut Vec::new());
+    let pos = s.cities[&city].pos;
+    if s.units_at(pos).next().is_none() {
+        spawn_unit(s, by, UnitKind::Spearman, pos);
+    }
+}
+
+fn signs(s: &GameState, who: PlayerId, from: PlayerId, cities: &[CityId]) -> Option<bool> {
+    let offer = limited_wars::draft_offer(s, from, s.team_of(who), cities)?;
+    brain(s, who, AiDifficulty::Hard).would_settle(&player_view(s, who), &offer)
+}
+
+fn offered(s: &GameState, who: PlayerId) -> Option<Vec<CityId>> {
+    brain(s, who, AiDifficulty::Hard)
+        .orders(&player_view(s, who))
+        .into_iter()
+        .find_map(|o| match o {
+            Order::ProposeSettlement { cities, .. } => Some(cities),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_loser_signs_away_what_it_lost_and_takes_a_better_deal() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    take(&mut s, b[2], A);
+    assert_eq!(signs(&s, B, A, &[b[1], b[2]]), Some(true));
+    assert_eq!(signs(&s, B, A, &[b[1]]), Some(true));
+    assert_eq!(signs(&s, B, A, &[]), Some(true));
+}
+
+#[test]
+fn a_loser_refuses_a_city_nobody_took_unless_its_own_come_home() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    assert_eq!(signs(&s, B, A, &[b[1], b[3]]), Some(false));
+}
+
+#[test]
+fn a_winner_does_not_hand_everything_back() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    take(&mut s, b[2], A);
+    assert_eq!(signs(&s, A, B, &[]), Some(false));
+    assert_eq!(signs(&s, A, B, &[b[1], b[2]]), Some(true));
+}
+
+#[test]
+fn a_tired_war_draws_an_offer_the_other_side_signs() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    let (who, other) = [(A, B), (B, A)]
+        .into_iter()
+        .find(|(who, _)| offered(&s, *who).is_some())
+        .expect("one side offers");
+    let cities = offered(&s, who).unwrap();
+    assert_eq!(signs(&s, other, who, &cities), Some(true));
+}
+
+#[test]
+fn a_neighbor_pledges_against_a_conqueror_at_every_level() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    let turn = s.turn;
+    for _ in 0..3 {
+        s.diplomacy
+            .as_mut()
+            .unwrap()
+            .limited
+            .conquests
+            .push(Conquest {
+                team: TeamId(0),
+                points: 1,
+                turn,
+            });
+    }
+    let (s, _) = resolve_turn(&s, &Default::default());
+    let pact = player_view(&s, C)
+        .diplomacy
+        .pact
+        .clone()
+        .expect("a pact against A");
+    assert_eq!(pact.target, TeamId(0));
+    for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+        assert!(
+            brain(&s, C, level)
+                .orders(&player_view(&s, C))
+                .contains(&Order::Coalition {
+                    against: TeamId(0),
+                    join: true
+                }),
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn without_the_beta_no_settlement_is_offered() {
+    let World { mut s, b } = world(false);
+    take(&mut s, b[1], A);
+    assert_eq!(offered(&s, A), None);
+    assert_eq!(offered(&s, B), None);
+}
