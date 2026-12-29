@@ -341,9 +341,15 @@ fn balance_row(turn: u32, state: &GameState) -> BalanceRow {
                 fighting,
                 free,
                 threatened: home_defence(state, p.id),
-                allies: state.players.iter()
-                    .filter(|q| p.alive && q.alive && state.team_of(p.id) != state.team_of(q.id)
-                        && state.allied(p.id, q.id))
+                allies: state
+                    .players
+                    .iter()
+                    .filter(|q| {
+                        p.alive
+                            && q.alive
+                            && state.team_of(p.id) != state.team_of(q.id)
+                            && state.allied(p.id, q.id)
+                    })
                     .map(|q| q.id.0)
                     .collect(),
                 wars,
@@ -425,7 +431,47 @@ impl Collector {
     }
 
     pub fn observe_event(&mut self, resolved_turn: u32, event: &Event) {
+        use legatum_core::diplomacy::TreatyKind;
+        match event {
+            Event::ProposalCreated { proposal }
+            | Event::ProposalAccepted { proposal, .. }
+            | Event::ProposalRejected { proposal, .. }
+            | Event::ProposalExpired { proposal, .. }
+            | Event::ProposalInvalidated { proposal, .. }
+            | Event::ProposalWithdrawn { proposal, .. }
+                if matches!(
+                    proposal.kind,
+                    TreatyKind::OpenBorders | TreatyKind::Alliance
+                ) =>
+            {
+                self.diplomacy
+                    .access_events
+                    .push((resolved_turn, event.clone()))
+            }
+            Event::TreatyActivated { .. }
+            | Event::TreatyEnded { .. }
+            | Event::BordersOpened { .. }
+            | Event::BordersClosed { .. }
+            | Event::OrderFailed { .. } => self
+                .diplomacy
+                .access_events
+                .push((resolved_turn, event.clone())),
+            _ => {}
+        }
         match *event {
+            Event::MissionLost {
+                player,
+                chapter,
+                route,
+                vp,
+                ..
+            } => {
+                self.missions
+                    .entry((player, chapter, route))
+                    .or_default()
+                    .lost
+                    .push([resolved_turn, vp]);
+            }
             Event::MissionBegun {
                 player,
                 chapter,
@@ -508,7 +554,21 @@ impl Collector {
                     .or_default()
                     .gold_spent_on_items += i64::from(*gold);
             }
-            Event::ProductionCompleted { owner, item, .. } => {
+            Event::ProductionCompleted {
+                owner, item, city, ..
+            } => {
+                if matches!(
+                    item,
+                    ProductionItem::Building {
+                        building: BuildingKind::MunitionsWorks
+                    }
+                ) {
+                    self.investments
+                        .entry(owner.0)
+                        .or_default()
+                        .works_finished
+                        .push([resolved_turn, city.0]);
+                }
                 if let Some(i) = self
                     .bought_items
                     .iter()
@@ -1108,15 +1168,181 @@ impl Collector {
         state: &GameState,
         orders: &legatum_wasm::session::OrderMap,
     ) {
+        // #3894 observation only. Record decisions separately from resolved starts and scores.
+        use legatum_core::{diplomacy::TreatyKind, industry, missions, rules, visibility};
+        for (&p, submitted) in orders {
+            for s in missions::Slot::all() {
+                if !missions::record(state, p, s).is_some_and(|m| m.active)
+                    || !s.mission(state.player(p).faction).deeds.iter().any(|d| {
+                        matches!(
+                            d,
+                            missions::Deed::Friends(_) | missions::Deed::Abroad { .. }
+                        )
+                    })
+                {
+                    continue;
+                }
+                let partners = state
+                    .players
+                    .iter()
+                    .filter(|q| {
+                        q.alive
+                            && q.team != state.team_of(p)
+                            && (state.allied(p, q.id) || state.borders_open(p, q.id))
+                    })
+                    .map(|q| q.team.0)
+                    .collect();
+                let offered = submitted
+                    .iter()
+                    .filter_map(|o| match o {
+                        Order::ProposeTreaty {
+                            to,
+                            kind: TreatyKind::Alliance | TreatyKind::OpenBorders,
+                            ..
+                        } => Some(to.0),
+                        _ => None,
+                    })
+                    .collect();
+                self.diplomacy
+                    .partners
+                    .push((state.turn, p.0, s.chapter, s.route, partners, offered));
+            }
+            if submitted
+                .iter()
+                .any(|o| matches!(o, Order::PursueMission { .. }))
+            {
+                for err in rules::validate_orders(state, p, submitted) {
+                    let mut alt = submitted.to_vec();
+                    let failed = alt.remove(err.index);
+                    let left = rules::validate_orders(state, p, &alt).len();
+                    self.diplomacy.conflicts.push((
+                        state.turn,
+                        p.0,
+                        err.index,
+                        failed,
+                        err.message,
+                        left,
+                    ));
+                }
+            }
+        }
+        for (&player, submitted) in orders {
+            if !submitted
+                .iter()
+                .any(|o| matches!(o, Order::PursueMission { .. }))
+            {
+                continue;
+            }
+            let sight = visibility::visible_tiles(state, state.team_of(player));
+            let views = missions::views(state, player, &sight);
+            for (index, order) in submitted.iter().enumerate() {
+                let &Order::PursueMission {
+                    chapter,
+                    route,
+                    city,
+                } = order
+                else {
+                    continue;
+                };
+                let Some(m) = views
+                    .iter()
+                    .find(|m| m.player == player && m.chapter == chapter && m.route == route)
+                else {
+                    continue;
+                };
+                let mut alternative = submitted.to_vec();
+                alternative.remove(index);
+                let mut better = Vec::new();
+                for h in &m.cities {
+                    if Some(h.city) == city
+                        || h.blocker.is_some()
+                        || h.deeds.is_empty()
+                        || !h.deeds.iter().all(|d| d.done)
+                    {
+                        continue;
+                    }
+                    let mut test = submitted.to_vec();
+                    test[index] = Order::PursueMission {
+                        chapter,
+                        route,
+                        city: Some(h.city),
+                    };
+                    if rules::validate_orders(state, player, &test).is_empty() {
+                        better.push(h.city.0);
+                    }
+                }
+                let chosen = m.cities.iter().find(|h| Some(h.city) == city);
+                self.missions
+                    .entry((player, chapter, route))
+                    .or_default()
+                    .decisions
+                    .push(MissionDecision {
+                        turn: state.turn,
+                        from: m.city.map(|id| id.0),
+                        to: city.map(|id| id.0),
+                        was_active: m.status == missions::Status::Active,
+                        valid: rules::validate_orders(state, player, submitted).is_empty(),
+                        omission_valid: rules::validate_orders(state, player, &alternative)
+                            .is_empty(),
+                        current: m.deeds.clone(),
+                        initial: chosen.map_or_else(Vec::new, |h| h.deeds.clone()),
+                        ready_elsewhere: better,
+                    });
+            }
+        }
+        // Follow each completion through its next ten decisions. Report ownership separately.
+        if state.setup.industry {
+            for (&seat, inv) in &mut self.investments {
+                let player = PlayerId(seat);
+                if !state.player(player).alive {
+                    continue;
+                }
+                let mut observed = None;
+                for &[turn, city] in inv.works_finished.iter().rev() {
+                    let age = state.turn.saturating_sub(turn);
+                    if age > 10 {
+                        break;
+                    }
+                    if age == 0 {
+                        continue;
+                    }
+                    let site = state.cities.get(&legatum_core::CityId(city));
+                    let owner = site.map_or(-1, |c| i32::from(c.owner.0));
+                    let operating =
+                        site.is_some_and(|c| industry::city_has_working_munitions_works(state, c));
+                    let supply =
+                        observed.get_or_insert_with(|| industry::supply_summary(state, player));
+                    inv.works_followup.push([
+                        turn as i32,
+                        city as i32,
+                        age as i32,
+                        owner,
+                        i32::from(operating),
+                        supply.munitions_works_count,
+                        supply.coal_available,
+                        supply.niter_for_munitions,
+                        supply.munitions_used,
+                        supply.munitions_reserved,
+                        supply.munitions_supply,
+                        supply.munitions_spare_for_new,
+                    ]);
+                }
+            }
+        }
         // #3894 discovery only. Count distinct new intentions, before resolution.
         if state.setup.industry {
-            let works = ProductionItem::Building { building: BuildingKind::MunitionsWorks };
+            let works = ProductionItem::Building {
+                building: BuildingKind::MunitionsWorks,
+            };
             for (&player, submitted) in orders {
                 let mut starts = BTreeSet::new();
                 for order in submitted {
                     match order {
                         Order::SetProduction { city, item } | Order::BuyItem { city, item }
-                            if *item == works => { starts.insert(*city); }
+                            if *item == works =>
+                        {
+                            starts.insert(*city);
+                        }
                         _ => {}
                     }
                 }
@@ -1124,16 +1350,43 @@ impl Collector {
                     continue;
                 }
                 let mut queued = 0;
-                for c in state.cities_of(player).filter(|c| c.producing == Some(works)) {
+                for c in state
+                    .cities_of(player)
+                    .filter(|c| c.producing == Some(works))
+                {
                     starts.remove(&c.id);
                     queued += 1;
                 }
                 if !starts.is_empty() {
+                    let v = industry::view(state, player);
+                    for city in &starts {
+                        let purchase = submitted.iter().any(|o| matches!(o, Order::BuyItem { city: c, item } if c == city && *item == works));
+                        self.investments
+                            .entry(player.0)
+                            .or_default()
+                            .works_sites
+                            .push([
+                                state.turn as i32,
+                                city.0 as i32,
+                                i32::from(purchase),
+                                v.coal_available,
+                                v.niter_for_munitions,
+                            ]);
+                    }
                     let s = legatum_core::industry::supply_summary(state, player);
-                    self.investments.entry(player.0).or_default().works_orders.push([
-                        state.turn as i32, s.munitions_works_count, queued, starts.len() as i32,
-                        s.coal_available, s.niter_for_munitions, s.munitions_used,
-                    ]);
+                    self.investments
+                        .entry(player.0)
+                        .or_default()
+                        .works_orders
+                        .push([
+                            state.turn as i32,
+                            s.munitions_works_count,
+                            queued,
+                            starts.len() as i32,
+                            s.coal_available,
+                            s.niter_for_munitions,
+                            s.munitions_used,
+                        ]);
                 }
             }
         }
@@ -1427,6 +1680,12 @@ pub struct EmpireInvestments {
     /// Turn, working capacity, queued before orders, new cities, coal, free Niter, users.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub works_orders: Vec<[i32; 7]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works_sites: Vec<[i32; 5]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works_finished: Vec<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub works_followup: Vec<[i32; 12]>,
     pub city_captures: u32,
     pub completed: BTreeMap<String, u32>,
     pub upgraded: BTreeMap<String, u32>,
@@ -1438,6 +1697,17 @@ pub struct EmpireInvestments {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomacyTelemetry {
+    // All diplomacy access offers and outcomes. Only the simulator reads these.
+    #[serde(default)]
+    pub access_events: Vec<(u32, Event)>,
+    // At a decision with an active Friends or Abroad mission, by seat and slot:
+    // turn, seat, chapter, route, allied or open-border partners, proposed partners.
+    #[serde(default)]
+    pub partners: Vec<(u32, u8, u8, u8, Vec<u8>, Vec<u8>)>,
+    // Errors among batches with mission orders. Capture index, offending order and
+    // reason, then error count after omitting only that order. Never submit the copy.
+    #[serde(default)]
+    pub conflicts: Vec<(u32, u8, usize, Order, String, usize)>,
     /// Actual coalition trigger; unlike leader_* this includes opt-in expansion pressure.
     #[serde(default)]
     pub coalition_eligible_turns: u64,
@@ -1612,7 +1882,24 @@ struct MissionSlot {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MissionDecision {
+    turn: u32,
+    from: Option<u32>,
+    to: Option<u32>,
+    was_active: bool,
+    valid: bool,
+    omission_valid: bool,
+    current: Vec<legatum_core::missions::DeedProgress>,
+    initial: Vec<legatum_core::missions::DeedProgress>,
+    ready_elsewhere: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct MissionHistory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lost: Vec<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<MissionDecision>,
     /// Null if the chapter never opened while this seat was alive.
     #[serde(default)]
     legal_city_at_open: Option<bool>,
