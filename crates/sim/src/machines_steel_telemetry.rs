@@ -601,7 +601,12 @@ pub struct OrdersAndCompletionsSummary {
     pub machines_train_explicit_starts_accepted_air: u32,
     pub machines_train_explicit_starts_rejected_land: u32,
     pub machines_train_explicit_starts_rejected_air: u32,
-    /// Automatic production-queue advances into a Machines build (resolved without an explicit start order).
+    /// Automatic production-queue pops into a Machines build observed in post-step resolution
+    /// (requires pre-owned non-transferred city, new start or exact-item completion for repeat
+    /// same unit, and `eff_queue_count > post_queue_count`). Note: never add explicit starts and
+    /// queue auto-starts together as distinct builds (a paused/deferred build re-popped from the
+    /// queue can count again); scripted AI submits empty queues and missions only auto-build for
+    /// human seats, so expect ~0 on Hard AI runs.
     pub machines_train_queue_auto_starts_resolved_land: u32,
     pub machines_train_queue_auto_starts_resolved_air: u32,
     /// Switching an already-Machines build to a different Machines unit (excluded from net-new starts).
@@ -615,8 +620,8 @@ pub struct OrdersAndCompletionsSummary {
     pub machines_buy_orders_rejected_air: u32,
 
     /// Submitted `Order::UpgradeUnit` / `Order::UpgradeAircraft` classified via intra-player preturn
-    /// projection (includes earlier accepted `RemoveSiege`, `DisbandUnit`, and `UpgradeUnit`).
-    /// Trust resolved `machines_upgraded_*` events below as ground truth.
+    /// projection (includes earlier accepted `RemoveSiege`, `UpgradeSiege`, `DisbandUnit`, and
+    /// `UpgradeUnit`). Trust resolved `machines_upgraded_*` events below as ground truth.
     pub machines_upgrade_from_non_machine_orders_accepted_preturn_proj: u32,
     pub machines_upgrade_from_non_machine_orders_rejected_preturn_proj: u32,
     pub machines_upgrade_within_machines_orders_accepted_preturn_proj: u32,
@@ -811,6 +816,9 @@ struct SeatAccumulator {
     pre_factory_cities: BTreeSet<CityId>,
     /// Pre-step city `producing` items (used to detect automatic queue starts into Machines).
     pre_city_producing: BTreeMap<CityId, Option<ProductionItem>>,
+    /// Effective pre-resolution `production_queue` per owned city (starts from preturn queue;
+    /// updated by accepted `Order::SetProductionQueue` orders on that turn).
+    effective_city_queues: BTreeMap<CityId, Vec<ProductionItem>>,
     /// Cities that received an accepted explicit `SetProduction`/`SetProductionQueue` order setting a Machines head this turn.
     explicit_machines_train_cities_this_turn: BTreeMap<CityId, UnitKind>,
     /// Accepted preturn-projected non-Machine -> Machine `UpgradeUnit` count this turn (for disagreement check).
@@ -873,6 +881,7 @@ impl Observer {
                     in_industrial_window: false,
                     pre_factory_cities: BTreeSet::new(),
                     pre_city_producing: BTreeMap::new(),
+                    effective_city_queues: BTreeMap::new(),
                     explicit_machines_train_cities_this_turn: BTreeMap::new(),
                     accepted_non_machine_upgrades_this_turn: 0,
                     pre_unit_kinds: BTreeMap::new(),
@@ -956,10 +965,15 @@ impl Observer {
         let mut resolved_non_machine_upgrades_by_seat: BTreeMap<u8, u32> = BTreeMap::new();
         let mut machines_shortage_event_seats: BTreeSet<u8> = BTreeSet::new();
         let mut steel_shortage_event_seats: BTreeSet<u8> = BTreeSet::new();
-        let mut completed_production_cities: BTreeSet<(PlayerId, CityId)> = BTreeSet::new();
+        let mut completed_production_items: BTreeSet<(PlayerId, CityId, ProductionItem)> =
+            BTreeSet::new();
+        let mut transferred_cities: BTreeSet<CityId> = BTreeSet::new();
 
         for event in events {
             match *event {
+                Event::CityCaptured { city, .. } | Event::CityBought { city, .. } => {
+                    transferred_cities.insert(city);
+                }
                 Event::ProductionCompleted { city, owner, item } => {
                     if let Some(rem) = bought_this_turn.get_mut(&(city, owner, item))
                         && *rem > 0
@@ -967,7 +981,7 @@ impl Observer {
                         *rem -= 1;
                         continue;
                     }
-                    completed_production_cities.insert((owner, city));
+                    completed_production_items.insert((owner, city, item));
                     let Some(acc) = self.seats.get_mut(&owner.0) else {
                         continue;
                     };
@@ -1175,18 +1189,33 @@ impl Observer {
             }
         }
 
-        // Post-step checks per observed living seat:
-        // 1. Factories acquired via non-build/buy sources (MissionReward, Capture, BuyCity).
-        // 2. Automatic production-queue advances into a Machines build (distinct from explicit orders).
-        // 3. Disagreement between accepted preturn-projected non-Machine -> Machine upgrade orders
-        //    and resolved `Event::UnitUpgraded` events.
+        // Post-step checks per observed seat:
+        // 1. One-time consume of per-turn transient state (`std::mem::take`) so an eliminated
+        //    seat (skipped by future `observe_pre_step` calls) is checked once on its elimination
+        //    turn and never leaks stale per-turn counts into subsequent dead turns.
+        // 2. Factories acquired via non-build/buy sources (MissionReward, Capture, BuyCity).
+        // 3. Automatic production-queue pops into a Machines build (strictly requires pre-owned,
+        //    non-transferred city, no explicit Machines order for that item, new start or exact-item
+        //    production completion for repeat-same-unit, AND strictly fewer copies of that item in
+        //    post-step `production_queue` than in `effective_city_queues`).
         for (&seat, acc) in &mut self.seats {
             let pid = PlayerId(seat);
+            let accepted_upgrades =
+                std::mem::take(&mut acc.accepted_non_machine_upgrades_this_turn);
+            let pre_factory_cities = std::mem::take(&mut acc.pre_factory_cities);
+            let pre_city_producing = std::mem::take(&mut acc.pre_city_producing);
+            let effective_city_queues = std::mem::take(&mut acc.effective_city_queues);
+            let explicit_machines_train_cities =
+                std::mem::take(&mut acc.explicit_machines_train_cities_this_turn);
+            let completed_or_bought_factory_cities =
+                std::mem::take(&mut acc.completed_or_bought_factory_cities_this_turn);
+            acc.pre_unit_kinds.clear();
+
             let resolved_upgrades = resolved_non_machine_upgrades_by_seat
                 .get(&seat)
                 .copied()
                 .unwrap_or(0);
-            if acc.accepted_non_machine_upgrades_this_turn != resolved_upgrades {
+            if accepted_upgrades != resolved_upgrades {
                 acc.data
                     .options_and_blockers
                     .turns_submitted_vs_resolved_machines_upgrade_mismatch += 1;
@@ -1196,26 +1225,36 @@ impl Observer {
             }
             for c in state.cities_of(pid) {
                 if c.buildings.has_building(BuildingKind::Factory)
-                    && !acc.pre_factory_cities.contains(&c.id)
-                    && !acc
-                        .completed_or_bought_factory_cities_this_turn
-                        .contains(&c.id)
+                    && !pre_factory_cities.contains(&c.id)
+                    && !completed_or_bought_factory_cities.contains(&c.id)
                 {
                     acc.data
                         .orders_and_completions
                         .factory_acquired_other_source += 1;
                 }
-                if let Some(ProductionItem::Unit { unit }) = c.producing
+                if let Some(item @ ProductionItem::Unit { unit }) = c.producing
                     && industry::unit_machines_need(unit)
                 {
-                    let pre_item = acc.pre_city_producing.get(&c.id).copied().flatten();
-                    let had_explicit =
-                        acc.explicit_machines_train_cities_this_turn.get(&c.id) == Some(&unit);
-                    let completed_prior = completed_production_cities.contains(&(pid, c.id));
-                    let started_new_in_resolution = acc.pre_city_producing.contains_key(&c.id)
-                        && !had_explicit
-                        && (pre_item != Some(ProductionItem::Unit { unit }) || completed_prior);
-                    if started_new_in_resolution {
+                    if !pre_city_producing.contains_key(&c.id) || transferred_cities.contains(&c.id)
+                    {
+                        continue;
+                    }
+                    let pre_item = pre_city_producing.get(&c.id).copied().flatten();
+                    let had_explicit = explicit_machines_train_cities.get(&c.id) == Some(&unit);
+                    let completed_same_unit =
+                        completed_production_items.contains(&(pid, c.id, item));
+                    let started_new_in_resolution =
+                        (!had_explicit && pre_item != Some(item)) || completed_same_unit;
+                    let eff_queue_count = effective_city_queues
+                        .get(&c.id)
+                        .map_or(0, |q| q.iter().filter(|&&q_item| q_item == item).count());
+                    let post_queue_count = c
+                        .production_queue
+                        .iter()
+                        .filter(|&&q_item| q_item == item)
+                        .count();
+                    let popped_from_queue = eff_queue_count > post_queue_count;
+                    if started_new_in_resolution && popped_from_queue {
                         if data::is_aircraft(unit) {
                             acc.data
                                 .orders_and_completions
@@ -1382,14 +1421,17 @@ fn observe_seat_pre_step(
     acc.explicit_machines_train_cities_this_turn.clear();
     acc.accepted_non_machine_upgrades_this_turn = 0;
 
-    // Snapshot pre-step owned Factories, city production, and unit/aircraft kinds for post-step attribution.
+    // Snapshot pre-step owned Factories, city production, queues, and unit/aircraft kinds for post-step attribution.
     acc.pre_factory_cities.clear();
     acc.pre_city_producing.clear();
+    acc.effective_city_queues.clear();
     for c in state.cities_of(pid) {
         if c.buildings.has_building(BuildingKind::Factory) {
             acc.pre_factory_cities.insert(c.id);
         }
         acc.pre_city_producing.insert(c.id, c.producing);
+        acc.effective_city_queues
+            .insert(c.id, c.production_queue.clone());
     }
     acc.pre_unit_kinds.clear();
     for u in state.units_of(pid) {
@@ -2652,15 +2694,20 @@ fn observe_submitted_orders(
     let mut accepted_forge_or_factory = false;
     let mut raw_submitted_forge_or_factory = false;
 
-    // Lazily cloned intra-player projection covering earlier accepted `RemoveSiege`, `DisbandUnit`,
-    // and `UpgradeUnit` orders so submitted `UpgradeUnit` target classification reflects earlier
-    // accepted supply changes in the same order list.
+    // Lazily cloned intra-player projection covering earlier accepted `RemoveSiege`,
+    // `UpgradeSiege`, `DisbandUnit`, and `UpgradeUnit` orders so submitted `UpgradeUnit` target
+    // classification reflects earlier accepted supply changes in the same order list.
     let mut unit_proj: Option<GameState> = None;
 
     for (idx, order) in seat_orders.iter().enumerate() {
         let rejected = rejected_indices.contains(&idx);
         match *order {
             Order::SetProduction { city, item } => {
+                if !rejected
+                    && !matches!(item, ProductionItem::Unit { unit } if industry::unit_machines_need(unit))
+                {
+                    acc.explicit_machines_train_cities_this_turn.remove(&city);
+                }
                 record_train_order(
                     acc,
                     state,
@@ -2676,6 +2723,14 @@ fn observe_submitted_orders(
                 );
             }
             Order::SetProductionQueue { city, ref queue } => {
+                if !rejected {
+                    acc.effective_city_queues
+                        .insert(city, queue.iter().skip(1).copied().collect());
+                    if !matches!(queue.first(), Some(ProductionItem::Unit { unit }) if industry::unit_machines_need(*unit))
+                    {
+                        acc.explicit_machines_train_cities_this_turn.remove(&city);
+                    }
+                }
                 if let Some(&head) = queue.first() {
                     record_train_order(
                         acc,
@@ -2855,10 +2910,16 @@ fn observe_submitted_orders(
                     }
                 }
             }
-            Order::UpgradeSiege { .. } => {
+            Order::UpgradeSiege { unit } => {
                 acc.data
                     .orders_and_completions
                     .upgrade_siege_orders_submitted += 1;
+                if !rejected {
+                    let proj = unit_proj.get_or_insert_with(|| state.clone());
+                    if let Some(su) = proj.units.get_mut(&unit) {
+                        su.siege = true;
+                    }
+                }
             }
             Order::DisbandUnit { unit } => {
                 if let Some(u) = state.units.get(&unit) {
@@ -4331,6 +4392,394 @@ mod tests {
         assert_eq!(
             seat.timing.first_machines_source_sticky,
             Some(MachineAcquisitionSource::UpgradedFromSteel)
+        );
+    }
+
+    /// Blocking regression (review 01d57272): accepted non-Machine -> Machine upgrades on an
+    /// elimination turn must be consumed once via `std::mem::take` so:
+    /// - matched upgrade on elimination turn -> 0 mismatches on elimination turn AND across 3 dead turns;
+    /// - unmatched accepted upgrade on elimination turn -> exactly 1 mismatch on elimination turn AND
+    ///   never incremented again on subsequent dead turns (when `observe_pre_step` skips dead seats).
+    #[test]
+    fn elimination_turn_accepted_upgrades_consumed_once_matched_and_unmatched() {
+        let mut s = synthetic_six_player_state(60010);
+        // Pick two distinct naturally drawn gold+cavalry seats without modifying `setup.players`.
+        let eligible: Vec<PlayerId> = s
+            .players
+            .iter()
+            .filter(|p| {
+                !data::no_gold_rules(s.setup.rule_experiments.faction_rules_off, p.faction)
+                    && p.faction != Faction::Aztecs
+            })
+            .map(|p| p.id)
+            .collect();
+        assert!(eligible.len() >= 2);
+        let seat_matched = eligible[0];
+        let seat_unmatched = eligible[1];
+
+        let mut cav_matched = UnitId(0);
+        let mut cav_unmatched = UnitId(0);
+        for &(pid, is_matched) in &[(seat_matched, true), (seat_unmatched, false)] {
+            let cid = CityId(u32::from(pid.0) + 1);
+            let off = s.cities[&cid].pos.to_offset();
+            let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+            let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+            grant_techs_through_era(&mut s, pid, 4);
+            s.player_mut(pid).techs.insert(TechId::Combustion);
+            s.player_mut(pid).techs.insert(TechId::Automobile);
+            place_resource(
+                &mut s,
+                iron_tile,
+                Some(pid),
+                Some(cid),
+                Resource::Iron,
+                true,
+            );
+            place_resource(&mut s, oil_tile, Some(pid), Some(cid), Resource::Oil, true);
+            {
+                let c = s.cities.get_mut(&cid).unwrap();
+                c.buildings.insert(BuildingKind::Forge);
+                c.buildings.insert(BuildingKind::Factory);
+            }
+            let cav = add_unit(&mut s, pid, UnitKind::Cavalry, iron_tile);
+            if is_matched {
+                cav_matched = cav;
+            } else {
+                cav_unmatched = cav;
+            }
+        }
+
+        let mut turn1_orders = BTreeMap::new();
+        turn1_orders.insert(seat_matched, vec![Order::UpgradeUnit { unit: cav_matched }]);
+        turn1_orders.insert(
+            seat_unmatched,
+            vec![Order::UpgradeUnit {
+                unit: cav_unmatched,
+            }],
+        );
+        assert!(validate_orders(&s, seat_matched, &turn1_orders[&seat_matched]).is_empty());
+        assert!(validate_orders(&s, seat_unmatched, &turn1_orders[&seat_unmatched]).is_empty());
+
+        let no_ignore = [false; 8];
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+
+        // Turn 1: Both seats submit accepted Cavalry -> EarlyTank upgrades.
+        // Simulate simultaneous elimination of BOTH seats on Turn 1:
+        // - `seat_matched` has a matching `Event::UnitUpgraded` before elimination;
+        // - `seat_unmatched` has NO matching `Event::UnitUpgraded` (e.g. unit/seat lost before upgrade).
+        obs.observe_pre_step(&s, &turn1_orders);
+        let (mut s_after, mut ev1) = resolve_turn(&s, &turn1_orders);
+        ev1.retain(|e| {
+            !matches!(
+                e,
+                Event::UnitUpgraded { owner, .. } if *owner == seat_unmatched
+            )
+        });
+        assert!(ev1.iter().any(|e| matches!(
+            e,
+            Event::UnitUpgraded { owner, to: UnitKind::EarlyTank, .. } if *owner == seat_matched
+        )));
+        // Eliminate both seats at end of Turn 1.
+        for dead in [seat_matched, seat_unmatched] {
+            s_after.player_mut(dead).alive = false;
+            s_after.cities.retain(|_, c| c.owner != dead);
+            s_after.units.retain(|_, u| u.owner != dead);
+        }
+        obs.observe_post_step(1, &s_after, &ev1);
+
+        // Turns 2, 3, 4: Run 3 further steps with BOTH seats dead.
+        let empty = BTreeMap::new();
+        let mut cur = s_after;
+        for t in 2..=4 {
+            obs.observe_pre_step(&cur, &empty);
+            let (next, ev) = resolve_turn(&cur, &empty);
+            obs.observe_post_step(t, &next, &ev);
+            cur = next;
+        }
+
+        let tel = obs.finish();
+        let matched = &tel.seats[&seat_matched.0];
+        let unmatched = &tel.seats[&seat_unmatched.0];
+        assert!(matched.invariants.all_zero(), "{:?}", matched.invariants);
+        assert!(
+            unmatched.invariants.all_zero(),
+            "{:?}",
+            unmatched.invariants
+        );
+        assert_eq!(matched.living_turns_observed, 1);
+        assert_eq!(unmatched.living_turns_observed, 1);
+        assert_eq!(
+            matched
+                .orders_and_completions
+                .machines_upgrade_from_non_machine_orders_accepted_preturn_proj,
+            1
+        );
+        assert_eq!(
+            matched
+                .orders_and_completions
+                .machines_upgraded_from_steel_unit,
+            1
+        );
+        assert_eq!(
+            matched
+                .options_and_blockers
+                .turns_submitted_vs_resolved_machines_upgrade_mismatch,
+            0,
+            "matched elimination-turn upgrade must produce 0 mismatches across subsequent dead turns"
+        );
+        assert_eq!(
+            unmatched
+                .orders_and_completions
+                .machines_upgrade_from_non_machine_orders_accepted_preturn_proj,
+            1
+        );
+        assert_eq!(
+            unmatched
+                .orders_and_completions
+                .machines_upgraded_from_steel_unit,
+            0
+        );
+        assert_eq!(
+            unmatched
+                .options_and_blockers
+                .turns_submitted_vs_resolved_machines_upgrade_mismatch,
+            1,
+            "unmatched elimination-turn upgrade must record exactly 1 mismatch on the elimination turn and 0 on subsequent dead turns"
+        );
+    }
+
+    /// Audit of `machines_train_queue_auto_starts_resolved_*`:
+    /// - Repeat same unit popped from `production_queue` after exact-item completion -> counted (1).
+    /// - Separate `BuyItem(EarlyTank)` while city continues unfinished `EarlyTank` (no queue) -> 0.
+    /// - Non-queue automatic transition into `EarlyTank` (empty queue, no explicit order) -> 0.
+    /// - Transferred/captured city (`Event::CityCaptured`) -> 0.
+    #[test]
+    fn queue_auto_start_repeat_same_unit_vs_captured_city_and_non_queue_transition() {
+        let mut s = synthetic_six_player_state(60011);
+        let me = first_gold_using_seat(&s);
+        let other = PlayerId((me.0 + 1) % 6);
+        let cid = CityId(u32::from(me.0) + 1);
+        let off = s.cities[&cid].pos.to_offset();
+        let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+        let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+
+        grant_techs_through_era(&mut s, me, 4);
+        s.player_mut(me).techs.insert(TechId::Combustion);
+        s.player_mut(me).techs.insert(TechId::Automobile);
+        place_resource(&mut s, iron_tile, Some(me), Some(cid), Resource::Iron, true);
+        place_resource(&mut s, oil_tile, Some(me), Some(cid), Resource::Oil, true);
+        // Add a second working Forge + Factory city so 2 Machines units can be held simultaneously.
+        let cid2 = CityId(20);
+        let pos2 = Hex::from_offset(off.0 + 3, off.1);
+        let mut c2 = s.cities[&cid].clone();
+        c2.id = cid2;
+        c2.name = "SecondCity".into();
+        c2.pos = pos2;
+        c2.is_capital = false;
+        c2.original_capital = false;
+        s.cities.insert(cid2, c2);
+        claim_radius_1(&mut s, cid2, me, pos2);
+        for c_id in [cid, cid2] {
+            let c = s.cities.get_mut(&c_id).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
+        }
+
+        let early_tank = ProductionItem::Unit {
+            unit: UnitKind::EarlyTank,
+        };
+        let no_ignore = [false; 8];
+        let empty = BTreeMap::new();
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+
+        // Turn 1 (repeat same unit from queue): City 1 finishes EarlyTank via Production with
+        // `[EarlyTank]` queued behind it -> must pop queue and count +1.
+        {
+            let cost = economy::city_production_cost(&s, &s.cities[&cid], early_tank);
+            let c = s.cities.get_mut(&cid).unwrap();
+            c.producing = Some(early_tank);
+            c.production_stored = cost;
+            c.production_queue = vec![early_tank];
+        }
+        obs.observe_pre_step(&s, &empty);
+        let (mut s2, ev1) = resolve_turn(&s, &empty);
+        obs.observe_post_step(1, &s2, &ev1);
+        assert_eq!(s2.cities[&cid].producing, Some(early_tank));
+        assert!(s2.cities[&cid].production_queue.is_empty());
+
+        // Turn 2 (separate BuyItem while continuing unfinished EarlyTank with empty queue):
+        // Give 3rd Forge+Factory so BuyItem is legal alongside 1 active + 1 reserved EarlyTank.
+        let cid3 = CityId(21);
+        let pos3 = Hex::from_offset(off.0, off.1 + 3);
+        let mut c3 = s2.cities[&cid].clone();
+        c3.id = cid3;
+        c3.name = "ThirdCity".into();
+        c3.pos = pos3;
+        c3.is_capital = false;
+        c3.original_capital = false;
+        c3.producing = None;
+        c3.production_stored = 0;
+        c3.production_queue.clear();
+        s2.cities.insert(cid3, c3);
+        claim_radius_1(&mut s2, cid3, me, pos3);
+        // Ensure City 1 won't complete EarlyTank this turn, and buy EarlyTank in City 1.
+        s2.cities.get_mut(&cid).unwrap().production_stored = 0;
+        let mut buy_orders = BTreeMap::new();
+        buy_orders.insert(
+            me,
+            vec![Order::BuyItem {
+                city: cid,
+                item: early_tank,
+            }],
+        );
+        assert!(validate_orders(&s2, me, &buy_orders[&me]).is_empty());
+        obs.observe_pre_step(&s2, &buy_orders);
+        let (s3, ev2) = resolve_turn(&s2, &buy_orders);
+        obs.observe_post_step(2, &s3, &ev2);
+
+        // Turn 3 (non-queue transition in City 2: producing becomes EarlyTank without EarlyTank in queue).
+        obs.observe_pre_step(&s3, &empty);
+        let mut s4_synth = s3.clone();
+        s4_synth.turn += 1;
+        s4_synth.cities.get_mut(&cid2).unwrap().producing = Some(early_tank);
+        obs.observe_post_step(3, &s4_synth, &[]);
+
+        // Turn 4 (captured/transferred city with `Event::CityCaptured` even if queue shrunk).
+        s4_synth.cities.get_mut(&cid3).unwrap().production_queue = vec![early_tank];
+        obs.observe_pre_step(&s4_synth, &empty);
+        let mut s5_synth = s4_synth.clone();
+        s5_synth.turn += 1;
+        s5_synth.cities.get_mut(&cid3).unwrap().producing = Some(early_tank);
+        s5_synth
+            .cities
+            .get_mut(&cid3)
+            .unwrap()
+            .production_queue
+            .clear();
+        let cap_events = vec![Event::CityCaptured {
+            city: cid3,
+            from: other,
+            to: me,
+            bounty: None,
+            walled: false,
+        }];
+        obs.observe_post_step(4, &s5_synth, &cap_events);
+
+        let tel = obs.finish();
+        let seat = &tel.seats[&me.0];
+        assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_train_queue_auto_starts_resolved_land,
+            1,
+            "only the genuine repeat-same-unit queue pop on Turn 1 must count"
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_train_queue_auto_starts_resolved_air,
+            0
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_completed_production_land,
+            1
+        );
+        assert_eq!(seat.orders_and_completions.machines_bought_land, 1);
+    }
+
+    /// N1 regression (review 2d8d4a68): an accepted `Order::UpgradeSiege` earlier in the same
+    /// order list consumes 1 spare Steel and must be projected (`su.siege = true`) before
+    /// classifying a later `Order::UpgradeUnit`. With 1 spare Steel, Oil, working Factory, and
+    /// Niter, `[UpgradeSiege(Archer), UpgradeUnit(Pikeman)]` is fully valid and resolves Pikeman
+    /// to Musketman (NOT MechanisedInfantry); the observer must NOT record a submitted Machines
+    /// upgrade or set `first_machines_net_new_accepted_order_turn`.
+    #[test]
+    fn n1_accepted_upgrade_siege_projected_before_later_unit_upgrade() {
+        let mut s = synthetic_six_player_state(60012);
+        let me = first_gold_using_seat(&s);
+        let cid = CityId(u32::from(me.0) + 1);
+        let off = s.cities[&cid].pos.to_offset();
+        let iron_tile = Hex::from_offset(off.0 + 1, off.1);
+        let oil_tile = Hex::from_offset(off.0, off.1 + 1);
+        let niter_tile = Hex::from_offset(off.0 - 1, off.1);
+
+        // World War + MechanisedWarfare (Pikeman -> Musketman -> Rifleman -> TrenchInfantry ->
+        // Infantry -> MechanisedInfantry; with 0 Munitions Works and 1 Niter, losing the 1 spare
+        // Steel to UpgradeSiege stops the upgrade cleanly at Musketman!).
+        grant_techs_through_era(&mut s, me, 6);
+        s.player_mut(me).techs.insert(TechId::MechanisedWarfare);
+        place_resource(&mut s, iron_tile, Some(me), Some(cid), Resource::Iron, true);
+        place_resource(&mut s, oil_tile, Some(me), Some(cid), Resource::Oil, true);
+        place_resource(
+            &mut s,
+            niter_tile,
+            Some(me),
+            Some(cid),
+            Resource::Niter,
+            true,
+        );
+        {
+            let c = s.cities.get_mut(&cid).unwrap();
+            c.buildings.insert(BuildingKind::Forge);
+            c.buildings.insert(BuildingKind::Factory);
+        }
+        s.player_mut(me).gold = 5000;
+        let archer = add_unit(&mut s, me, UnitKind::Archer, iron_tile);
+        let pikeman = add_unit(&mut s, me, UnitKind::Pikeman, oil_tile);
+
+        // Confirm preconditions: 1 spare Steel before orders, and BOTH orders validate cleanly.
+        assert_eq!(industry::supply_summary(&s, me).steel_spare(), 1);
+        let mut orders = BTreeMap::new();
+        orders.insert(
+            me,
+            vec![
+                Order::UpgradeSiege { unit: archer },
+                Order::UpgradeUnit { unit: pikeman },
+            ],
+        );
+        assert!(
+            validate_orders(&s, me, &orders[&me]).is_empty(),
+            "N1 batch must pass core validation: {:?}",
+            validate_orders(&s, me, &orders[&me])
+        );
+
+        let no_ignore = [false; 8];
+        let mut obs = Observer::new(&s, None, &no_ignore).unwrap();
+        obs.observe_pre_step(&s, &orders);
+        let (s_after, ev) = resolve_turn(&s, &orders);
+        obs.observe_post_step(1, &s_after, &ev);
+
+        // Confirm core actually upgraded Pikeman to Musketman (NOT MechanisedInfantry).
+        assert_eq!(s_after.units[&pikeman].kind, UnitKind::Musketman);
+        assert!(s_after.units[&archer].siege);
+
+        let tel = obs.finish();
+        let seat = &tel.seats[&me.0];
+        assert!(seat.invariants.all_zero(), "{:?}", seat.invariants);
+        assert_eq!(
+            seat.orders_and_completions.upgrade_siege_orders_submitted,
+            1
+        );
+        assert_eq!(
+            seat.orders_and_completions.upgrade_siege_orders_succeeded,
+            1
+        );
+        assert_eq!(
+            seat.orders_and_completions
+                .machines_upgrade_from_non_machine_orders_accepted_preturn_proj,
+            0,
+            "projected UpgradeSiege consumed the 1 spare Steel so Pikeman stops at Musketman"
+        );
+        assert_eq!(
+            seat.orders_and_completions.machines_total_new_acquisitions,
+            0
+        );
+        assert_eq!(seat.timing.first_machines_net_new_accepted_order_turn, None);
+        assert_eq!(seat.timing.first_machines_raw_submitted_order_turn, None);
+        assert_eq!(
+            seat.options_and_blockers
+                .turns_submitted_vs_resolved_machines_upgrade_mismatch,
+            0
         );
     }
 
