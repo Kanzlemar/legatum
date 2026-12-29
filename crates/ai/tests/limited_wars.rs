@@ -27,6 +27,11 @@ fn city(s: &mut GameState, owner: PlayerId, x: i32, y: i32) -> CityId {
 }
 
 fn world(limited: bool) -> World {
+    world_with(limited, false)
+}
+
+/// `allied`: C is on B's team.
+fn world_with(limited: bool, allied: bool) -> World {
     let mut setup = GameSetup::all_ai(11);
     setup.width = 36;
     setup.height = 24;
@@ -40,6 +45,9 @@ fn world(limited: bool) -> World {
         .zip([Faction::Rome, Faction::Germany, Faction::Athens])
     {
         p.faction = f;
+    }
+    if allied {
+        setup.players[2].team = setup.players[1].team;
     }
     let mut s = blank_game(&setup, Map::new(36, 24, Terrain::Grassland));
     s.turn = 40;
@@ -273,20 +281,27 @@ fn an_offer_that_saves_cities_is_never_declined() {
 
 #[test]
 fn a_quoted_answer_is_the_one_the_ai_gives() {
-    let World { mut s, b } = world(true);
-    take(&mut s, b[1], A);
-    s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 1;
-    let (s, _) = resolve_turn(&s, &Default::default());
-    // Berlin for Munich: once open, the offer alone brings Berlin home.
-    let quoted = signs(&s, B, A, &[b[2]]);
-    let offer = Order::ProposeSettlement {
-        to: TeamId(1),
-        cities: vec![b[2]],
-    };
-    let (s, _) = resolve_turn(&s, &[(A, vec![offer])].into());
-    let live = s.diplomacy.as_ref().unwrap().proposals[0].clone();
-    let answer = brain(&s, B, AiDifficulty::Hard).would_settle(&player_view(&s, B), &live);
-    assert_eq!((quoted, answer), (Some(false), Some(false)));
+    // Peace already announced, announced as the offer opens, and still a turn away.
+    for (since, signed) in [(1, false), (20, false), (21, true)] {
+        let World { mut s, b } = world(true);
+        take(&mut s, b[0], A);
+        s.diplomacy.as_mut().unwrap().limited.tolls[0].since = since;
+        let (s, _) = resolve_turn(&s, &Default::default());
+        // Berlin for Munich: in the last turns the open offer alone brings Berlin home.
+        let quoted = signs(&s, B, A, &[b[3]]);
+        let offer = Order::ProposeSettlement {
+            to: TeamId(1),
+            cities: vec![b[3]],
+        };
+        let (s, _) = resolve_turn(&s, &[(A, vec![offer])].into());
+        let live = s.diplomacy.as_ref().unwrap().proposals[0].clone();
+        let answer = brain(&s, B, AiDifficulty::Hard).would_settle(&player_view(&s, B), &live);
+        assert_eq!(
+            (quoted, answer),
+            (Some(signed), Some(signed)),
+            "since {since}"
+        );
+    }
 }
 
 #[test]
@@ -309,20 +324,48 @@ fn nobody_offers_a_settlement_on_the_last_turn() {
     }
 }
 
-#[test]
-fn an_offer_stops_before_the_conquest_that_unites_the_neighbours() {
-    let World { mut s, b } = world(true);
-    take(&mut s, b[0], A);
+/// Whether A, one point short of uniting its neighbours with Berlin, offers to keep `city`.
+fn volunteers(s: &GameState, city: CityId) -> bool {
+    let mut s = s.clone();
     let turn = s.turn;
     let (team, points) = (TeamId(0), 1);
     let d = s.diplomacy.as_mut().unwrap();
     d.limited.conquests.push(Conquest { team, points, turn });
-    for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
-        for o in brain(&s, A, level).orders(&player_view(&s, A)) {
-            assert!(
-                !matches!(&o, Order::ProposeSettlement { cities, .. } if cities.contains(&b[0])),
-                "{level:?}: {o:?}"
-            );
-        }
-    }
+    d.limited.tolls[0].since = 1;
+    let (s, _) = resolve_turn(&s, &Default::default());
+    [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard].map(|level| {
+        brain(&s, A, level)
+            .orders(&player_view(&s, A))
+            .iter()
+            .any(|o| matches!(o, Order::ProposeSettlement { cities, .. } if cities.contains(&city)))
+    }) != [false; 3]
+}
+
+#[test]
+fn an_offer_stops_before_the_conquest_that_unites_the_neighbours() {
+    // C, a third team, keeps its capital.
+    let World { mut s, b } = world(true);
+    take(&mut s, b[0], A);
+    assert!(!volunteers(&s, b[0]));
+
+    // C is B's teammate: its capital stands for both.
+    let World { mut s, b } = world_with(true, true);
+    take(&mut s, b[0], A);
+    assert!(!volunteers(&s, b[0]));
+
+    // B holds C's capital by law beside its own: losing one leaves it Berlin.
+    let World { mut s, .. } = world(true);
+    let athens = s.cities.values().find(|c| c.founder == C).unwrap().id;
+    city(&mut s, C, 31, 16);
+    s.cities.get_mut(&athens).unwrap().owner = B;
+    take(&mut s, athens, A);
+    assert!(!volunteers(&s, athens));
+
+    // Berlin is the last capital but A's own: taking it wins.
+    let World { mut s, b } = world(true);
+    let athens = s.cities.values().find(|c| c.founder == C).unwrap().id;
+    city(&mut s, C, 31, 16);
+    s.cities.get_mut(&athens).unwrap().owner = A;
+    take(&mut s, b[0], A);
+    assert!(volunteers(&s, b[0]));
 }

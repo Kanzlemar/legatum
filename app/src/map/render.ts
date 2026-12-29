@@ -12,7 +12,7 @@ import type { CityPlan } from './orderMarks';
 import type { BuildingKind, CityBuildFocus, CityView, Faction, Hex, PlayerId, PlayerView, ProductionItem, UnitKind, UnitView } from '../types';
 import { growthProgress, productionProgress, type GrowthProgress } from '../cityProgress';
 import type { GoalPreview } from '../goalActions';
-import { itemIcon, itemName, sameItem, unitClass } from '../data';
+import { isWaterTerrain, itemIcon, itemName, sameItem, unitClass } from '../data';
 import { isFighter } from '../airText';
 import { capitalStar } from '../capitalMark';
 import { hexEq, hexCorner, hexToPixel, pixelToHex, neighbors, tileIndex } from '../hex';
@@ -483,7 +483,47 @@ export function terrainLanded(): boolean {
 }
 
 // ---- performance probe (read by tests and the perf script via window.legatumMap.perf) ----
-export const perf = { frames: 0, partialFrames: 0, drawMs: 0, maxMs: 0, workMs: 0, buildMs: 0, updateMs: 0, measureFrames: false, fxFrames: 0, fxMs: 0, fxMaxMs: 0, momentFrames: 0, momentMs: 0, momentMaxMs: 0, reset() { this.frames = 0; this.partialFrames = 0; this.drawMs = 0; this.maxMs = 0; this.workMs = 0; this.fxFrames = 0; this.fxMs = 0; this.fxMaxMs = 0; this.momentFrames = 0; this.momentMs = 0; this.momentMaxMs = 0; } };
+export type SurfaceFrameReason = 'camera' | 'hover' | 'idle' | 'anim' | 'turn' | 'load' | 'other';
+const emptySurfaceReasons = (): Record<SurfaceFrameReason, number> => ({
+  camera: 0, hover: 0, idle: 0, anim: 0, turn: 0, load: 0, other: 0,
+});
+export const perf = {
+  frames: 0,
+  partialFrames: 0,
+  overlayOnlyFrames: 0,
+  surfaceFrames: 0,
+  surfaceDeferred: 0,
+  surfaceReasons: emptySurfaceReasons(),
+  drawMs: 0,
+  maxMs: 0,
+  workMs: 0,
+  buildMs: 0,
+  updateMs: 0,
+  measureFrames: false,
+  fxFrames: 0,
+  fxMs: 0,
+  fxMaxMs: 0,
+  momentFrames: 0,
+  momentMs: 0,
+  momentMaxMs: 0,
+  reset() {
+    this.frames = 0;
+    this.partialFrames = 0;
+    this.overlayOnlyFrames = 0;
+    this.surfaceFrames = 0;
+    this.surfaceDeferred = 0;
+    this.surfaceReasons = emptySurfaceReasons();
+    this.drawMs = 0;
+    this.maxMs = 0;
+    this.workMs = 0;
+    this.fxFrames = 0;
+    this.fxMs = 0;
+    this.fxMaxMs = 0;
+    this.momentFrames = 0;
+    this.momentMs = 0;
+    this.momentMaxMs = 0;
+  },
+};
 
 // ---- movement reach for the selected unit ----
 
@@ -1362,7 +1402,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     if (u.occupation_lock != null) lockMarks.push({ x, y, w: tw });
     const hasMini = isBarbarian(u.owner) ? barbarianMiniature(u.kind as UnitKind) : !!miniatureImage(u.kind as UnitKind, faction);
     const unitTile = view.tiles[tileIndex(u.pos, view.width, view.height)];
-    const embarked = unitTile?.terrain === 'Coast';
+    const embarked = isWaterTerrain(unitTile?.terrain);
     const rect = unitOverlapRect(x, y, tw, hasMini, u.military, u.hp < 100 || doomed);
     drawnUnits.push({ id: u.id, pos: u.pos, rect });
     if (embarked && inp.idle && !inp.unitPos.has(u.id)) {
@@ -2257,7 +2297,7 @@ export function bannerMeters(c: CityView, faction?: Faction, focus: CityBuildFoc
     out.push(production.state === 'idle'
       // An automated or province-managed idle city chooses at Ready: never show the red "Build" prompt.
       ? auto ? { kind: 'production', fraction: 0, text: 'Auto', paused: true, icon: auto.icon, inkIcon: true }
-        : provinceManaged ? { kind: 'production', fraction: 0, text: 'Province', paused: true, icon: 'building-workshop', inkIcon: true }
+        : provinceManaged ? { kind: 'production', fraction: 0, text: c.detail?.colony ? 'Colony' : 'Province', paused: true, icon: 'building-workshop', inkIcon: true }
         : { kind: 'production', fraction: 0, text: 'Build', bad: true, icon: null }
       : {
         kind: 'production', fraction: q24(production.needed > 0 ? production.stored / production.needed : 0),
@@ -2757,7 +2797,7 @@ function resolveUnitAnimFrame(u: UnitView, faction: Faction | undefined, inp: Re
 /** On the 3D table, a unit with no solid piece: its painting, or on the water its boat, with its base at `foot`. The badge says the rest. */
 function drawPaintedPiece(ctx: CanvasRenderingContext2D, look: LookId, view: PlayerView, u: UnitView, foot: { x: number; y: number }, zoom: number, dpr: number, faction?: Faction) {
   const kind = u.kind as UnitKind, w = PAINTED_HALF * zoom, y = foot.y - miniatureGeometry(w).baseDy;
-  if (view.tiles[tileIndex(u.pos, view.width, view.height)]?.terrain === 'Coast' && unitClass(kind) !== 'Air') {
+  if (isWaterTerrain(view.tiles[tileIndex(u.pos, view.width, view.height)]?.terrain) && unitClass(kind) !== 'Air') {
     const hull = embarkHullImage(), side = miniatureGeometry(w).S * 1.15;
     if (hull) {
       ctx.drawImage(hull, foot.x - side / 2, foot.y - side * 0.48, side, side);

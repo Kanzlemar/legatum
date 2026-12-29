@@ -91,7 +91,7 @@ it('shows Raze toggle countdown, confirms turning it on, allows stopping, and ex
   expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).not.toContain('1 VP');
   expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain('+30 Gold in all.');
   // Nothing else to lose: the city is named once, with no list. Return keeps the city.
-  expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain(`Raze ${city.name}? It loses 1 population a turn and is destroyed in 3 turns.`);
+  expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain(`Raze ${city.name}? Growth stops. It loses 1 population a turn and is destroyed in 3 turns.`);
   expect(document.activeElement).toBe(container.querySelector('[data-testid="raze-keep"]'));
   // Keep it, and Escape, give the keyboard back to Raze city rather than dropping it on the page.
   act(() => container.querySelector<HTMLButtonElement>('[data-testid="raze-keep"]')!.click());
@@ -1896,3 +1896,48 @@ it('scopes razeConfirm and placementReturnScroll by city.id so switching cities 
   expect(panelB.scrollTop).not.toBe(240);
 });
 
+
+it('checks supply for an upgrade chain only when its first missing building starts now', async () => {
+  const { city, view } = await renderCity('Switzerland');
+  const granary = city.detail!.options.find(o => o.item.kind === 'Building' && o.item.building === 'Granary')!;
+  granary.resource_blocker = 'Needs 1 Iron';
+  const mill = { kind: 'Building', building: 'Mill' } as const;
+  city.detail!.unavailable.push({ item: mill, cost: 180, reason: 'Requires Granary', prerequisite_building: 'Granary', production_banked: 0 });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  const action = () => container.querySelector<HTMLButtonElement>('.upgrade-queue')!;
+  expect(action().getAttribute('aria-disabled')).toBe('true');
+  act(() => action().click());
+  expect(useGame.getState().orders[0]).toEqual([]);
+  act(() => container.querySelector<HTMLButtonElement>('[data-item="u:Spearman"] button.prod')!.click());
+  expect(action().getAttribute('aria-disabled')).toBeNull();
+  act(() => action().click());
+  expect(useGame.getState().orders[0]).toEqual([{ type: 'SetProductionQueue', city: city.id,
+    queue: [{ kind: 'Unit', unit: 'Spearman' }, granary.item, mill] }]);
+});
+
+it('names the blocked ancestor and rechecks it when a continuing build is moved', async () => {
+  const { city, view } = await renderCity('India', 0, 3);
+  const forge = { kind: 'Building', building: 'Forge' } as const;
+  const factory = { kind: 'Building', building: 'Factory' } as const;
+  const reason = 'Requires population 4 (currently 3)';
+  const detail = city.detail!;
+  detail.unavailable.push(
+    { item: forge, cost: 320, reason, production_banked: 0 },
+    { item: factory, cost: 440, reason: 'Requires Forge', prerequisite_building: 'Forge', production_banked: 0,
+      queue_blocker: { item: forge, reason } });
+  const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Queue Factory after Forge"]')!;
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.querySelector('.upgrade-reason')!.textContent).toContain('Forge · Requires population 4');
+  act(() => button().click());
+  expect(useGame.getState().orders[0]).toEqual([]);
+  detail.producing = forge;
+  detail.unavailable.at(-1)!.queue_blocker = { item: factory, reason: 'Requires population 6 (currently 3)' };
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.querySelector('.upgrade-reason')!.textContent).toContain('Factory · Requires population 6');
+  // Clearing and re-adding the Forge in one turn still continues the standing build.
+  act(() => container.querySelector<HTMLButtonElement>('[data-testid="production-stop"]')!.click());
+  expect(useGame.getState().orders[0]).toEqual([{ type: 'SetProductionQueue', city: city.id, queue: [] }]);
+  expect(container.querySelector('.upgrade-reason')!.textContent).toContain('Factory · Requires population 6');
+  act(() => container.querySelector<HTMLButtonElement>('[data-item="u:Spearman"] button.prod')!.click());
+  expect(container.querySelector('.upgrade-reason')!.textContent).toContain('Forge · Requires population 4');
+});

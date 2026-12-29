@@ -553,6 +553,7 @@ export interface UnavailableOption {
   reason: string;
   /** Missing in-city building predecessor, provided by core when this is an upgrade path. */
   prerequisite_building?: BuildingKind | null;
+  queue_blocker?: { item: ProductionItem; reason: string } | null;
   production_banked: number;
 }
 
@@ -646,6 +647,7 @@ export interface CityDetail {
   /** Conquest disposition under `rule_experiments.provinces` (omitted when Annexed / off). */
   disposition?: CityDisposition;
   province_seat?: boolean;
+  colony?: boolean;
   province_of?: CityId | null;
   province_manual_override?: boolean;
   annex_remaining_production?: number | null;
@@ -863,6 +865,8 @@ export interface ScheduleSlot {
   arrival_turn: number | null;
 }
 export interface ResearchView {
+  ocean_tech?: TechId;
+  ocean_open?: boolean;
   science_conversion?: 'Gold' | 'Food' | 'Production';
   /** The empire's current era (first era with an unknown technology), 0 (Ancient) to 8 (Future). */
   era: number;
@@ -2090,6 +2094,7 @@ export interface RuleSwitches {
   provinces?: boolean;
   /** Beta: Limited wars (#4041). */
   limited_wars?: boolean;
+  colonies?: boolean;
   /** Missions (#3430): on in every new game. */
   missions?: boolean;
 }

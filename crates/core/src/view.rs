@@ -181,9 +181,9 @@ pub struct SharedTileViews(
     /// Compact L1 tile-owner table (`packed_owners`: `PACKED_NO_OWNER` or `owner.0 as u16`).
     #[serde(skip)]
     Arc<std::sync::OnceLock<Vec<u16>>>,
-    /// Lazy Swiss cost table, shared even when several Swiss players are visible.
+    /// Separate derived tables for alpine, ocean, and both abilities.
     #[serde(skip)]
-    Arc<std::sync::OnceLock<Vec<u16>>>,
+    Arc<[std::sync::OnceLock<Vec<u16>>; 3]>,
 );
 
 impl PartialEq for SharedTileViews {
@@ -873,6 +873,56 @@ pub struct ProductionOption {
     pub consumes_population: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueBlocker {
+    pub item: ProductionItem,
+    pub reason: String,
+}
+
+fn prerequisite(c: &City, item: ProductionItem) -> Option<BuildingKind> {
+    match item {
+        ProductionItem::Building {
+            building: BuildingKind::UpgradeWalls,
+        } if c.wall_tier() == 0 => Some(BuildingKind::Walls),
+        ProductionItem::Building {
+            building: BuildingKind::FertilizerWorks,
+        } if !c.buildings.has_building(BuildingKind::Mill) => Some(BuildingKind::Mill),
+        ProductionItem::Building {
+            building: BuildingKind::HaberBoschPlant,
+        } if !c.buildings.has_building(BuildingKind::Factory) => Some(BuildingKind::Factory),
+        ProductionItem::Building { building } => crate::data::building_predecessor(building)
+            .filter(|previous| !c.buildings.has_building(*previous)),
+        _ => None,
+    }
+}
+
+/// Check the same missing chain the picker appends, including otherwise hidden
+/// requirements after each predecessor. Pending orders decide which item starts now.
+fn upgrade_blocker(state: &GameState, c: &City, item: ProductionItem) -> Option<QueueBlocker> {
+    let mut building = prerequisite(c, item)?;
+    let mut chain = vec![item];
+    loop {
+        let parent = ProductionItem::Building { building };
+        chain.push(parent);
+        let Some(next) = prerequisite(c, parent) else {
+            break;
+        };
+        building = next;
+    }
+    let mut projected = c.clone();
+    projected.production_queue.clear();
+    projected.producing = None;
+    for (index, item) in chain.into_iter().rev().enumerate() {
+        let continuing = index == 0 && c.producing == Some(item);
+        if let Some(reason) =
+            crate::rules::cities::project_queue_item(state, &mut projected, item, continuing)
+        {
+            return Some(QueueBlocker { item, reason });
+        }
+    }
+    None
+}
+
 /// A researched item the city can't choose now, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnavailableOption {
@@ -883,6 +933,8 @@ pub struct UnavailableOption {
     /// infer upgrade paths from the wording of `reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerequisite_building: Option<BuildingKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_blocker: Option<QueueBlocker>,
     /// Progress banked for this item, waiting until the city can build it again.
     pub production_banked: i32,
 }
@@ -1048,6 +1100,8 @@ pub struct CityDetail {
     /// Provinces (#3333): true when this city is an active provincial Seat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub province_seat: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub colony: bool,
     /// Provinces (#3333): the governing provincial Seat for this member city, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub province_of: Option<CityId>,
@@ -1736,6 +1790,10 @@ pub struct ScheduleSlot {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResearchView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocean_tech: Option<TechId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ocean_open: bool,
     #[serde(default)]
     pub science_conversion: ScienceConversion,
     /// The empire's current era (the first era with an unknown technology; finishing all of its
@@ -2226,13 +2284,19 @@ impl PlayerView {
 
     pub fn packed_tiles_for(&self, owner: PlayerId) -> (&[u16], bool) {
         let (ordinary, roads) = self.tiles.packed_tiles();
-        if !self.can_cross_mountains(owner) {
+        let alpine = self.can_cross_mountains(owner);
+        let ocean = self.can_cross_ocean(owner);
+        let key = usize::from(alpine) + 2 * usize::from(ocean);
+        if key == 0 {
             return (ordinary, roads);
         }
-        let packed = self.tiles.4.get_or_init(|| {
+        let packed = self.tiles.4[key - 1].get_or_init(|| {
             let mut costs = ordinary.to_vec();
             for (p, t) in costs.iter_mut().zip(self.tiles.iter()) {
-                if t.terrain == Some(Terrain::Mountains) {
+                if ocean && t.terrain == Some(Terrain::Ocean) {
+                    *p |= PACKED_COAST;
+                }
+                if alpine && t.terrain == Some(Terrain::Mountains) {
                     *p |= (crate::data::mountain_cost(t.road != 0) as u16) << PACKED_COST_SHIFT;
                 }
             }
@@ -2293,7 +2357,9 @@ impl PlayerView {
         if t.terrain == Some(Terrain::Mountains) && self.can_cross_mountains(owner) {
             return Some(crate::data::mountain_cost(t.road != 0));
         }
-        if t.terrain == Some(Terrain::Coast) && self.can_embark_coast(owner) {
+        if (t.terrain == Some(Terrain::Coast) && self.can_embark_coast(owner))
+            || (t.terrain == Some(Terrain::Ocean) && self.can_cross_ocean(owner))
+        {
             return Some(1);
         }
         t.move_cost()
@@ -2331,6 +2397,7 @@ impl PlayerView {
             map.height,
             |i| {
                 (can_embark && map.tiles[i].terrain == Terrain::Coast)
+                    || (self.can_cross_ocean(owner) && map.tiles[i].terrain == Terrain::Ocean)
                     || map.move_cost_at(i).is_some()
                     || (map.tiles[i].terrain == Terrain::Mountains
                         && self.can_cross_mountains(owner))
@@ -2654,8 +2721,13 @@ impl PlayerView {
     fn priced_step(&self, u: &UnitView, from: Hex, to: Hex, base: i32) -> Option<i32> {
         let t_to = self.tile(to)?;
         let t_from = self.tile(from);
-        if t_to.terrain == Some(Terrain::Coast)
-            || t_from.is_some_and(|t| t.terrain == Some(Terrain::Coast))
+        if t_to
+            .terrain
+            .is_some_and(|t| self.rule_experiments.embarked_on(t))
+            || t_from.is_some_and(|t| {
+                t.terrain
+                    .is_some_and(|t| self.rule_experiments.embarked_on(t))
+            })
         {
             return Some(1);
         }
@@ -3391,6 +3463,7 @@ fn tactical_city_detail(state: &GameState, c: &City) -> CityDetail {
             crate::provinces::CityDisposition::Annexed
         },
         province_seat: crate::provinces::enabled(state) && c.province_seat,
+        colony: state.overseas(c.pos),
         province_of: crate::provinces::governing_seat(state, c),
         province_manual_override: crate::provinces::enabled(state) && c.province_manual_override,
         annex_remaining_production: None,
@@ -3441,10 +3514,11 @@ pub enum ViewDetail {
     ///   `TechEffects::growth`;
     /// - `EconomyView::upkeep_breakdown`, `ResearchView::schedule`,
     ///   `PlayerView::objective_accounting`, and `DiplomacyView::exploration`;
-    /// - build options' `buy_quote` and `upkeep` previews, and `CityDetail::population_unlocks`;
+    /// - build options' `buy_quote` and `upkeep` previews, `CityDetail::population_unlocks` and `UnavailableOption::queue_blocker`;
     /// - `UnitView::name`, `record`, `resting_heal`, `upgrade_steps`, `upgrade_held_back`, and `upgrade_full_plan`;
     /// - the words of blocks the AI only checks for (`ProductionOption::buy_blocker` and
-    ///   `resource_blocker`, `UnavailableOption::reason`, `UnitView::upgrade_supply_blocker`,
+    ///   `resource_blocker`, `UnavailableOption::reason`,
+    ///   `UnitView::upgrade_supply_blocker`,
     ///   and `SiegeOffer::blocker`): set
     ///   exactly when a full view sets them, but empty, so nothing is formatted;
     /// - `CityDetail::next_claim`, `CityDetail::buyable_tiles`, and `buy_tile_blocker` (the AI
@@ -4187,6 +4261,12 @@ fn build_player_view(
     let catalog: Vec<TechOption> = TechId::ALL.into_iter().map(option).collect();
     let available: Vec<TechOption> = catalog.iter().filter(|t| t.researchable).cloned().collect();
     let research = ResearchView {
+        ocean_open: state.can_cross_ocean(me),
+        ocean_tech: state
+            .setup
+            .rule_experiments
+            .colonies
+            .then_some(crate::colonies::OCEAN_TECH),
         science_conversion: player.science_conversion,
         era,
         era_name: crate::eras::era_name(era).into(),
@@ -5288,23 +5368,11 @@ fn city_detail(
             Some(UnavailableOption {
                 item,
                 cost: economy::city_production_cost(state, c, item),
-                prerequisite_building: match item {
-                    ProductionItem::Building {
-                        building: BuildingKind::UpgradeWalls,
-                    } if c.wall_tier() == 0 => Some(BuildingKind::Walls),
-                    ProductionItem::Building {
-                        building: BuildingKind::FertilizerWorks,
-                    } if !c.buildings.has_building(BuildingKind::Mill) => Some(BuildingKind::Mill),
-                    ProductionItem::Building {
-                        building: BuildingKind::HaberBoschPlant,
-                    } if !c.buildings.has_building(BuildingKind::Factory) => {
-                        Some(BuildingKind::Factory)
-                    }
-                    ProductionItem::Building { building } => {
-                        crate::data::building_predecessor(building)
-                            .filter(|previous| !c.buildings.has_building(*previous))
-                    }
-                    _ => None,
+                prerequisite_building: prerequisite(c, item),
+                queue_blocker: if full {
+                    upgrade_blocker(state, c, item)
+                } else {
+                    None
                 },
                 reason,
                 production_banked: c.banked(item),
@@ -5463,6 +5531,7 @@ fn city_detail(
             crate::provinces::CityDisposition::Annexed
         },
         province_seat: crate::provinces::enabled(state) && c.province_seat,
+        colony: state.overseas(c.pos),
         province_of: crate::provinces::governing_seat(state, c),
         province_manual_override: crate::provinces::enabled(state) && c.province_manual_override,
         annex_remaining_production: crate::provinces::annex_remaining_production(state, c),

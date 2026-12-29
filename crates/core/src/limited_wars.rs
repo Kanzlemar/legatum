@@ -263,8 +263,9 @@ pub fn check_settlement(
     terms(state, player, to, cities).map(|_| ())
 }
 
-/// The state with an offer naming `cities` open before `to`, in place of any other between the
-/// two, and that offer: what `to` would judge, to ask an AI before it is sent.
+/// Next turn with an offer naming `cities` open before `to`, in place of any other between the
+/// two, and that offer: what `to` would judge, to ask an AI before it is sent. If time alone
+/// announces the War's Peace by then, that countdown has begun.
 pub fn draft_offer(
     state: &GameState,
     proposer: PlayerId,
@@ -280,7 +281,7 @@ pub fn draft_offer(
         to,
         proposer,
         created_turn: state.turn,
-        respond_by: state.turn,
+        respond_by: state.turn + 1,
         relation_version: 0,
         gold: 0,
         gold_per_turn: 0,
@@ -296,6 +297,9 @@ pub fn draft_offer(
     offer.relation_version = d.relation(from, to)?.version;
     d.proposals.retain(|p| pair(p.from, p.to) != pair(from, to));
     d.proposals.push(offer.clone());
+    state.turn += 1;
+    let next_turn = state.turn;
+    start_countdowns(&mut state, next_turn, &mut Vec::new());
     Some((state, offer))
 }
 

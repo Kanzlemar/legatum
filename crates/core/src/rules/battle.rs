@@ -1087,7 +1087,7 @@ fn ranged_reach(
     if state
         .map
         .get(u.pos)
-        .is_some_and(|t| t.terrain == Terrain::Coast)
+        .is_some_and(|t| state.setup.rule_experiments.embarked_on(t.terrain))
     {
         return Err("Embarked units cannot make ranged attacks".into());
     }
@@ -1617,6 +1617,10 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
         .then_some(c.owner)
     });
     let spared = limited && !crate::limited_wars::first_storm(state, city, captor);
+    let colony = state
+        .cities
+        .get(&city)
+        .is_some_and(|c| state.overseas(c.pos));
     let Some(c) = state.cities.get_mut(&city) else {
         return;
     };
@@ -1654,6 +1658,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
     c.province_manual_override = false;
     c.disposition = if state.setup.rule_experiments.provinces
         && !limited
+        && !colony
         && c.founder != captor
         && !c.original_capital
     {

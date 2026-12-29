@@ -170,7 +170,8 @@ impl Planner<'_> {
         self.view().team_of(c.occupied_from.unwrap_or(c.owner))
     }
 
-    /// Whether these terms take the outlook's side's capital while no third team keeps its own.
+    /// Whether these terms leave the other side the only team holding an original capital of its
+    /// own, which wins it the game (`scoring::holds_own_capital`).
     fn takes_last_capital(&self, o: &Outlook, cities: &BTreeSet<CityId>) -> bool {
         let v = self.view();
         let other = if o.team == v.team {
@@ -178,20 +179,27 @@ impl Planner<'_> {
         } else {
             v.team
         };
-        // An unseen capital counts as standing: then the empire's own is not the last.
-        let others_stand = v.players.iter().any(|p| {
-            p.alive
-                && p.team != other
-                && p.team != o.team
-                && !v
+        let after = |c: &CityView| match self.lawful(c) {
+            legal if !cities.contains(&c.id) => legal,
+            legal if legal == o.team => other,
+            legal if legal == other => o.team,
+            legal => legal,
+        };
+        // Any member's capital counts for its team. An unseen one stands while its empire lives.
+        let holds = |team: TeamId| {
+            v.players.iter().filter(|p| p.team == team).any(|p| {
+                let capital = v
                     .cities
                     .iter()
-                    .any(|c| c.original_capital_of == Some(p.id) && self.lawful(c) != p.team)
-        });
-        !others_stand
-            && v.cities
+                    .find(|c| c.original_capital_of == Some(p.id));
+                capital.map_or(p.alive, |c| after(c) == team)
+            })
+        };
+        holds(other)
+            && !v
+                .players
                 .iter()
-                .any(|c| c.original_capital && loses(v, o, cities, c.id))
+                .any(|p| p.alive && p.team != other && holds(p.team))
     }
 
     /// The best settlement for us that the enemy should sign too: for each side, its most valuable
