@@ -419,16 +419,22 @@ def remake_scout(pack, J):
         out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
         far, over = first_hit(middle + .01 * out, out, body.v['p'], hood, .5)[:2]
         gone = np.zeros(len(body.f), bool)
-        gone[fig.part[k] == 14] = np.isfinite(far) & ((out * out[over]).sum(1) > .3)
+        alike, inward = (out * out[over]).sum(1), (out * (middle - [1.2, 0, 31])).sum(1) < 0
+        gone[fig.part[k] == 14] = np.isfinite(far) & ((alike > .3) | (alike < -.3) & inward)  # The sheet, and lining that lay on top of the cloth.
         body.f, fig.part[k] = body.f[~gone], fig.part[k][~gone]
     # What hung under his old arms goes in to the chest, and the lining clear of the cloak.
     for k, (body, *_) in enumerate(fig.levels):
         p = body.v['p']
         mine = lambda n: np.unique(body.f[fig.part[k] == n])  # noqa: E731,B023
         c = mine(5)
+        arms = np.isin(body.h[c, :4], [B[f'{n}_{q}'] for n in ('upperarm', 'lowerarm', 'hand') for q in 'lr'])
+        body.h[c, :4] = np.where(arms, B['spine_03'], body.h[c, :4])  # His tunic stays on his chest when an arm swings.
         p[c, 0] = np.where(p[c, 0] > 5.6, 5.6 + .2 * (p[c, 0] - 5.6), p[c, 0])
         p[c, 1] = np.where(p[c, 1] < -4.2, -4.2 + .2 * (p[c, 1] + 4.2), p[c, 1])
         p[mine(9)] += [.4, .8, 1.][k] * body.v['n'][mine(9)] / 127.
+        if k:  # The coarser hoods sit a little inside the near one, so that no fold of theirs shades it.
+            h = mine(14)
+            p[h] = [1.2, 0, 0] + (p[h] - [1.2, 0, 0]) * [.91, .91, 1] - Z * .55
     fig.settle(False)
     skin_ = fig.patch('arm', 72, 150, bare([(.42, .03, .25), (.0, .1, .5)]))
     hand_ = fig.patch('hand', 150, 72, hand_paint(SKIN))
