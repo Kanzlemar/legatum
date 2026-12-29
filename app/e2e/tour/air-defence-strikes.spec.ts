@@ -359,3 +359,109 @@ test.describe('air promotions, rebase anywhere, and return queue', () => {
     });
   });
 });
+
+type Box = { x: number; y: number; w: number; h: number };
+type RangeWindow = GameWindow & {
+  plate?: Box; tags: Box[];
+  legatumMap: { camera: { x: number; zoom: number }; redraw(): void; banners: { cover: Box }[] };
+};
+
+// Read the plate and target pills actually painted on the game canvas, in CSS pixels.
+async function watchRange(page: Page) {
+  await page.evaluate(() => {
+    const win = window as unknown as RangeWindow;
+    const ctx = document.querySelector<HTMLCanvasElement>('[data-game-map]')!.getContext('2d')!;
+    const rect = ctx.rect.bind(ctx), round = ctx.roundRect.bind(ctx);
+    ctx.rect = (x, y, w, h) => {
+      if (h === 18 && w > 90) { win.plate = { x, y, w, h }; win.tags = []; }
+      rect(x, y, w, h);
+    };
+    ctx.roundRect = (x, y, w, h, r) => {
+      if (win.plate && h === 20 && r === 10) win.tags.push({ x, y, w, h });
+      round(x, y, w, h, r);
+    };
+  });
+}
+
+async function sampleRange(page: Page, zoom: number) {
+  return page.evaluate(async (zoom) => {
+    const win = window as unknown as RangeWindow, m = win.legatumMap;
+    m.camera.zoom = zoom;
+    delete win.plate;
+    m.redraw();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const canvas = document.querySelector('[data-game-map]')!.getBoundingClientRect();
+    const hud = [...document.querySelectorAll('.m-fl, .m-top, .conn-banner, [data-testid="air-strike-strip"]')].map((e) => {
+      const r = e.getBoundingClientRect();
+      return { x: r.left - canvas.left, y: r.top - canvas.top, w: r.width, h: r.height };
+    });
+    const s = win.legatum.getState();
+    const units = s.views![s.seat].units.map((u) => {
+      const { x, y } = m.toScreen(u.pos);
+      const half = Math.min(18, 16 * zoom);
+      return { x: x - half, y: y - half, w: half * 2, h: half * 2 };
+    });
+    return { plate: win.plate as Box | undefined, tags: win.tags, units, hud, banners: m.banners.map((b) => b.cover), width: canvas.width, height: canvas.height };
+  }, zoom);
+}
+
+test.describe('range plate', () => {
+  test.use({ viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+  for (const kind of ['Bomber', 'JetFighter']) test(`${kind} clears units and the reconnecting banner`, async ({ page }) => {
+    const city = await start(page, kind);
+    await strike(page, 900, city);
+    await select(page, 901);
+    await aim(page, 901, city);
+    await expect(page.getByTestId('air-strike-strip')).toBeVisible();
+    await page.waitForTimeout(800);
+    await watchRange(page);
+    for (const online of [false, true]) {
+      if (online) {
+        await page.evaluate(() => {
+          const store = (window as unknown as GameWindow).legatum, s = store.getState();
+          const client = Object.create(s.client!, { kind: { value: 'remote' } }) as typeof s.client;
+          store.setState({ client, net: { status: { is_local: false, seats: [] } as unknown as NonNullable<typeof s.net>['status'], mySeat: s.seat, seats: [], conn: 'reconnecting' } });
+        });
+        await expect(page.locator('.conn-banner')).toBeVisible();
+      }
+      for (const zoom of [0.6, 0.75, 0.9, 1, 1.2, 1.5]) {
+        const { plate, tags, units, hud, banners, width, height } = await sampleRange(page, zoom);
+        const label = `${kind} zoom ${zoom} reconnecting ${online}`;
+        expect(plate, label).toBeDefined();
+        const { x, y, w, h } = plate!;
+        expect(x >= 0 && y >= 0 && x + w <= width && y + h <= height, label).toBe(true);
+        expect(tags.length, label).toBeGreaterThan(0);
+        for (const [name, boxes] of Object.entries({ units, hud, banners, tags })) {
+          expect(boxes.filter((b) => b.w && b.h && x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y), label + ' ' + name).toEqual([]);
+        }
+        if (zoom === 1 || zoom === 0.75) await snap(page, `range-${kind}-${zoom}-${online}`);
+      }
+    }
+  });
+});
+
+test.describe('range plate motion', () => {
+  test.use({ viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+  test('a still map repaints when the banner appears and disappears', async ({ page }) => {
+    const city = await start(page);
+    await strike(page, 900, city);
+    await select(page, 901);
+    await aim(page, 901, city);
+    await page.waitForTimeout(800);
+    await watchRange(page);
+    const { plate } = await sampleRange(page, 1);
+    expect(plate).toBeDefined();
+    const read = () => page.evaluate(() => (window as unknown as RangeWindow).plate);
+    // Mount a banner without touching the camera or store.
+    await page.evaluate(() => {
+      const banner = document.createElement('div');
+      banner.className = 'conn-banner';
+      banner.style.cssText = 'height:60px;width:360px';
+      banner.textContent = 'Reconnecting';
+      document.querySelector('.game')!.append(banner);
+    });
+    await expect.poll(read).not.toEqual(plate);
+    await page.locator('.conn-banner').evaluate((e) => e.remove());
+    await expect.poll(read).toEqual(plate);
+  });
+});

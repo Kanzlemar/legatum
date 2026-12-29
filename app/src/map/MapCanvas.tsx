@@ -192,6 +192,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     return () => observer.disconnect();
   }, [celebration.active]);
   const compassRef = useRef<HTMLDivElement>(null);
+  const connection = useRef<Rect | undefined>(undefined);
   const panels = useRef<CompassObstacle[]>([]);
   const panelFaces = useRef<Rect[]>([]);
   /** On the 3D table: the compass for labels to keep clear of. */
@@ -1381,6 +1382,15 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     const selector = '.game .panel:not(.seatbar), .game .seatbar > *, .game .vp, .game .report, .map-lenses, .advisor-card, .topbar, .d-chrome, .m-top, .m-shell .m-fl';
     const sample = () => {
       const o = wrap.getBoundingClientRect();
+      // Only aircraft labels need this extra obstacle. Invalidate the whole
+      // frame so a clipped pulse cannot leave part of the old plate behind.
+      const r = document.querySelector('.conn-banner')?.getBoundingClientRect();
+      const prev = connection.current;
+      const next = r?.width && r.height ? { x: r.left - o.left, y: r.top - o.top, w: r.width, h: r.height } : undefined;
+      if (prev?.x !== next?.x || prev?.y !== next?.y || prev?.w !== next?.w || prev?.h !== next?.h) {
+        connection.current = next;
+        if (frame.current.airOverlay?.rings.length) dirty.current = true;
+      }
       const elements = [...document.querySelectorAll(selector)];
       panels.current = elements.map((e) => {
         const r = e.getBoundingClientRect();
@@ -1398,7 +1408,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       if (wrap.style.getPropertyValue('--sign') !== middle) wrap.style.setProperty('--sign', middle);
       placeCompass();
     };
-    return observeHudLayout(wrap, selector, sample);
+    return observeHudLayout(wrap, selector + ', .conn-banner', sample);
   }, []); // placeCompass reads refs only
 
   // Draw loop.
@@ -1690,6 +1700,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
         overlays: f.overlays,
         yieldTiles: f.yieldTiles,
         lensAvoid: panels.current,
+        connectionBanner: connection.current,
         compass: compassFace.current,
         selectedUnit: f.selection?.kind === 'unit' ? f.selection.id : null,
         selectedAir,

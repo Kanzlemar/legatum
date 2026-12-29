@@ -103,6 +103,25 @@ export function bannerLift(x: number, y: number, tw: number, hexPx: number, cove
   return Math.min(lift, hexPx * 0.8);
 }
 
+/** Shared 2D placement for the painted token and its resting footprint. */
+export function tokenAnchor(center: { x: number; y: number }, w: number, h: number, hexPx: number,
+  stack: readonly Pick<UnitView, 'id'>[] | undefined, id: number, city: boolean, covers: readonly Rect[], moving: boolean) {
+  let { x, y } = center;
+  if (x < -60 || x > w + 60 || y < -60 || y > h + 60) return null;
+  if (!moving && stack && stack.length > 1) {
+    const o = stackOffset(stack.findIndex((s) => s.id === id), hexPx, stackSpacing(hexPx));
+    x += o.x;
+    y += o.y;
+  }
+  const far = isFar(hexPx);
+  if (city) {
+    if (far) { x += sealRadius(hexPx) * 0.8; y += sealRadius(hexPx) * 0.7; }
+    else y += hexPx * CITY_UNIT_DROP;
+  }
+  const lift = far || moving || city ? 0 : bannerLift(x, y, tokenHalf(hexPx), hexPx, covers);
+  return { x, y: y - lift, lift };
+}
+
 /** Zoomed-in city banner opacity when a unit on another tile overlaps behind it. */
 export const BANNER_OVERLAP_ALPHA = 0.42;
 /** Stronger fade when the player hovers or selects a unit behind the banner. */
@@ -256,6 +275,7 @@ export interface RenderInput {
   yieldTiles?: LensTile[];
   /** Screen rects of panels over the map: lens badges move clear of them. */
   lensAvoid?: readonly Rect[];
+  connectionBanner?: Rect;
   /** Where the compass stands on the 3D table: a wonder's label keeps off it. */
   compass?: Rect;
   /** Battle result cues (damage, losses) by the units and cities that took them, already faded for this frame. */
@@ -905,6 +925,33 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   const selUnit = inp.selectedUnit !== null ? view.units.find((u) => u.id === inp.selectedUnit) ?? null : null;
   const ownSel = selUnit && selUnit.owner === view.me ? selUnit : null;
 
+  // Units. Sharing a tile, they fan out side by side (military right, civilian left) so both
+  // tokens read; three or more also carry a count badge.
+  const airUnit = shownPlane(inp, !!table);
+  let byTile: Map<string, TileUnitStack>;
+  if (!airUnit) {
+    byTile = vc.byTile;
+  } else {
+    byTile = new Map(vc.byTile);
+    const k = `${airUnit.pos.q},${airUnit.pos.r}`;
+    const prev = byTile.get(k);
+    const raw = prev ? [...prev.sorted, airUnit] : [airUnit];
+    const sorted = raw.length > 1
+      ? [...raw].sort((a, b) => Number(b.military) - Number(a.military) || a.id - b.id)
+      : raw;
+    byTile.set(k, { sorted, badgeUnitId: prev ? prev.badgeUnitId : airUnit.id });
+  }
+  const cityTiles = vc.cityHexes;
+  const tw = far ? PIP_HALF : tokenHalf(hexPx);
+  const tokenPosition = (u: UnitView, moving?: { x: number; y: number }) => {
+    const wp = moving ?? hxCenter(u.pos);
+    const center = worldToScreen(cam, w, h, wp.x, wp.y);
+    const k = `${u.pos.q},${u.pos.r}`;
+    const tileStack = byTile.get(k);
+    const at = tokenAnchor(center, w, h, hexPx, tileStack?.sorted, u.id, cityTiles.has(k), liftCovers, !!moving);
+    return at && { ...at, tileStack, hexBox: { cx: center.x, half: hexPx * (Math.sqrt(3) / 2) } };
+  };
+  const hasMiniature = (u: UnitView) => isBarbarian(u.owner) ? barbarianMiniature(u.kind as UnitKind) : !!miniatureImage(u.kind as UnitKind, factionOf.get(u.owner));
   const labelRects: Rect[] = [];
   const airLabels = () => {
     if (!inp.air?.rings.length) return;
@@ -912,7 +959,17 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     screenT();
     // A gap beside each panel, so a label never reads as part of a chip above it.
     const panels = (inp.lensAvoid ?? []).map((b) => ({ x: b.x - 6, y: b.y - 6, w: b.w + 12, h: b.h + 12 }));
-    labelRects.push(...drawAirLabels(ctx, inp.air, (x, y) => worldToScreen(cam, w, h, x, y), inp.seatColor, FONTS[look].sans, { w, h }, [...panels, ...bannerCovers], steady('air')));
+    if (!table && inp.connectionBanner) panels.push(grow(inp.connectionBanner, 6));
+    // Resting tiles keep a gliding token from chasing the label around its ring.
+    const units: Rect[] = [];
+    if (!table) for (const u of vc.unitsByRow) {
+      const at = tokenPosition(u);
+      if (!at) continue;
+      const { x, y } = at;
+      const wounded = u.hp < 100 || (u.owner === view.me && !!inp.doomedUnits?.has(u.id));
+      units.push(far ? { x: x - tw, y: y - tw, w: 2 * tw, h: 2 * tw } : unitOverlapRect(x, y, tw, hasMiniature(u), u.military, wounded));
+    }
+    labelRects.push(...drawAirLabels(ctx, inp.air, (x, y) => worldToScreen(cam, w, h, x, y), inp.seatColor, FONTS[look].sans, { w, h }, [...panels, ...bannerCovers], steady('air'), units));
     worldT();
   };
   if (table) {
@@ -1168,24 +1225,6 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
     else drawBanner(ctx, look, spec, p.x, p.y - hexPx * BANNER_BOTTOM, Math.round(Math.max(11, Math.min(16, hexPx * 0.42)) * 2) / 2, dpr, 0.85);
   }
 
-  // Units. Sharing a tile, they fan out side by side (military right, civilian left) so both
-  // tokens read; three or more also carry a count badge.
-  const airUnit = shownPlane(inp, !!table);
-  let byTile: Map<string, TileUnitStack>;
-  if (!airUnit) {
-    byTile = vc.byTile;
-  } else {
-    byTile = new Map(vc.byTile);
-    const k = `${airUnit.pos.q},${airUnit.pos.r}`;
-    const prev = byTile.get(k);
-    const raw = prev ? [...prev.sorted, airUnit] : [airUnit];
-    const sorted = raw.length > 1
-      ? [...raw].sort((a, b) => Number(b.military) - Number(a.military) || a.id - b.id)
-      : raw;
-    byTile.set(k, { sorted, badgeUnitId: prev ? prev.badgeUnitId : airUnit.id });
-  }
-  const cityTiles = vc.cityHexes;
-  const tw = far ? PIP_HALF : tokenHalf(hexPx);
   const unitBottoms = new Map<number, number>();
   const liftedHits: { hex: Hex; rect: Rect }[] = [];
   const drawnUnits: DrawnUnitBox[] = [];
@@ -1285,31 +1324,15 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
   } else   for (const unit of order) {
     const fxHp = fxNow ? hpAt(fxNow.plan, `u${unit.id}`, fxNow.t) : undefined;
     const u = fxHp !== undefined && fxHp !== unit.hp ? { ...unit, hp: fxHp } : unit;
-    const wp = inp.unitPos.get(u.id) ?? hxCenter(u.pos);
-    let { x, y } = worldToScreen(cam, w, h, wp.x, wp.y);
-    if (x < -60 || x > w + 60 || y < -60 || y > h + 60) continue;
-    // The hex's own centre and half-width, before a stack spreads its units: a covered unit's siege gear stays inside them.
-    const hexBox = { cx: x, half: hexPx * (Math.sqrt(3) / 2) };
-    const k = `${u.pos.q},${u.pos.r}`;
-    const tileStack = byTile.get(k);
-    const sorted = tileStack ? tileStack.sorted : [u];
-    if (sorted.length > 1 && !inp.unitPos.has(u.id)) {
-      const i = sorted.findIndex((s) => s.id === u.id);
-      const o = stackOffset(i, hexPx, stackSpacing(hexPx));
-      x += o.x;
-      y += o.y;
-    }
-    // Zoomed out a city's own seal fills its hex, so its units sit at the seal's lower right.
-    if (cityTiles.has(k)) { if (far) { x += sealRadius(hexPx) * 0.8; y += sealRadius(hexPx) * 0.7; } else y += hexPx * CITY_UNIT_DROP; }
-    if (!far) {
-      const lift = liftOf(u, x, y);
-      if (lift > 0) {
-        y -= lift;
-        // The hit box covers what shows of the token above the banner: the figure, the owner roundel at its upper left
-        // (radius about 9 px, drawn by drawPlayerNumber) and the order badge at its upper right. Often the roundel is all that pokes out.
-        const left = Math.min(x - tw, x - tw * 0.9 - 10), top = Math.min(y - tw * 1.3, y - tw * 0.85 - 10), right = x + tw * 1.4;
-        liftedHits.push({ hex: u.pos, rect: { x: left, y: top, w: right - left, h: y + tw * 1.3 - top } });
-      }
+    const at = tokenPosition(u, inp.unitPos.get(u.id));
+    if (!at) continue;
+    let { x, y } = at;
+    const { hexBox, tileStack, lift } = at;
+    if (lift > 0) {
+      // The hit box covers what shows of the token above the banner: the figure, the owner roundel at its upper left
+      // (radius about 9 px, drawn by drawPlayerNumber) and the order badge at its upper right. Often the roundel is all that pokes out.
+      const left = Math.min(x - tw, x - tw * 0.9 - 10), top = Math.min(y - tw * 1.3, y - tw * 0.85 - 10), right = x + tw * 1.4;
+      liftedHits.push({ hex: u.pos, rect: { x: left, y: top, w: right - left, h: y + tw * 1.3 - top } });
     }
     if (inp.cues?.length) unitStands.set(u.id, { x, y });
     const shift = inp.unitShift?.get(u.id);
@@ -1353,7 +1376,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
       continue;
     }
     if (u.occupation_lock != null) lockMarks.push({ x, y, w: tw });
-    const hasMini = isBarbarian(u.owner) ? barbarianMiniature(u.kind as UnitKind) : !!miniatureImage(u.kind as UnitKind, faction);
+    const hasMini = hasMiniature(u);
     const unitTile = view.tiles[tileIndex(u.pos, view.width, view.height)];
     const embarked = unitTile?.terrain === 'Coast';
     const rect = unitOverlapRect(x, y, tw, hasMini, u.military, u.hp < 100 || doomed);
@@ -1376,7 +1399,7 @@ export function draw(ctx: CanvasRenderingContext2D, inp: RenderInput): { pending
         neutral: strengthCue.neutralBarbarians && isBarbarian(u.owner),
       });
     }
-    if (tileStack && sorted.length > 2 && tileStack.badgeUnitId === u.id) drawBadge(ctx, look, x - tw, y - tw, tw * 0.45, String(sorted.length), true);
+    if (tileStack && tileStack.sorted.length > 2 && tileStack.badgeUnitId === u.id) drawBadge(ctx, look, x - tw, y - tw, tw * 0.45, String(tileStack.sorted.length), true);
   }
   for (const m of strengthMarks) {
     drawStrengthChip(ctx, m.theirs, m.yours, m.x, m.y, FONTS[look].sans, m.scale, m.markOnly, m.neutral);

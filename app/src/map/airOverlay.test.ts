@@ -3,6 +3,17 @@ import { airLabelLayout, airRings, drawAirLabels } from './airOverlay';
 import { HEX_SIZE } from './grid';
 
 describe('air range label placement', () => {
+  it('prefers the next bearing to a unit, but keeps the original when surrounded', () => {
+    const ov = { center: { q: 0, r: 0 }, rings: airRings(['Bomber']), candidates: [], pickKind: null, hover: null };
+    const layout = (units: { x: number; y: number; w: number; h: number }[]) =>
+      airLabelLayout(ov, (x, y) => ({ x: 600 + x * 0.6, y: 450 + y * 0.6 }), () => 110, { w: 1200, h: 900 }, [], undefined, units);
+    const [first] = layout([]);
+    const [next] = layout([{ x: first.x - 8, y: first.y - 8, w: 16, h: 16 }]);
+    expect(next.x).toBeCloseTo(1200 - first.x);
+    expect(next.y).toBeCloseTo(first.y);
+    expect(layout([{ x: 0, y: 0, w: 1200, h: 900 }])).toEqual([first]);
+  });
+
   it('keeps five ring labels clear of banners, panels and one another at both review sizes', () => {
     const rings = airRings(['Fighter', 'StealthFighter', 'JetBomber', 'JetFighter', 'Biplane']);
     expect(rings).toHaveLength(5);
@@ -15,6 +26,9 @@ describe('air range label placement', () => {
       ];
       const placed = airLabelLayout({ center: { q: 0, r: 0 }, rings, candidates: [], pickKind: null, hover: null },
         (x, y) => ({ x: w / 2 + x * 0.65, y: h / 2 + y * 0.65 }), (label) => label.length * 6, { w, h }, avoid);
+      expect(airLabelLayout({ center: { q: 0, r: 0 }, rings, candidates: [], pickKind: null, hover: null },
+        (x, y) => ({ x: w / 2 + x * 0.65, y: h / 2 + y * 0.65 }), (label) => label.length * 6, { w, h }, avoid, undefined,
+        [{ x: 0, y: 0, w, h }])).toEqual(placed);
       expect(placed, `${w}x${h}: all rings should be labelled`).toHaveLength(5);
       for (const [i, p] of placed.entries()) {
         const box = { x: p.x - p.w / 2, y: p.y - 9, w: p.w, h: 18 };
