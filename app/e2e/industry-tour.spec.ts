@@ -569,6 +569,11 @@ for (const vp of VIEWPORTS) {
       const wing = page.getByTestId('air-wing');
       await expect(wing).toContainText('Uses 1 Machines · 1 Munitions');
       await expect(wing.getByTestId('unit-unsupplied-steel')).toContainText('−25%: no Machines and Munitions supply');
+      const supply = wing.locator('.up-stat-wide');
+      const amounts = supply.locator('[data-amount]');
+      await expect(amounts).toHaveCount(2);
+      expect(await amounts.evaluateAll((items) => items[0]!.getBoundingClientRect().top === items[1]!.getBoundingClientRect().top)).toBe(true);
+      expect(await supply.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
       await shot(page, `industry-hangar-${vp.name}`);
       await wing.getByRole('button', { name: 'Disband', exact: true }).hover();
       await expect(page.getByRole('tooltip')).toContainText('Frees a hangar slot, 1 Machines and 1 Munitions');
