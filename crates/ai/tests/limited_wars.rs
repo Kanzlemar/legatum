@@ -229,3 +229,44 @@ fn a_peace_that_asks_for_food_is_priced_as_any_deal() {
     offer.food_per_turn = -4;
     assert_eq!(hard(&offer), None, "the ordinary deal scoring answers it");
 }
+
+/// A holds `held` of B's cities when Peace is announced, then offers to keep `cities`; `s` is B's
+/// turn to answer, with the offer open.
+fn last_turns(held: usize, taken_later: bool, cities: impl Fn(&[CityId]) -> Vec<CityId>) -> World {
+    let World { mut s, b } = world(true);
+    for c in &b[..held] {
+        take(&mut s, *c, A);
+    }
+    s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 1;
+    let (mut s, _) = resolve_turn(&s, &Default::default());
+    if taken_later {
+        take(&mut s, b[3], A);
+    }
+    let offer = Order::ProposeSettlement {
+        to: TeamId(1),
+        cities: cities(&b),
+    };
+    let (s, _) = resolve_turn(&s, &[(A, vec![offer])].into());
+    assert_eq!(s.diplomacy.as_ref().unwrap().proposals.len(), 1);
+    World { s, b }
+}
+
+#[test]
+fn an_offer_that_saves_cities_is_never_declined() {
+    for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+        let cases = [
+            ("everything goes home", last_turns(4, false, |_| Vec::new())),
+            (
+                "they ask for the last",
+                last_turns(3, false, |b| vec![b[3]]),
+            ),
+        ];
+        for (name, World { s, b }) in cases {
+            let orders = brain(&s, B, level).orders(&player_view(&s, B));
+            let (s, _) = resolve_turn(&s, &[(B, orders)].into());
+            assert!(s.player(B).alive, "{level:?}, {name}");
+            let kept = b.iter().filter(|c| s.cities[c].owner == B).count();
+            assert_eq!(kept, 4, "{level:?}, {name}");
+        }
+    }
+}

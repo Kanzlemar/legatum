@@ -294,7 +294,7 @@ pub fn coalition_line(view: &PlayerView, r: &RivalWin) -> String {
         if let Some(conquest) = pact_against(view, r.team).and_then(|p| p.conquest) {
             let memory = view.diplomacy.limited.as_ref().map_or(0, |l| l.memory);
             return format!(
-                "{name} {} {conquest} conquests in {memory} turns. You may be next.",
+                "{name} {} {conquest} conquests in {memory} turns.",
                 if unmet { "has" } else { "have" }
             );
         }

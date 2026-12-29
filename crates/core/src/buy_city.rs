@@ -624,6 +624,7 @@ pub fn transfer_city(state: &mut GameState, city: CityId, to: PlayerId, events: 
                 d.owner == from
                     && d.id != city
                     && (!d.razing || d.population > 1)
+                    && !crate::limited_wars::is_occupied(state, d)
                     && crate::rules::air::hangar_blocker(state, d.id).is_none()
             })
             .min_by_key(|d| (d.pos.distance(pos), d.id))

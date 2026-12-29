@@ -76,7 +76,7 @@ pub struct PactView {
     /// Limited wars (Beta): the conquest points that made this team the target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conquest: Option<i32>,
-    /// The viewer's team knows a city of that conqueror within reach of its own: it may be next.
+    /// The viewer's team has met that conqueror and has a city within reach of theirs: it may be next.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub neighbour: bool,
     /// Why the viewer's team can't join (`None` when it may, or is a member).

@@ -673,7 +673,7 @@ function goldTip(v: PlayerView, touch: boolean, selection: { kind: string; id: n
         { instruction: `${click(touch)} Buy beside ${named}.`, target: { kind: 'control', name: 'buyItem', value: itemKey(buy.item) } }) };
   }
   // Point at your first city (usually the capital); what to buy there is the player's call.
-  const city = ownCities(v).find((c) => c.occupation_lock == null && !isOccupied(c));
+  const city = ownCities(v).find((c) => !isOccupied(c));
   if (!city) return null;
   return { key: 'gold', kind: 'gold', title: 'Spend your Gold',
     why: `You have ${thousands(gold)} Gold. Spend it on a unit, building or tile instead of saving it.`,
@@ -923,7 +923,7 @@ const thenAct = (act: string) => act.charAt(0).toLowerCase() + act.slice(1).repl
 /** The Hard plan offers Peace to an empire you are at War with (core `diplomacy`; AI `wants_peace`). */
 function peaceTip(v: PlayerView, touch: boolean, orders: readonly Order[], plan: readonly Order[] | null, shell: ShellPage = null, dealPrice: DealPrice = unknownPrice): Tip | null {
   const offer = (plan ?? []).find((o): o is Extract<Order, { type: 'ProposeTreaty' | 'ProposeSettlement' }> => (o.type === 'ProposeSettlement' || (o.type === 'ProposeTreaty' && o.kind === 'Peace'))
-    && relationWith(v, o.to)?.state === 'War' && !talking(v, orders, o.to) && dealPrice(o.to, 'Peace') !== 'refused');
+    && relationWith(v, o.to)?.state === 'War' && !talking(v, orders, o.to) && (!!settlementFront(v, o.to) || dealPrice(o.to, 'Peace') !== 'refused'));
   if (!offer) return null;
   const name = withThe(empireTitle(v, offer.to)), limited = !!settlementFront(v, offer.to);
   const theirs = teamArmy(v, offer.to), mine = teamArmy(v, v.team);

@@ -89,7 +89,7 @@ impl Planner<'_> {
             l.conquests
                 .iter()
                 .find(|c| c.team == team)
-                .map_or(0, |c| c.points)
+                .map_or(0, |c| c.at_signing)
         });
         Outlook {
             front,
@@ -254,6 +254,7 @@ impl Planner<'_> {
                     holder: c.holder,
                     points: 2,
                     kept: false,
+                    waived: false,
                 });
             }
         }
@@ -266,6 +267,18 @@ impl Planner<'_> {
             return (plain && o.weariness >= TIRED_AT).then(|| !self.settlement_vetoed(other));
         }
         Some(known && !self.settlement_vetoed(other) && self.accepts(&o, &cities))
+    }
+
+    /// Whether an offer we won't sign is better left open than declined: while it stands, `other`
+    /// keeps less when the War runs out.
+    pub(crate) fn settlement_left_open(&self, p: &PeaceProposal, other: TeamId) -> bool {
+        p.kind == TreatyKind::Peace
+            && self.war_front(other).is_some_and(|front| {
+                front
+                    .cities
+                    .iter()
+                    .any(|c| c.waived && self.view().team_of(c.holder) == other)
+            })
     }
 
     fn owns(&self, city: CityId) -> bool {

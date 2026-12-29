@@ -1051,6 +1051,8 @@ export interface ClaimView extends SettlementClaim {
   points: number;
   /** Its holder keeps it if nobody signs. */
   kept?: boolean;
+  /** Its holder's own open offer is all that gives it back then: decline that offer and they keep it. */
+  waived?: boolean;
 }
 /** One War of the viewer's (core `limited_wars::WarFront`). */
 export interface WarFront {
@@ -1066,7 +1068,8 @@ export interface WarFront {
 }
 /** Limited wars (Beta): core `limited_wars::LimitedWarsView`. */
 export interface LimitedWarsView {
-  conquests?: { team: TeamId; points: number }[];
+  /** Conquest points now, and those still remembered when a Peace signed, or offered, this turn takes effect. */
+  conquests?: { team: TeamId; points: number; at_signing: number; at_answer: number }[];
   /** Points at which the neighbours may unite, and the turns a conquest is remembered. */
   target: number; memory: number;
   wars?: WarFront[];

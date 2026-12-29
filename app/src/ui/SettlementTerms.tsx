@@ -47,7 +47,7 @@ export function SettlementTerms({ view, draft: d, name }: { view: PlayerView; dr
     {d.backlash.map((b) => <p key={b.team} className={`st-backlash${b.after >= b.target ? ' hot' : ''}`} data-testid="settle-backlash"><Icon name="ui-alert" size={13} />{backlashText(view, b)}</p>)}
     <section aria-label="War weariness"><h3>War weariness</h3>
       <Tired who="You" w={d.front.mine} /><Tired who={name} w={d.front.theirs} />
-      <p className="st-note" data-testid="settle-no-deal">{noDealText(view, d.front)}</p></section>
+      <p className="st-note" data-testid="settle-no-deal">{noDealText(view, d.front, d.blocked || d.unchanged ? undefined : d.cities)}</p></section>
   </div>;
 }
 

@@ -428,21 +428,13 @@ pub(crate) fn conquest_target_in(
         .map(|(_, t)| t)
 }
 
-/// Whether `team` knows a city of `target` near enough to its own to act (or to be next).
+/// Whether `team` has met `target` and is near enough to act against it (or to be next).
 pub(crate) fn within_reach(state: &GameState, team: TeamId, target: TeamId) -> bool {
-    let members = state.team_members(team);
-    let near = |c: &City| {
-        state.cities.values().any(|own| {
-            state.team_of(own.owner) == team
-                && own.pos.distance(c.pos) < crate::diplomacy::pact::NO_REACH
-        })
-    };
-    state.cities.values().any(|c| {
-        !c.owner.is_barbarian()
-            && state.team_of(c.owner) == target
-            && near(c)
-            && members.clone().into_iter().any(|p| knows_city(state, p, c))
-    })
+    state
+        .diplomacy
+        .as_ref()
+        .is_some_and(|d| d.met(team, target))
+        && crate::diplomacy::pact::reach_percent(state, team, target) > 0
 }
 
 /// Whether this capture of `city` is the first of the War, which halves its people.
@@ -603,16 +595,20 @@ fn sync_tolls(state: &GameState, d: &mut DiplomacyState, next_turn: u32) {
     d.limited.tolls.sort_by_key(|t| (t.a, t.b));
 }
 
-/// The cities each side keeps when a countdown runs out: those held at the announcement and still,
-/// unless its holder has an open offer that keeps only some of them.
-fn kept_at_expiry(state: &GameState, d: &DiplomacyState, toll: &WarToll) -> Vec<CityId> {
-    let Some(countdown) = &toll.countdown else {
-        return Vec::new();
-    };
-    let mut kept: Vec<Claim> = occupations(state, toll.a, toll.b)
+/// The occupations a countdown's end would settle for their holders if no offer were open: those
+/// held at the announcement and still.
+fn held_since_announcement(state: &GameState, toll: &WarToll) -> Vec<Claim> {
+    let held = toll.countdown.as_ref().map_or(&[][..], |c| &c.held);
+    occupations(state, toll.a, toll.b)
         .into_iter()
-        .filter(|c| countdown.held.contains(c))
-        .collect();
+        .filter(|c| held.contains(c))
+        .collect()
+}
+
+/// The cities each side keeps when a countdown runs out: `held_since_announcement`, less those the
+/// holder's own open offer gives back.
+fn kept_at_expiry(state: &GameState, d: &DiplomacyState, toll: &WarToll) -> Vec<CityId> {
+    let mut kept = held_since_announcement(state, toll);
     for p in d
         .proposals
         .iter()
@@ -810,9 +806,41 @@ fn start_countdowns(state: &mut GameState, next_turn: u32, events: &mut Vec<Even
             tired: countdown.tired,
             ends_turn: countdown.ends_turn,
         });
+        for p in d
+            .proposals
+            .iter_mut()
+            .filter(|p| p.kind == TreatyKind::Peace && pair(p.from, p.to) == (t.a, t.b))
+        {
+            p.respond_by = p.respond_by.max(countdown.ends_turn);
+        }
         t.countdown = Some(countdown);
     }
 }
+
+/// How long an open Peace offer stands: in a War's last turns, until the War ends, so that it
+/// counts when the clock runs out (`kept_at_expiry`).
+pub(crate) fn open_until(d: &DiplomacyState, p: &PeaceProposal, turn: u32) -> u32 {
+    let last = d
+        .limited
+        .toll(p.from, p.to)
+        .filter(|_| p.kind == TreatyKind::Peace)
+        .and_then(|t| t.countdown.as_ref());
+    last.map_or(p.respond_by, |c| p.respond_by.max(c.ends_turn).max(turn))
+}
+
+/// Whether the War between `a` and `b` ends this turn, so a new offer could never be answered.
+pub(crate) fn last_turn(state: &GameState, a: TeamId, b: TeamId) -> bool {
+    let d = state.diplomacy.as_ref().filter(|_| enabled(state));
+    d.and_then(|d| d.limited.toll(a, b)).is_some_and(|t| {
+        !waits(state, t)
+            && t.countdown
+                .as_ref()
+                .is_some_and(|c| c.ends_turn <= state.turn)
+    })
+}
+
+/// Why no Peace can be offered on a War's last turn.
+pub const TOO_LATE: &str = "Peace comes at the end of this turn: it’s too late for an offer";
 
 /// Whether a refused or lapsed Peace offer between these teams starts no cooldown.
 pub fn counting_down(d: &DiplomacyState, a: TeamId, b: TeamId) -> bool {
@@ -839,6 +867,10 @@ pub struct LimitedWarsView {
 pub struct ConquestView {
     pub team: TeamId,
     pub points: i32,
+    /// Those still remembered when a Peace signed this turn takes effect, and one offered this
+    /// turn (a turn later): older conquests may be forgotten first.
+    pub at_signing: i32,
+    pub at_answer: i32,
 }
 
 /// One War of the viewer's.
@@ -874,6 +906,10 @@ pub struct ClaimView {
     /// Its holder keeps it if the countdown runs out now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// Its holder's own open offer is all that gives it back then: declining that offer, or
+    /// withdrawing it, lets the holder keep it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waived: bool,
 }
 
 fn joiners(state: &GameState, d: &DiplomacyState, viewer: TeamId, target: TeamId) -> Vec<TeamId> {
@@ -884,7 +920,6 @@ fn joiners(state: &GameState, d: &DiplomacyState, viewer: TeamId, target: TeamId
             *t != target
                 && state.team_alive(*t)
                 && (*t == viewer || d.met(viewer, *t))
-                && d.met(*t, target)
                 && d.relation(*t, target)
                     .is_none_or(|r| r.state != crate::diplomacy::RelationState::Alliance)
                 && within_reach(state, *t, target)
@@ -901,7 +936,9 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
         .filter(|t| state.team_alive(*t))
         .map(|team| ConquestView {
             team,
-            points: conquest_points(state, team),
+            points: points_in(&d.limited, team, state.turn),
+            at_signing: points_in(&d.limited, team, state.turn + 1),
+            at_answer: points_in(&d.limited, team, state.turn + 2),
         })
         .filter(|c| c.points > 0)
         .collect();
@@ -915,6 +952,7 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
             let enemy = if t.a == team { t.b } else { t.a };
             let occupied = occupations(state, team, enemy);
             let held = t.countdown.as_ref().map(|_| kept_at_expiry(state, d, t));
+            let since = held_since_announcement(state, t);
             let row = |c: &City, legal: PlayerId, kept: bool| ClaimView {
                 city: c.id,
                 name: c.name.clone(),
@@ -922,6 +960,7 @@ pub fn view(state: &GameState, me: PlayerId) -> Option<LimitedWarsView> {
                 holder: c.owner,
                 points: city_points(c),
                 kept,
+                waived: !kept && since.iter().any(|s| s.city == c.id),
             };
             let mut cities: Vec<ClaimView> = occupied
                 .iter()

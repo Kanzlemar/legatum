@@ -22,9 +22,12 @@ const list = (names: string[]) => (names.length < 2 ? names.join('') : `${names.
 /** "Limited wars": a team's remembered conquest points. */
 export const conquestPoints = (view: PlayerView, team: TeamId): number => limitedWars(view)?.conquests?.find((c) => c.team === team)?.points ?? 0;
 
+/** Points still remembered when a Peace takes effect: one signed this turn, or one offered this turn and signed next. */
+const pointsThen = (view: PlayerView, team: TeamId, when: 'at_signing' | 'at_answer'): number => limitedWars(view)?.conquests?.find((c) => c.team === team)?.[when] ?? 0;
+
 export interface Backlash { team: TeamId; before: number; after: number; target: number; joiners: TeamId[] }
 /** What the settlement's annexed `cities` do to each side's conquest points: only a side that gains any. */
-export function backlash(view: PlayerView, front: WarFront, cities: readonly CityId[]): Backlash[] {
+export function backlash(view: PlayerView, front: WarFront, cities: readonly CityId[], when: 'at_signing' | 'at_answer' = 'at_answer'): Backlash[] {
   const target = limitedWars(view)?.target ?? 0;
   const gained = (us: boolean) => (front.cities ?? []).filter((c) => cities.includes(c.city) && (c.holder === c.legal || ours(view, c.holder)) === us)
     .reduce((n, c) => n + c.points, 0);
@@ -32,8 +35,7 @@ export function backlash(view: PlayerView, front: WarFront, cities: readonly Cit
     { team: view.team, add: gained(true), joiners: front.joiners ?? [] },
     { team: front.enemy, add: gained(false), joiners: front.enemy_joiners ?? [] },
   ].filter((b) => b.add > 0).map(({ team, add, joiners }) => {
-    const before = conquestPoints(view, team);
-    return { team, before, after: before + add, target, joiners };
+    return { team, before: conquestPoints(view, team), after: pointsThen(view, team, when) + add, target, joiners };
   });
 }
 
@@ -68,13 +70,17 @@ export function settlementTerms(view: PlayerView, p: Pick<PeaceProposal, 'settle
     const known: ClaimView[] = s.claims.map((c) => front.cities?.find((x) => x.city === c.city) ?? { ...c, name: name(c.city), points: 2 });
     // A city asked for goes to the proposer's side (`backlash` reads an unoccupied city as ours to gain).
     const asked = known.filter((c) => c.holder === c.legal && s.cities.includes(c.city)).reduce((n, c) => n + c.points, 0);
-    const taken = backlash(view, { ...front, cities: known.filter((c) => c.holder !== c.legal) }, s.cities);
+    const taken = backlash(view, { ...front, cities: known.filter((c) => c.holder !== c.legal) }, s.cities, 'at_signing');
     for (const team of [view.team, other]) {
-      const gain = (taken.find((b) => b.team === team)?.after ?? conquestPoints(view, team)) + (team === p.from ? asked : 0), before = conquestPoints(view, team);
-      if (gain === before) continue;
+      const row = taken.find((b) => b.team === team), extra = team === p.from ? asked : 0;
+      if (!row && !extra) continue;
       const joiners = (team === view.team ? front.joiners : front.enemy_joiners) ?? [];
-      out.push({ tone: team === view.team ? 'cost' : 'note', text: backlashText(view, { team, before, after: gain, target: limitedWars(view)?.target ?? 0, joiners }) });
+      out.push({ tone: team === view.team ? 'cost' : 'note', text: backlashText(view, {
+        team, before: conquestPoints(view, team), after: (row?.after ?? pointsThen(view, team, 'at_signing')) + extra, target: limitedWars(view)?.target ?? 0, joiners }) });
     }
+    // In the last turns their open offer still counts unsigned, so declining it can cost more than waiting.
+    const waived = (front.cities ?? []).filter((c) => c.waived && !ours(view, c.holder));
+    if (p.to === view.team && waived.length > 0) out.push({ tone: 'note', text: `Decline and they keep ${list(waived.map((c) => c.name))}. Leave it open and ${waived.length === 1 ? 'it goes' : 'they go'} home.` });
   }
   return out;
 }
@@ -86,15 +92,19 @@ export function wearinessParts(w: Weariness): string {
   return parts.join(' · ') || 'none yet';
 }
 
-/** What happens if nobody signs, for the war with this enemy. */
-export function noDealText(view: PlayerView, front: WarFront): string {
+/** What happens if nobody signs, for the war with this enemy. With `draft`, if these cities are offered and nobody signs:
+ *  your offer gives back the rest of what you hold, and ends an open offer of theirs. */
+export function noDealText(view: PlayerView, front: WarFront, draft?: readonly CityId[]): string {
   if (front.waits) return 'Peace can’t come by itself while either side holds its victory target.';
   if (front.ends_turn != null) {
+    const stays = (c: ClaimView) => (draft ? !!(c.kept || c.waived) && (!ours(view, c.holder) || draft.includes(c.city)) : !!c.kept);
     const taken = (front.cities ?? []).filter((c) => c.holder !== c.legal);
     const names = (cs: ClaimView[]) => list(cs.map((c) => c.name));
-    const mine = taken.filter((c) => c.kept && ours(view, c.holder)), theirs = taken.filter((c) => c.kept && !ours(view, c.holder)), home = taken.filter((c) => !c.kept);
-    return [`Peace comes at the end of turn ${front.ends_turn}.`, taken.length === 0 && 'No city changes hands.', mine.length > 0 && `You keep ${names(mine)}.`,
-      theirs.length > 0 && `They keep ${names(theirs)}.`, home.length > 0 && `${names(home)} ${home.length === 1 ? 'goes' : 'go'} back to ${home.length === 1 ? 'its owner' : 'their owners'}.`].filter(Boolean).join(' ');
+    const mine = taken.filter((c) => stays(c) && ours(view, c.holder)), theirs = taken.filter((c) => stays(c) && !ours(view, c.holder)), home = taken.filter((c) => !stays(c));
+    const kept = [mine.length > 0 && `you keep ${names(mine)}`, theirs.length > 0 && `they keep ${names(theirs)}`].filter(Boolean).join('; ');
+    const back = home.length > 0 ? `${names(home)} ${home.length === 1 ? 'goes' : 'go'} home` : '';
+    const [first, then] = kept ? [kept, back] : [back || 'no city changes hands', ''];
+    return `Peace comes at the end of turn ${front.ends_turn}: ${first}.${then ? ` ${then}.` : ''}`;
   }
   const most = Math.max(front.mine.total, front.theirs.total);
   return `At 100 weariness on either side (now ${most}), Peace comes two turns later. Each side keeps what it occupies.`;

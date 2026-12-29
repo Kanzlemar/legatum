@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FixtureClient } from '../test/fixtureEngine';
 import type { CityView, Order, PlayerView } from '../types';
-import { compassFrom, cityOccupiedLine, occupationLead, occupationLockWarning, occupationNote, occupationRangedRefusal, occupationRefusal, occupationSelectionNotice, occupationTileLine, assaultShareLines, assaultSummary, celticSack, civilianCaptureRace, reinforcementNote, attackerRisk, bankruptcyWarning, cityFireOutcome, cityShotTarget, cityStrikeWarning, cityProductionWarning, disbandUnitLabel, forecastWinLabel, garrisonHeadline, idleCitiesNeedingProduction, idleProductionWarning, productionStallText, wallsLine, woundedNearEnemies } from './forecastWarnings';
+import { lastCityWarning, compassFrom, cityOccupiedLine, occupationLead, occupationLockWarning, occupationNote, occupationRangedRefusal, occupationRefusal, occupationSelectionNotice, occupationTileLine, assaultShareLines, assaultSummary, celticSack, civilianCaptureRace, reinforcementNote, attackerRisk, bankruptcyWarning, cityFireOutcome, cityShotTarget, cityStrikeWarning, cityProductionWarning, disbandUnitLabel, forecastWinLabel, garrisonHeadline, idleCitiesNeedingProduction, idleProductionWarning, productionStallText, wallsLine, woundedNearEnemies } from './forecastWarnings';
 import type { BattleForecast, UnitView } from '../types';
 import { neighbors } from '../hex';
 import { ownerName } from '../barbarians';
@@ -54,6 +54,22 @@ beforeEach(async () => {
   city.detail!.idle_production_cap = 60;
   city.detail!.production_stored = 58;
   city.detail!.idle_production_waste = 3;
+});
+
+it('warns of an empire’s last city, and under Limited wars only when a Celtic sack takes it', () => {
+  const foe = view.players.find((p) => p.team !== view.team)!;
+  const target = { ...city, id: 900, owner: foe.id, founder: foe.id, original_capital: false, occupied_from: undefined } as CityView;
+  view.cities.push(target);
+  foe.cities = 1;
+  expect(lastCityWarning(view, target)).toContain('eliminates');
+  view.diplomacy.limited = { target: 3, memory: 20, gold_percent: 0 };
+  expect(lastCityWarning(view, target)).toBeNull();
+  view.players.find((p) => p.id === view.me)!.faction = 'Celts';
+  expect(lastCityWarning(view, target)).toContain('eliminates');
+  expect(lastCityWarning(view, { ...target, original_capital: true })).toBeNull();
+  // It still owns a city that another army holds.
+  view.cities.push({ ...target, id: 901, owner: view.me, occupied_from: foe.id });
+  expect(lastCityWarning(view, target)).toBeNull();
 });
 
 describe('bankruptcy warnings', () => {

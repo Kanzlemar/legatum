@@ -1187,6 +1187,9 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
             {
                 return Err(SETTLE_CITIES_FIRST.into());
             }
+            if *kind == TreatyKind::Peace && crate::limited_wars::last_turn(state, team, other) {
+                return Err(crate::limited_wars::TOO_LATE.into());
+            }
             if *gold > 0 {
                 afford(state, player, *gold, "This offer")?;
             }
@@ -1215,6 +1218,9 @@ pub fn check_order(state: &GameState, player: PlayerId, order: &Order) -> Result
         Order::ProposeSettlement { cities, .. } => {
             check_kind_in(d, r, TreatyKind::Peace)?;
             crate::limited_wars::check_settlement(state, player, other, cities)?;
+            if crate::limited_wars::last_turn(state, team, other) {
+                return Err(crate::limited_wars::TOO_LATE.into());
+            }
             if d.proposals.iter().any(|p| p.from == team && p.to == other) {
                 return Err("You already have an open offer with them".into());
             }
@@ -3050,6 +3056,13 @@ fn resolve_boundary_pass(
                     proposal: proposal_for_event(&d, p),
                     effective_turn,
                 });
+            } else if let Some(reason) = crate::limited_wars::stale(after, &p, &BTreeSet::new()) {
+                // The map moved under it this turn: it lapses, which is no refusal.
+                events.push(Event::ProposalInvalidated {
+                    proposal: proposal_for_event(&d, p),
+                    effective_turn,
+                    reason,
+                });
             } else {
                 cooldown(&mut d, &p, effective_turn);
                 events.push(Event::ProposalRejected {
@@ -3611,9 +3624,8 @@ fn resolve_boundary_pass(
                 {
                     let cities = demanded.as_deref().unwrap_or_default();
                     let now = crate::limited_wars::terms(after, player, other, cities);
-                    // A named settlement was planned on the map as it stood.
-                    let moved = demanded.is_some()
-                        && now != crate::limited_wars::terms(before, player, other, cities);
+                    // Its terms were planned on the map as it stood.
+                    let moved = now != crate::limited_wars::terms(before, player, other, cities);
                     match now {
                         _ if moved => {
                             events.push(Event::OrderFailed {
@@ -3723,7 +3735,8 @@ fn resolve_boundary_pass(
     // Every offer between two teams whose relation changed this turn is withdrawn: a war
     // declaration (surprise or at the boundary), an Alliance left or bought peace ends them all,
     // so an answered or overtaken offer never waits in the inbox (playtest 8.9.2 alliance loop).
-    for p in std::mem::take(&mut d.proposals) {
+    for mut p in std::mem::take(&mut d.proposals) {
+        p.respond_by = crate::limited_wars::open_until(&d, &p, effective_turn);
         let changed = d
             .relation(p.from, p.to)
             .filter(|r| r.version != p.relation_version);

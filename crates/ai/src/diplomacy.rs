@@ -831,6 +831,10 @@ impl Planner<'_> {
             let agreed = self
                 .settlement_answer(p, other)
                 .unwrap_or_else(|| score.is_some_and(|s| s >= 0));
+            if !agreed && self.settlement_left_open(p, other) {
+                handled.insert(other);
+                continue;
+            }
             let order = Order::RespondToProposal {
                 proposal: p.id,
                 accept: self.diplomatic_action_legal(&accept) && agreed,
