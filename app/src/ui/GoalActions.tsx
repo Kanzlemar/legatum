@@ -6,14 +6,13 @@
 import { forMission, greatDeedOpen } from '../missions/model';
 import { useEffect, useId, useRef } from 'react';
 import { FACTION_INFO, GREAT_DEED, RULES, greatDeed, itemName } from '../data';
-import { empireIfMet, empireOfPlayer, unmetPlayer } from '../empires';
-import { empireHolds } from '../resources';
+import { empireOfPlayer, unmetPlayer } from '../empires';
 import { answerDecision } from '../notice';
 import { clearAction, pendingRetire, retireEntry, retireProgress, wildRows } from '../goalActions';
 import { effectiveProduction } from '../orders';
 import { tombSiteName } from '../goalCities';
 import { useGame } from '../store';
-import { goalActionState, goalRow, goalDialogAvailable, goalDialogBlocker, goalDialogButton, goalDialogFor, goalDialogHeading, goalDialogOrder } from '../goalActionModel';
+import { goalActionState, goalRow, goalDialogAvailable, goalDialogBlocker, goalDialogButton, goalDialogFor, goalDialogHeading, goalDialogOrder, standingTomb } from '../goalActionModel';
 import { playerColor } from '../theme';
 import type { PlayerView } from '../types';
 import { Amount } from './Amounts';
@@ -70,11 +69,10 @@ export function GoalActionRow() {
   </section>;
 }
 
-/** Egypt's row once the tomb stands: where, and who holds it (a rival that took the city is named). */
+/** Egypt's row once the tomb stands: where, and who holds it (a rival that took the city is named, one you only occupy says so). */
 function TombStandingRow({ view, tomb }: { view: PlayerView; tomb: import('../types').GoalCityView }) {
   const goal = GREAT_DEED.Egypt;
-  const held = tomb.holder === view.me;
-  const line = held ? `It stands in ${tomb.name}` : `${empireHolds([empireIfMet(view, tomb.holder)])} it in ${tomb.name}. Retake the city.`;
+  const { held, line } = standingTomb(view, tomb);
   return <section className={`goal-action${held ? ' ordered' : ''}`} aria-label={`${goal.name}: your mission`} data-goal-action="Tomb" data-tomb-state={held ? 'held' : 'lost'}>
     <Tip as="div" className="goal-action-head" content={<><p>{goal.rule()}.</p><p className="muted">{forMission(view)}.</p></>}>
       <RingMedallion icon={goal.icon} tone={held ? 'gilt' : 'hollow'} size={28} />
