@@ -200,8 +200,6 @@ const PAIR: [f32; 2] = [13.6, -7.85];
 /// if two stand there (`townStack`).
 const AIR_BESIDE: [f32; 2] = [13.4, -14.15];
 const AIR_BEHIND: [f32; 2] = [-25., -21.];
-/// How far behind the middle of a small town it stands while the units stand before the houses.
-const AIR_BACK: f32 = 14.;
 const APART: f32 = 15.7;
 /// Where it rests siege gear in a town, for one alone and for the first of two (`gearSpot` in unitPoses.ts).
 const GEAR_ALONE: [f32; 2] = [22.5, 12.];
@@ -212,6 +210,8 @@ const PASS: f32 = 18.;
 /// How far from its owner gear stands before a small town: clear of a rider's base.
 const GEAR_OFF: f32 = 26.;
 
+/// How far behind the middle of a small town it stands while the units stand before the houses.
+const AIR_BACK: f32 = 14.;
 /// The same on open ground (`pieceOffset` in grid.ts and `gearSpot` in unitPoses.ts).
 const OPEN_PAIR: [f32; 2] = [16.7, -4.32];
 const OPEN_GEAR_ALONE: [[f32; 2]; 2] = [[20., 5.], [23., 6.]];
@@ -1003,7 +1003,17 @@ impl Board {
             }
             (*tile, all)
         });
-        all.filter(|(_, all)| !all.is_empty()).collect()
+        let mut all: BTreeMap<_, _> = all.filter(|(_, all)| !all.is_empty()).collect();
+        // In a small town only the aircraft stands among the houses. As the view turns they make way anew.
+        let small = |t: u32| (self.cities.iter()).any(|c| c.tile == t && !plan::wide(reach(c)));
+        for p in self.poses.iter().filter(|p| self.flies(p) && small(p.home)) {
+            let base = self.models.find(&self.piece(p).0).and_then(|m| m.1.base);
+            let ([x, y], width) = (self.feet(p), self.land.width());
+            let [a, b] = geom::center(p.home as i32 % width, p.home as i32 / width);
+            let at = [x - a, y - b];
+            all.insert(p.home, vec![plan::Taken(at, base.map_or(0., |b| b.radius))]);
+        }
+        all
     }
 
     /// Whether it is an aircraft, which stands on its rod over its own town.
@@ -1473,7 +1483,7 @@ impl Board {
         };
         let shares = |o: &&Pose| o.home == p.home && !self.flies(o);
         if self.flies(p) && self.poses.iter().any(|o| shares(&o)) {
-            // The units stand before the houses, so it stands behind them, whichever way the view is turned.
+            // The units stand before the houses, so it stands behind the middle, whichever way the view is turned.
             let width = self.land.width();
             let [a, b] = geom::center(p.home as i32 % width, p.home as i32 / width);
             let (sin, cos) = self.view.map_or(0., |v| v.turn).to_radians().sin_cos();
@@ -3726,6 +3736,14 @@ mod tests {
             let own_pack = towns::pack(towns::look(1, towns::SIZES[usize::from(tier)]));
             (board.install_pack(d, q, &own_pack, &pack::files(&own_pack), &|_, _, _| Ok(())))
                 .unwrap();
+            (board.install_pack(
+                d,
+                q,
+                "unit-fighter",
+                &pack::files("unit-fighter"),
+                &|_, _, _| Ok(()),
+            ))
+            .unwrap();
             let wide = tier > 1;
             for turn in 0..24 {
                 board.set_view([x, y], 1.25, 50., 15. * turn as f32, [1440., 900.]);
@@ -3796,8 +3814,20 @@ mod tests {
                         assert!(far(plane, over) < 0.01, "{named}: {plane:?}");
                         let taken = &board.takes()[&40];
                         assert!(taken.iter().any(|t| t.0 == over), "{named}: {taken:?}");
+                    } else {
+                        // The houses under its stone have made way.
+                        board.make_way();
+                        let stone = plan::Taken(plane, 13.);
+                        let places = board.towns[&40].plan.places.iter().enumerate();
+                        let mut under = places.filter(|(_, p)| p.under(&stone));
+                        assert!(
+                            under.all(|(k, _)| board.cleared[&40].contains(&k)),
+                            "{named}"
+                        );
                     }
                     board.pose_units(&[]);
+                    board.make_way();
+                    assert!(board.cleared.get(&40).is_none_or(Vec::is_empty), "{named}");
                 }
                 if !wide {
                     lunges(&mut board, [x, y], &named);

@@ -1136,6 +1136,8 @@ fn a_belt_stays_where_it_stopped_through_a_shot_and_a_fall() {
             0.,
             x,
             y,
+            x,
+            y,
             0.,
             0.,
         ];
@@ -3514,7 +3516,10 @@ fn water_moves_at_the_wonders_somebody_built() {
             // Just past where it stops, the paint could still show it. Something else may have the map drawn again.
             let (far, asked) = look(0.28, 3.);
             assert_eq!(asked, 0, "{what} too far off");
-            assert!(far == look(0.28, 7.).0, "{what} moves too far off");
+            let later = look(0.28, 7.).0;
+            let (a, b) = (far.pixels(), later.pixels());
+            let apart: Vec<_> = a.zip(b).filter(|(a, b)| a != b).take(4).collect();
+            assert!(apart.is_empty(), "{what} moves too far off: {apart:?}");
         }
     }
 }
