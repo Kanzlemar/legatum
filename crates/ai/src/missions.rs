@@ -388,6 +388,16 @@ impl Planner<'_> {
 
     // Serial production competes for the queue. Passive counters run concurrently.
     fn mission_cost(&self, c: &CityView, s: Slot, progress: &[DeedProgress]) -> Option<i32> {
+        self.mission_cost_detailed(c, s, progress, None)
+    }
+
+    fn mission_cost_detailed(
+        &self,
+        c: &CityView,
+        s: Slot,
+        progress: &[DeedProgress],
+        mut trace: Option<&mut crate::fortify_shadow::MissionCostBreakdown>,
+    ) -> Option<i32> {
         let v = self.view();
         let detail = c.detail.as_ref()?;
         let rivals = v
@@ -398,6 +408,9 @@ impl Planner<'_> {
             .collect::<BTreeSet<_>>()
             .len() as i32;
         let rate = detail.yields.total.production.max(1);
+        if let Some(bd) = trace.as_deref_mut() {
+            bd.city_production_rate = rate;
+        }
         // An Egyptian city stores Food only on its Grow project, so while it builds it shows no
         // turns; what it grows for, it cannot build in the meantime.
         let egypt = self.faction == legatum_core::Faction::Egypt;
@@ -411,6 +424,38 @@ impl Planner<'_> {
         let mut production = 0;
         let mut wait = 0;
         let mut work = 0;
+
+        if let Some(bd) = trace.as_deref_mut() {
+            for (&d, p) in s.mission(self.faction).deeds.iter().zip(progress) {
+                if p.done
+                    && let Deed::Fortify(target_upgrades) = d
+                {
+                    bd.fortify_deeds
+                        .push(crate::fortify_shadow::FortifyDeedBreakdown {
+                            target_upgrades,
+                            done: true,
+                            have: p.have,
+                            need: p.need,
+                            missing_steps: (p.need - p.have).max(0),
+                            walls_level: c.walls_level,
+                            walls_upgrades: c.walls_upgrades,
+                            required_item: if c.walls_level > 0 {
+                                "UpgradeWalls".into()
+                            } else {
+                                "Walls".into()
+                            },
+                            quoted: false,
+                            quote_cost: None,
+                            quote_stored: None,
+                            quote_net: None,
+                            quote_turns: None,
+                            ctrl_fortify_production: 0,
+                            treat_fortify_production: 0,
+                            treat_subsequent_tier_costs: Vec::new(),
+                        });
+                }
+            }
+        }
 
         for (&d, p) in s
             .mission(self.faction)
@@ -594,15 +639,54 @@ impl Planner<'_> {
                 Deed::Build(_) | Deed::Fortify(_) | Deed::Found(_) => {
                     let item = required(d, c)?;
                     if let Some(o) = quote(item) {
-                        production += (o.cost - o.production_stored).max(0)
-                            * if matches!(d, Deed::Fortify(_) | Deed::Found(_)) {
-                                n
+                        if let Deed::Fortify(target_upgrades) = d {
+                            let quote_net = (o.cost - o.production_stored).max(0);
+                            let ctrl_prod = quote_net * n;
+                            let treat_prod =
+                                crate::fortify_shadow::fortify_shadow_production_total(c, o, n);
+                            production += if self.fortify_shadow_estimate {
+                                treat_prod
                             } else {
-                                1
+                                ctrl_prod
                             };
+                            if let Some(bd) = trace.as_deref_mut() {
+                                let (parts_total, subsequent) =
+                                    crate::fortify_shadow::fortify_shadow_production_parts(c, o, n);
+                                debug_assert_eq!(parts_total, treat_prod);
+                                bd.fortify_deeds.push(
+                                    crate::fortify_shadow::FortifyDeedBreakdown {
+                                        target_upgrades,
+                                        done: false,
+                                        have: p.have,
+                                        need: p.need,
+                                        missing_steps: n,
+                                        walls_level: c.walls_level,
+                                        walls_upgrades: c.walls_upgrades,
+                                        required_item: if c.walls_level > 0 {
+                                            "UpgradeWalls".into()
+                                        } else {
+                                            "Walls".into()
+                                        },
+                                        quoted: true,
+                                        quote_cost: Some(o.cost),
+                                        quote_stored: Some(o.production_stored),
+                                        quote_net: Some(quote_net),
+                                        quote_turns: Some(o.turns),
+                                        ctrl_fortify_production: ctrl_prod,
+                                        treat_fortify_production: treat_prod,
+                                        treat_subsequent_tier_costs: subsequent,
+                                    },
+                                );
+                            }
+                        } else {
+                            production += (o.cost - o.production_stored).max(0)
+                                * if matches!(d, Deed::Found(_)) { n } else { 1 };
+                        }
                         o.turns.max(0)
                     } else {
                         // A locked upgrade also costs every missing predecessor.
+                        // Unquoted Fortify paths are skipped (unchanged between control & shadow).
+                        let prod_before = production;
                         let mut delay = 15;
                         if let Item::Building { building: b } = item {
                             let mut step = Some(b);
@@ -619,6 +703,34 @@ impl Planner<'_> {
                             if short > 0 {
                                 delay = delay.max(growth(short));
                             }
+                        }
+                        if let (Deed::Fortify(target_upgrades), Some(bd)) =
+                            (d, trace.as_deref_mut())
+                        {
+                            let added = production - prod_before;
+                            bd.fortify_deeds
+                                .push(crate::fortify_shadow::FortifyDeedBreakdown {
+                                    target_upgrades,
+                                    done: false,
+                                    have: p.have,
+                                    need: p.need,
+                                    missing_steps: n,
+                                    walls_level: c.walls_level,
+                                    walls_upgrades: c.walls_upgrades,
+                                    required_item: if c.walls_level > 0 {
+                                        "UpgradeWalls".into()
+                                    } else {
+                                        "Walls".into()
+                                    },
+                                    quoted: false,
+                                    quote_cost: None,
+                                    quote_stored: None,
+                                    quote_net: None,
+                                    quote_turns: None,
+                                    ctrl_fortify_production: added,
+                                    treat_fortify_production: added,
+                                    treat_subsequent_tier_costs: Vec::new(),
+                                });
                         }
                         delay
                     }
@@ -642,6 +754,12 @@ impl Planner<'_> {
             .filter(|u| u.military && u.pos.distance(c.pos) <= 4)
             .count() as i32;
         if danger > 0 && c.hp * 2 < c.max_hp {
+            if let Some(bd) = trace {
+                bd.work = work;
+                bd.wait = wait;
+                bd.total_production = production;
+                bd.total_cost = None;
+            }
             return None;
         }
         let risk = danger * if s.held() { 10 } else { 3 };
@@ -653,11 +771,19 @@ impl Planner<'_> {
         } else {
             0
         };
-        Some(
-            1 + risk
-                + wait.max(displaced + work + (production + rate - 1) / rate)
-                + (production + work * rate) / 40,
-        )
+        let total = 1
+            + risk
+            + wait.max(displaced + work + (production + rate - 1) / rate)
+            + (production + work * rate) / 40;
+        if let Some(bd) = trace {
+            bd.displaced_turns = displaced;
+            bd.risk = risk;
+            bd.work = work;
+            bd.wait = wait;
+            bd.total_production = production;
+            bd.total_cost = Some(total);
+        }
+        Some(total)
     }
 
     fn road_links(&self) -> &RoadLinks {
@@ -1029,6 +1155,290 @@ impl Planner<'_> {
                 v.economy.gold
             };
             self.allocation.gold_floor = self.allocation.gold_floor.max(floor);
+        }
+    }
+
+    /// Diagnostic-only (#3894): traced shadow equivalent of `choose_missions` on a copied planner.
+    /// Reuses the exact `mission_cost_detailed`, `mission_value`, `stalled`, `hoard_spent`, and
+    /// `best_offers` logic so traced inputs and decisions match live planning identically.
+    pub(crate) fn choose_missions_traced(
+        &mut self,
+    ) -> crate::fortify_shadow::SinglePassMissionTrace {
+        use crate::fortify_shadow::{
+            CandidateRole, MissionCostBreakdown, RivalChoiceRef, SingleActiveEval,
+            SingleCandidateEval, SinglePassMissionTrace,
+        };
+        let v = self.view();
+        let mut offers: Vec<Offer> = Vec::new();
+        let mut wishes: Vec<Offer> = Vec::new();
+        let mut going: Vec<(&MissionView, Option<i32>, i32, i32)> = Vec::new();
+        let mut raw_candidates: Vec<(
+            Slot,
+            CandidateRole,
+            CityId,
+            String,
+            u8,
+            u8,
+            MissionCostBreakdown,
+        )> = Vec::new();
+
+        for m in v.missions.iter().filter(|m| {
+            m.player == v.me
+                && matches!(m.status, Status::Available | Status::Lost | Status::Active)
+        }) {
+            let s = slot(m);
+            if m.status == Status::Active {
+                let city = self.ctx.own_cities.iter().find(|c| Some(c.id) == m.city);
+                let left = city.and_then(|c| {
+                    let mut bd = MissionCostBreakdown::default();
+                    let cost = self.mission_cost_detailed(c, s, &m.deeds, Some(&mut bd));
+                    raw_candidates.push((
+                        s,
+                        CandidateRole::Active,
+                        c.id,
+                        c.name.clone(),
+                        c.walls_level,
+                        c.walls_upgrades,
+                        bd,
+                    ));
+                    cost
+                });
+                let defend = city.is_some_and(|c| c.hp * 2 >= c.max_hp)
+                    && s.mission(self.faction)
+                        .deeds
+                        .iter()
+                        .zip(&m.deeds)
+                        .any(|(d, p)| {
+                            matches!(d, Deed::Repel(_))
+                                && !p.done
+                                && (p.have > 0
+                                    || m.since.is_some_and(|t| v.turn.saturating_sub(t) < 20))
+                        });
+                let age = m.since.map_or(0, |t| v.turn.saturating_sub(t)) as i32;
+                let idle = m.deeds.iter().any(|p| !p.done && p.have == 0);
+                let late = if idle {
+                    (age - 25).max(0)
+                } else {
+                    (age - 50).max(0) / 2
+                };
+                going.push((
+                    m,
+                    left.or(defend.then_some(15)).map(|t| t + late),
+                    age,
+                    late,
+                ));
+                continue;
+            }
+            for host in m.cities.iter() {
+                let open = host.blocker.is_none();
+                let Some(c) = self.ctx.own_cities.iter().find(|c| c.id == host.city) else {
+                    continue;
+                };
+                if host.deeds.is_empty() {
+                    continue;
+                }
+                let mut bd = MissionCostBreakdown::default();
+                let cost = self.mission_cost_detailed(c, s, &host.deeds, Some(&mut bd));
+                raw_candidates.push((
+                    s,
+                    if open {
+                        CandidateRole::Offer
+                    } else {
+                        CandidateRole::WishBlocked
+                    },
+                    c.id,
+                    c.name.clone(),
+                    c.walls_level,
+                    c.walls_upgrades,
+                    bd,
+                ));
+                let Some(cost) = cost else { continue };
+                let offer = Offer {
+                    slot: s,
+                    city: host.city,
+                    cost,
+                };
+                wishes.push(offer);
+                if open {
+                    offers.push(offer);
+                }
+            }
+        }
+
+        let city_name_of = |cid: CityId| -> String {
+            self.ctx
+                .own_cities
+                .iter()
+                .find(|c| c.id == cid)
+                .map(|c| c.name.clone())
+                .unwrap_or_default()
+        };
+        let worth = |s: Slot, cost: i32, begun: &[Slot]| self.mission_value(s, cost, begun);
+        let mut stop: Option<Slot> = None;
+        let mut moved: Option<(Slot, CityId)> = None;
+        let mut decided_active = false;
+        let mut active_missions = Vec::with_capacity(going.len());
+
+        for &(m, left, age, late) in &going {
+            let s = slot(m);
+            let rest: Vec<Slot> = going
+                .iter()
+                .map(|(o, ..)| slot(o))
+                .filter(|o| *o != s)
+                .collect();
+            let best_rival_opt = wishes
+                .iter()
+                .filter(|o| {
+                    let taken = |c| going.iter().any(|(g, ..)| g.city == Some(c));
+                    if m.city == Some(o.city) {
+                        true
+                    } else {
+                        going.len() >= missions::MAX_UNDER_WAY && !taken(o.city)
+                    }
+                })
+                .map(|o| (worth(o.slot, o.cost, &rest), *o))
+                .max_by_key(|(val, _)| *val);
+            let rival = best_rival_opt.map_or(0, |(val, _)| val);
+            let best_rival = best_rival_opt.map(|(val, o)| RivalChoiceRef {
+                chapter: o.slot.chapter,
+                route: o.slot.route,
+                city: o.city.0,
+                city_name: city_name_of(o.city),
+                cost: o.cost,
+                value: val,
+            });
+            let old = m.since.is_some_and(|t| v.turn.saturating_sub(t) >= 15);
+            let stalled = self.stalled(m);
+            let hoard_spent = self.hoard_spent(m);
+            let active_val = left.map_or(0, |cost| worth(s, cost, &rest));
+            let drop = match left {
+                None => true,
+                Some(_) if hoard_spent => true,
+                Some(_) => rival > 0 && (stalled || (old && rival > 2 * active_val)),
+            };
+            let host = left.is_none().then(|| {
+                m.cities
+                    .iter()
+                    .filter(|h| h.blocker.is_none())
+                    .filter_map(|h| {
+                        let c = self.ctx.own_cities.iter().find(|c| c.id == h.city)?;
+                        let mut bd = MissionCostBreakdown::default();
+                        let cost = self.mission_cost_detailed(c, s, &h.deeds, Some(&mut bd));
+                        raw_candidates.push((
+                            s,
+                            CandidateRole::ActiveMove,
+                            c.id,
+                            c.name.clone(),
+                            c.walls_level,
+                            c.walls_upgrades,
+                            bd,
+                        ));
+                        Some((cost?, h.city))
+                    })
+                    .min()
+            });
+            let move_city = host.flatten().map(|(_, city)| city);
+            if !decided_active {
+                if let Some(city) = move_city {
+                    moved = Some((s, city));
+                    decided_active = true;
+                } else if drop {
+                    stop = Some(s);
+                    decided_active = true;
+                }
+            }
+            active_missions.push(SingleActiveEval {
+                chapter: s.chapter,
+                route: s.route,
+                city: m.city.map(|c| c.0),
+                city_name: m.city.map(city_name_of),
+                since: m.since,
+                age,
+                late,
+                old,
+                stalled,
+                hoard_spent,
+                deeds: m.deeds.clone(),
+                left_cost: left,
+                value: active_val,
+                rival_value: rival,
+                best_rival,
+                drop,
+                move_city: move_city.map(|c| c.0),
+            });
+        }
+
+        offers.retain(|o| moved.is_none_or(|(_, city)| city != o.city));
+        offers.sort_by_key(|o| (o.slot, o.cost, o.city));
+        let mut kept = 0;
+        let mut last = None;
+        offers.retain(|o| {
+            kept = if last == Some(o.slot) { kept + 1 } else { 1 };
+            last = Some(o.slot);
+            kept <= missions::MAX_UNDER_WAY
+        });
+        let begun: Vec<Slot> = going
+            .iter()
+            .map(|(m, ..)| slot(m))
+            .filter(|s| stop != Some(*s))
+            .collect();
+        let hands = missions::MAX_UNDER_WAY.saturating_sub(going.len());
+        let plan = best_offers(&offers, &begun, hands, worth);
+        let orders: Vec<Order> = stop
+            .into_iter()
+            .map(|s| (s, None))
+            .chain(moved.map(|(s, city)| (s, Some(city))))
+            .chain(plan.iter().map(|o| (o.slot, Some(o.city))))
+            .map(|(s, city)| Order::PursueMission {
+                chapter: s.chapter,
+                route: s.route,
+                city,
+            })
+            .collect();
+
+        let candidates = raw_candidates
+            .into_iter()
+            .map(
+                |(s, role, cid, city_name, walls_level, walls_upgrades, breakdown)| {
+                    let value = match role {
+                        CandidateRole::Active => active_missions
+                            .iter()
+                            .find(|a| a.chapter == s.chapter && a.route == s.route)
+                            .map_or(0, |a| a.value),
+                        CandidateRole::Offer => breakdown
+                            .total_cost
+                            .map_or(0, |cost| worth(s, cost, &begun)),
+                        CandidateRole::WishBlocked | CandidateRole::ActiveMove => {
+                            breakdown.total_cost.map_or(0, |cost| worth(s, cost, &[]))
+                        }
+                    };
+                    let chosen = match role {
+                        CandidateRole::Active => stop == Some(s),
+                        CandidateRole::ActiveMove => moved == Some((s, cid)),
+                        CandidateRole::Offer => plan.iter().any(|o| o.slot == s && o.city == cid),
+                        CandidateRole::WishBlocked => false,
+                    };
+                    SingleCandidateEval {
+                        chapter: s.chapter,
+                        route: s.route,
+                        role,
+                        city: cid.0,
+                        city_name,
+                        walls_level,
+                        walls_upgrades,
+                        breakdown,
+                        value,
+                        chosen,
+                    }
+                },
+            )
+            .collect();
+
+        SinglePassMissionTrace {
+            turns_remaining: self.turns_remaining(),
+            orders,
+            active_missions,
+            candidates,
         }
     }
 

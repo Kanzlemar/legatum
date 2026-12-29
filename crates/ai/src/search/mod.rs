@@ -1258,6 +1258,22 @@ impl Brain for SearchBrain {
         }
         (orders, trace)
     }
+    fn clone_fortify_shadow(&self, use_shadow_fortify: bool) -> Option<Box<dyn Brain>> {
+        (self.inner.difficulty == AiDifficulty::Hard).then(|| {
+            Box::new(SearchBrain {
+                inner: Box::new(self.inner.exact_shadow_copy(use_shadow_fortify)),
+                config: self.config,
+                log: self.log.clone(),
+                copied: self.copied,
+            }) as Box<dyn Brain>
+        })
+    }
+    fn probe_fortify_missions(
+        &self,
+        view: &PlayerView,
+    ) -> Option<crate::fortify_shadow::FortifyMissionProbe> {
+        self.inner.probe_fortify_missions_impl(view)
+    }
 }
 
 /// Rollouts run on their own pool (all cores, or `LEGATUM_ROLLOUT_THREADS`), so a search

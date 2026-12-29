@@ -170,6 +170,8 @@ pub struct ScriptedBrain {
     /// Opt-in Phase 2 readable `i32` additive operation ranker (`op_ranker.rs`).
     /// `None` by default so shipped Hard remains 100% bit-identical.
     pub(crate) op_ranker: Option<crate::op_ranker::OpRankerConfig>,
+    /// Diagnostic-only (#3894) Fortify shadow estimator toggle. Always `false` on live brains.
+    pub(crate) fortify_shadow_estimate: bool,
 }
 
 #[cfg(test)]
@@ -521,6 +523,7 @@ impl ScriptedBrain {
             last_turn_allocation: None,
             jta_held_planes: None,
             op_ranker: None,
+            fortify_shadow_estimate: false,
         }
     }
 
@@ -615,6 +618,7 @@ impl ScriptedBrain {
             jta_held_planes: None,
             // Rollouts never start new ranked operations; keep lookahead copies non-recursive.
             op_ranker: None,
+            fortify_shadow_estimate: self.fortify_shadow_estimate,
         }
     }
 
@@ -802,6 +806,7 @@ impl ScriptedBrain {
             None
         };
         p.plan_routing = self.plan_layer && crate::plan::routes_plans(self.difficulty);
+        p.fortify_shadow_estimate = self.fortify_shadow_estimate;
         if production_trace {
             p.production_trace = Some(Default::default());
             p.pass_trace = Some(PassTrace::default());
@@ -1073,7 +1078,65 @@ impl ScriptedBrain {
             last_turn_allocation: self.last_turn_allocation.clone(),
             jta_held_planes: self.jta_held_planes.clone(),
             op_ranker: self.op_ranker,
+            fortify_shadow_estimate: self.fortify_shadow_estimate,
         }
+    }
+
+    /// Diagnostic-only (#3894): exact pre-turn shadow copy preserving every observation, memory,
+    /// search config, and cached prior map handle, with explicit Fortify estimator mode.
+    pub(crate) fn exact_shadow_copy(&self, use_shadow_fortify: bool) -> Self {
+        let mut copy = self.diagnostic_copy();
+        copy.prior_maps =
+            std::sync::Mutex::new(self.prior_maps.lock().expect("prior map cache").clone());
+        copy.fortify_shadow_estimate = use_shadow_fortify;
+        copy
+    }
+
+    /// Diagnostic-only (#3894): probe `choose_missions` on two identical pre-turn copies
+    /// (control vs Fortify shadow) up to the mission pass. Never mutates `self`.
+    pub(crate) fn probe_fortify_missions_impl(
+        &self,
+        view: &PlayerView,
+    ) -> Option<crate::fortify_shadow::FortifyMissionProbe> {
+        if self.difficulty != AiDifficulty::Hard
+            || view.finished
+            || !view.rule_experiments.missions
+            || view.missions.is_empty()
+        {
+            return None;
+        }
+        let affordable = crate::supply::affordable(view);
+        if !crate::fortify_shadow::has_fortify_cost_delta(&affordable) {
+            return None;
+        }
+        let run_one = |use_shadow: bool| {
+            let mut copy = self.exact_shadow_copy(use_shadow);
+            copy.allocation.prune_stale(&affordable);
+            copy.assess_opponents(&affordable);
+            let starting_campaigns = copy
+                .planning_campaigns
+                .as_ref()
+                .filter(|(turn, _)| *turn == affordable.turn)
+                .map_or_else(|| copy.campaigns.clone(), |(_, memory)| memory.clone());
+            copy.planning_campaigns = Some((affordable.turn, starting_campaigns.clone()));
+            copy.campaigns = starting_campaigns;
+            let mut p = copy.planner_through_plan(&affordable, false);
+            p.plan_diplomacy();
+            p.execute_snipe();
+            p.plan_egress();
+            p.plan_research();
+            p.plan_yields();
+            if p.plays_missions() {
+                Some(p.choose_missions_traced())
+            } else {
+                None
+            }
+        };
+        let ctrl = run_one(false)?;
+        let treat = run_one(true)?;
+        Some(crate::fortify_shadow::FortifyMissionProbe::merge(
+            ctrl, treat,
+        ))
     }
 
     /// Diagnostics: this turn's orders and the trace of how they were reached. Runs the live
@@ -1857,6 +1920,16 @@ impl Brain for ScriptedBrain {
     fn plan(&mut self, view: &PlayerView) -> Vec<Order> {
         self.plan_staged(view, &mut OrderTrace::default())
     }
+    fn clone_fortify_shadow(&self, use_shadow_fortify: bool) -> Option<Box<dyn Brain>> {
+        (self.difficulty == AiDifficulty::Hard)
+            .then(|| Box::new(self.exact_shadow_copy(use_shadow_fortify)) as Box<dyn Brain>)
+    }
+    fn probe_fortify_missions(
+        &self,
+        view: &PlayerView,
+    ) -> Option<crate::fortify_shadow::FortifyMissionProbe> {
+        self.probe_fortify_missions_impl(view)
+    }
 }
 
 /// Jitter streams, so different decisions draw independent noise.
@@ -2126,6 +2199,8 @@ pub(crate) struct Planner<'a> {
     pub(crate) posture_event: Option<crate::search::SearchEvent>,
     /// This pass's stance search (Hard+Search tactics).
     pub(crate) stance_event: Option<crate::search::SearchEvent>,
+    /// Diagnostic-only (#3894) Fortify shadow estimator toggle. Always `false` on live planners.
+    pub(crate) fortify_shadow_estimate: bool,
 }
 
 /// The combat relationship after this submission's valid surprise declarations resolve.
@@ -2323,6 +2398,7 @@ impl<'a> Planner<'a> {
             door_cities: Vec::new(),
             posture_event: None,
             stance_event: None,
+            fortify_shadow_estimate: false,
             knobs,
             personality_aggression: knobs.aggression,
             decisions: crate::DecisionParams::builtin_for(faction),

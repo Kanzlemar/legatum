@@ -63,6 +63,8 @@ mod diplomacy;
 mod door;
 mod dual;
 mod focus;
+#[doc(hidden)]
+pub mod fortify_shadow;
 mod hard_defense;
 pub mod hold;
 mod investment;
@@ -390,6 +392,24 @@ pub trait Brain: Send {
         view: &PlayerView,
     ) -> (Vec<Order>, Option<OrderTrace>) {
         (self.orders(view), None)
+    }
+
+    /// Diagnostic-only (#3894): clone this Hard scripted/search brain with identical pre-turn
+    /// planner memory and optional Fortify production-estimate shadow mode. Never mutates `self`.
+    #[doc(hidden)]
+    fn clone_fortify_shadow(&self, _use_shadow_fortify: bool) -> Option<Box<dyn Brain>> {
+        None
+    }
+
+    /// Diagnostic-only (#3894): probe `choose_missions` on identical copied pre-turn planner
+    /// memory (control vs Fortify shadow) when a quoted Fortify cost delta exists. Never mutates
+    /// `self`.
+    #[doc(hidden)]
+    fn probe_fortify_missions(
+        &self,
+        _view: &PlayerView,
+    ) -> Option<fortify_shadow::FortifyMissionProbe> {
+        None
     }
 }
 

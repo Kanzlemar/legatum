@@ -4,6 +4,7 @@
 mod barbarian_telemetry;
 mod border_telemetry;
 mod clock;
+mod fortify_shadow_telemetry;
 mod goal_city_telemetry;
 mod hold_telemetry;
 mod lobby;

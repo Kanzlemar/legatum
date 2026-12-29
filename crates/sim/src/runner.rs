@@ -891,6 +891,7 @@ fn play_with_brains(
     let mut decision_ms: Vec<Vec<u32>> = vec![Vec::new(); setup.players.len()];
     // City yields reused across turns by the runner's own view builds (as in `Session`).
     let mut view_cache = legatum_core::ViewCache::default();
+    let mut fortify_shadow_view_cache = legatum_core::ViewCache::default();
     let mut decision_out = decision_trace.map(|path| {
         std::io::BufWriter::new(std::fs::File::create(path).expect("create decision trace"))
     });
@@ -903,6 +904,12 @@ fn play_with_brains(
     });
     let mut training_tracker = legatum_ai::training::OutcomeTracker::default();
     while !s.state.finished && played < safety_cap {
+        let fortify_shadow_prepared = crate::fortify_shadow_telemetry::Observer::prepare_turn(
+            &s.state,
+            &ignore_missions,
+            |id| seat_brain(&biased_brains, &s, usize::from(id.0)),
+            &mut fortify_shadow_view_cache,
+        );
         let orders = match caught(|| {
             if biased_brains.is_empty() {
                 s.ai_orders()
@@ -965,6 +972,9 @@ fn play_with_brains(
             }
         };
         let mut orders = orders;
+        if let Some(prepared) = fortify_shadow_prepared {
+            telemetry.observe_fortify_shadow(&s.state, prepared, &orders);
+        }
         if let Some(out) = &mut training_out {
             train_turn(&s, &mut orders, &mut training_tracker, out);
         }

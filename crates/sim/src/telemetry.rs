@@ -102,6 +102,7 @@ pub struct Collector {
     sieges: BTreeMap<legatum_core::Hex, (u32, u32)>,
     holds: crate::hold_telemetry::Observer,
     goal_cities: crate::goal_city_telemetry::Observer,
+    fortify_shadow: crate::fortify_shadow_telemetry::Observer,
 }
 
 /// Read-only city-combat observations: who declares, garrisons lost, and siege lengths.
@@ -1163,6 +1164,16 @@ impl Collector {
         }
     }
 
+    pub fn observe_fortify_shadow(
+        &mut self,
+        state: &GameState,
+        prepared: crate::fortify_shadow_telemetry::PreparedTurn,
+        live_orders: &legatum_wasm::session::OrderMap,
+    ) {
+        self.fortify_shadow
+            .observe_turn(state, prepared, live_orders);
+    }
+
     pub fn observe_decisions(
         &mut self,
         state: &GameState,
@@ -1477,6 +1488,7 @@ impl Collector {
                     .collect(),
             }),
             vp_race: None,
+            fortify_shadow: self.fortify_shadow.finish(state),
             opponent_assessment: Some(self.opponents.seats.clone()),
             sparta: self.sparta.clone(),
             empire_flow: self.empire_flow.clone(),
@@ -1915,6 +1927,9 @@ pub struct GameTelemetry {
     /// VP race observations (leaders, lead changes, decadence, era objectives).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vp_race: Option<crate::vp_race::VpRaceTelemetry>,
+    /// #3894 diagnostic-only Fortify wall-cost shadow observer (same-state control vs treatment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fortify_shadow: Option<crate::fortify_shadow_telemetry::FortifyShadowTelemetry>,
     /// None on legacy reports; all initial seats are present in newly observed games.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opponent_assessment: Option<BTreeMap<u8, legatum_sim::opponent_telemetry::Counters>>,
