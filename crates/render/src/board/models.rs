@@ -872,7 +872,7 @@ mod tests {
             }
             let bend = pack.bend.as_mut().unwrap();
             let had = bend.bones;
-            assert!(had <= u32::from(march::WHEEL), "{name}");
+            assert!(had as usize <= march::WHEEL, "{name}");
             assert_eq!(moves.gait.map_or(Ok(had), |g| g.mount(bend)), Ok(had));
             let bones = bend.holds.iter().flat_map(|h| h.bones);
             assert!(bones.into_iter().all(|b| u32::from(b) < had), "{name}");
