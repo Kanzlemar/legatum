@@ -127,6 +127,8 @@ pub fn automatic_garrison_target(
 #[cfg(test)]
 mod army_commit_tests;
 #[cfg(test)]
+mod bench_4050_fixtures_tests;
+#[cfg(test)]
 mod dead_war_tests;
 #[cfg(test)]
 mod door_tests;
