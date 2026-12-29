@@ -9,6 +9,7 @@
 use crate::scripted::Planner;
 use legatum_core::diplomacy::{PeaceProposal, TreatyKind};
 use legatum_core::limited_wars::{CONQUEST_TARGET, ClaimView, WarFront};
+use legatum_core::view::{CityView, PlayerView};
 use legatum_core::{CityId, Order, TeamId};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -158,22 +159,25 @@ impl Planner<'_> {
     /// last capital.
     fn fatal(&self, o: &Outlook, cities: &BTreeSet<CityId>) -> bool {
         let v = self.view();
+        let last_city = !v
+            .cities
+            .iter()
+            .any(|c| self.lawful(c) == o.team && !loses(v, o, cities, c.id));
+        last_city || self.takes_last_capital(o, cities)
+    }
+
+    fn lawful(&self, c: &CityView) -> TeamId {
+        self.view().team_of(c.occupied_from.unwrap_or(c.owner))
+    }
+
+    /// Whether these terms take the outlook's side's capital while no third team keeps its own.
+    fn takes_last_capital(&self, o: &Outlook, cities: &BTreeSet<CityId>) -> bool {
+        let v = self.view();
         let other = if o.team == v.team {
             o.front.enemy
         } else {
             v.team
         };
-        let lost = |id: CityId| {
-            cities.contains(&id)
-                && o.front
-                    .cities
-                    .iter()
-                    .any(|c| c.city == id && v.team_of(c.legal) == o.team)
-        };
-        let legal =
-            |c: &legatum_core::view::CityView| v.team_of(c.occupied_from.unwrap_or(c.owner));
-        let last_city = !v.cities.iter().any(|c| legal(c) == o.team && !lost(c.id));
-        let loses_capital = v.cities.iter().any(|c| c.original_capital && lost(c.id));
         // An unseen capital counts as standing: then the empire's own is not the last.
         let others_stand = v.players.iter().any(|p| {
             p.alive
@@ -182,15 +186,18 @@ impl Planner<'_> {
                 && !v
                     .cities
                     .iter()
-                    .any(|c| c.original_capital_of == Some(p.id) && legal(c) != p.team)
+                    .any(|c| c.original_capital_of == Some(p.id) && self.lawful(c) != p.team)
         });
-        last_city || (loses_capital && !others_stand)
+        !others_stand
+            && v.cities
+                .iter()
+                .any(|c| c.original_capital && loses(v, o, cities, c.id))
     }
 
     /// The best settlement for us that the enemy should sign too: for each side, its most valuable
     /// occupations first.
     fn best_settlement(&self, front: &WarFront) -> Option<Vec<CityId>> {
-        let v = self.view();
+        let (v, enemy) = (self.view(), front.enemy);
         let (us, them) = (
             self.outlook(front, v.team),
             self.outlook(front, front.enemy),
@@ -205,12 +212,28 @@ impl Planner<'_> {
             held.into_iter().map(|c| c.city).collect()
         };
         let (ours, theirs) = (ranked(v.team), ranked(front.enemy));
+        // It volunteers no conquest that would unite the neighbours, unless that wins the game.
+        let points = v.diplomacy.limited.as_ref().map_or(0, |l| {
+            let ours = l.conquests.iter().find(|c| c.team == v.team);
+            ours.map_or(0, |c| c.at_answer)
+        });
+        let unites = |cities: &BTreeSet<CityId>| {
+            let gained: i32 = front
+                .cities
+                .iter()
+                .filter(|c| cities.contains(&c.city) && v.team_of(c.legal) == enemy)
+                .map(|c| c.points)
+                .sum();
+            gained > 0
+                && points + gained >= CONQUEST_TARGET
+                && !self.takes_last_capital(&them, cities)
+        };
         let mut best = None;
         for i in 0..=ours.len() {
             for j in 0..=theirs.len() {
                 let cities: BTreeSet<CityId> =
                     ours[..i].iter().chain(&theirs[..j]).copied().collect();
-                if !self.accepts(&us, &cities) || !self.accepts(&them, &cities) {
+                if unites(&cities) || !self.accepts(&us, &cities) || !self.accepts(&them, &cities) {
                     continue;
                 }
                 let key = (self.terms_value(&us, &cities), Reverse(cities.len()));
@@ -294,11 +317,9 @@ impl Planner<'_> {
             .iter()
             .any(|p| v.diplomacy.counterparty(p, v.team) == enemy)
             || !crate::diplomacy::offer_slot_open(v, enemy)
-            || v.diplomacy.peace_cooldowns.iter().any(|c| {
-                c.from == v.team
-                    && c.to == enemy
-                    && c.kind == TreatyKind::Peace
-                    && v.turn < c.retry_turn
+            || !v.diplomacy.actions.iter().any(|a| {
+                a.blocked_reason.is_none()
+                    && matches!(a.order, Order::ProposeTreaty { to, kind: TreatyKind::Peace, .. } if to == enemy)
             })
             || self.settlement_vetoed(enemy)
         {
@@ -326,6 +347,15 @@ impl Planner<'_> {
         };
         Some(Order::ProposeSettlement { to: enemy, cities })
     }
+}
+
+/// Whether these terms take city `id` from the outlook's side.
+fn loses(v: &PlayerView, o: &Outlook, cities: &BTreeSet<CityId>, id: CityId) -> bool {
+    cities.contains(&id)
+        && o.front
+            .cities
+            .iter()
+            .any(|c| c.city == id && v.team_of(c.legal) == o.team)
 }
 
 fn occupied(c: &ClaimView) -> bool {

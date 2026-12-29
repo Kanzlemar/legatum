@@ -89,8 +89,8 @@ fn take(s: &mut GameState, city: CityId, by: PlayerId) {
 }
 
 fn signs(s: &GameState, who: PlayerId, from: PlayerId, cities: &[CityId]) -> Option<bool> {
-    let offer = limited_wars::draft_offer(s, from, s.team_of(who), cities)?;
-    brain(s, who, AiDifficulty::Hard).would_settle(&player_view(s, who), &offer)
+    let (s, offer) = limited_wars::draft_offer(s, from, s.team_of(who), cities)?;
+    brain(&s, who, AiDifficulty::Hard).would_settle(&player_view(&s, who), &offer)
 }
 
 fn offered(s: &GameState, who: PlayerId) -> Option<Vec<CityId>> {
@@ -222,7 +222,7 @@ fn nobody_signs_its_last_city_away_when_waiting_saves_one() {
 fn a_peace_that_asks_for_food_is_priced_as_any_deal() {
     let World { mut s, .. } = world(true);
     s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 15;
-    let mut offer = limited_wars::draft_offer(&s, A, TeamId(1), &[]).unwrap();
+    let (s, mut offer) = limited_wars::draft_offer(&s, A, TeamId(1), &[]).unwrap();
     let hard =
         |offer: &_| brain(&s, B, AiDifficulty::Hard).would_settle(&player_view(&s, B), offer);
     assert_eq!(hard(&offer), Some(true), "a tired side signs a plain Peace");
@@ -267,6 +267,62 @@ fn an_offer_that_saves_cities_is_never_declined() {
             assert!(s.player(B).alive, "{level:?}, {name}");
             let kept = b.iter().filter(|c| s.cities[c].owner == B).count();
             assert_eq!(kept, 4, "{level:?}, {name}");
+        }
+    }
+}
+
+#[test]
+fn a_quoted_answer_is_the_one_the_ai_gives() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[1], A);
+    s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 1;
+    let (s, _) = resolve_turn(&s, &Default::default());
+    // Berlin for Munich: once open, the offer alone brings Berlin home.
+    let quoted = signs(&s, B, A, &[b[2]]);
+    let offer = Order::ProposeSettlement {
+        to: TeamId(1),
+        cities: vec![b[2]],
+    };
+    let (s, _) = resolve_turn(&s, &[(A, vec![offer])].into());
+    let live = s.diplomacy.as_ref().unwrap().proposals[0].clone();
+    let answer = brain(&s, B, AiDifficulty::Hard).would_settle(&player_view(&s, B), &live);
+    assert_eq!((quoted, answer), (Some(false), Some(false)));
+}
+
+#[test]
+fn nobody_offers_a_settlement_on_the_last_turn() {
+    for occupied in [false, true] {
+        let World { mut s, b } = world(true);
+        if occupied {
+            take(&mut s, b[1], A);
+        }
+        s.diplomacy.as_mut().unwrap().limited.tolls[0].since = 1;
+        for _ in 0..2 {
+            s = resolve_turn(&s, &Default::default()).0;
+        }
+        for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+            for who in [A, B] {
+                let orders = brain(&s, who, level).orders(&player_view(&s, who));
+                assert_eq!(validate_orders(&s, who, &orders), [], "{who:?} {level:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_offer_stops_before_the_conquest_that_unites_the_neighbours() {
+    let World { mut s, b } = world(true);
+    take(&mut s, b[0], A);
+    let turn = s.turn;
+    let (team, points) = (TeamId(0), 1);
+    let d = s.diplomacy.as_mut().unwrap();
+    d.limited.conquests.push(Conquest { team, points, turn });
+    for level in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+        for o in brain(&s, A, level).orders(&player_view(&s, A)) {
+            assert!(
+                !matches!(&o, Order::ProposeSettlement { cities, .. } if cities.contains(&b[0])),
+                "{level:?}: {o:?}"
+            );
         }
     }
 }

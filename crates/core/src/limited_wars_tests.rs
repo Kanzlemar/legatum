@@ -495,7 +495,10 @@ fn an_open_offer_shortens_what_its_side_keeps_when_time_runs_out() {
         to: s.team_of(B),
         cities: vec![keep],
     };
-    let (s, _) = turn(&s, &[(A, offer)]);
+    let (mut s, _) = turn(&s, &[(A, offer)]);
+    let last = s.diplomacy.as_ref().unwrap().proposals[0].respond_by;
+    let ends = toll(&mut s, A, B).countdown.as_ref().unwrap().ends_turn;
+    assert_eq!(last, ends);
     let (s, _) = turn(&s, &[]);
     assert!(!at_war(&s, A, B));
     assert_eq!((s.cities[&keep].owner, s.cities[&back].owner), (A, B));
@@ -1028,10 +1031,15 @@ fn fate(s: &GameState, p: PlayerId, city: CityId) -> (bool, bool) {
 fn an_offer_open_when_the_clock_runs_out_still_counts() {
     let (w, x, y) = weary();
     // Offered on the last turn before the announcement: its three turns end with the War.
-    let (s, _) = turn(&w.s, &[(A, proposes(&w.s, B, &[x]))]);
-    let mut s = s;
+    let (mut s, events) = turn(&w.s, &[(A, proposes(&w.s, B, &[x]))]);
     let ends = toll(&mut s, A, B).countdown.as_ref().unwrap().ends_turn;
-    s.diplomacy.as_mut().unwrap().proposals[0].respond_by = s.turn;
+    // The inbox and the report give the War's last turn as the last to answer.
+    assert_eq!(s.diplomacy.as_ref().unwrap().proposals[0].respond_by, ends);
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::ProposalCreated { proposal } if proposal.respond_by == ends)
+        )
+    );
     let (s, _) = turn(&s, &[]);
     assert_eq!(s.turn, ends);
     assert_eq!(fate(&s, B, x), (true, false));

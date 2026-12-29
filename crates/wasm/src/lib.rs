@@ -1207,10 +1207,10 @@ fn settlement_answer(
     cities: &[legatum_core::CityId],
 ) -> Option<bool> {
     let brain = session.brain(to)?;
-    let (from_team, to_team) = (session.state.team_of(from), session.state.team_of(to));
+    let to_team = session.state.team_of(to);
     legatum_core::limited_wars::check_settlement(&session.state, from, to_team, cities).ok()?;
-    let state = legatum_core::diplomacy::as_countered(&session.state, from_team, to_team);
-    let offer = legatum_core::limited_wars::draft_offer(&state, from, to_team, cities)?;
+    let (state, offer) =
+        legatum_core::limited_wars::draft_offer(&session.state, from, to_team, cities)?;
     brain.would_settle(&legatum_core::ai_view(&state, to), &offer)
 }
 

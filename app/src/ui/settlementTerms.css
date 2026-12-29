@@ -16,7 +16,8 @@
 .st-more:hover { border-color: var(--ink); background: var(--panel-2); }
 .st-note { margin: 0; font: 500 13px/1.4 var(--sans); color: var(--ink-2); }
 .st-backlash { margin: 0; padding: 8px 12px; border: 1px solid var(--rule-2); font: 500 14px/1.4 var(--sans); color: var(--ink); }
-.st-backlash svg { margin-right: 6px; vertical-align: -2px; }
+.st-backlash { display: flex; align-items: baseline; gap: 6px; }
+.st-backlash svg { flex: none; position: relative; top: 2px; }
 .st-backlash.hot { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--panel)); }
 .st-tired { display: grid; grid-template-columns: minmax(60px, auto) 1fr 3ch; align-items: center; gap: 2px 10px; font: 600 13px/1.25 var(--sans); color: var(--ink); }
 .st-tired b { text-align: right; font-variant-numeric: lining-nums tabular-nums; }

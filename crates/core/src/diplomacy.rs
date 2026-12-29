@@ -3659,7 +3659,7 @@ fn resolve_boundary_pass(
                     });
                 }
                 d.next_proposal_id += 1;
-                let p = PeaceProposal {
+                let mut p = PeaceProposal {
                     settlement,
                     explanation: None,
                     id: ProposalId(d.next_proposal_id),
@@ -3682,6 +3682,7 @@ fn resolve_boundary_pass(
                     needs: Vec::new(),
                     required_teams: Vec::new(),
                 };
+                p.respond_by = crate::limited_wars::answer_by(&d, &p, effective_turn);
                 events.push(Event::ProposalCreated {
                     proposal: proposal_for_event(&d, p.clone()),
                 });
@@ -3736,7 +3737,7 @@ fn resolve_boundary_pass(
     // declaration (surprise or at the boundary), an Alliance left or bought peace ends them all,
     // so an answered or overtaken offer never waits in the inbox (playtest 8.9.2 alliance loop).
     for mut p in std::mem::take(&mut d.proposals) {
-        p.respond_by = crate::limited_wars::open_until(&d, &p, effective_turn);
+        p.respond_by = crate::limited_wars::answer_by(&d, &p, effective_turn);
         let changed = d
             .relation(p.from, p.to)
             .filter(|r| r.version != p.relation_version);

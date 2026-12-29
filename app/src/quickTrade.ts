@@ -8,6 +8,7 @@ import { relationWith, sameDiplomaticAction, withoutOrdersTo } from './diplomacy
 import { distance, hexAt } from './hex';
 import { empireMembers, empireOfPlayer, headNamesIfMet, isTeamAlive, unmetPlayer, upkeepPrice, upkeepWaiver } from './empires';
 import { hiddenEmpire, endsTheirOffer, OUTSTANDING, pendingOffer, pendingOfferReason, replacesText } from './offerStatus';
+import { settlementFront } from './limitedWars';
 import { STRATEGIC_RESOURCES } from './resources';
 import { thousands } from './score';
 import type { DealSuggestion, DiplomaticAction, Hex, Order, PlayerView, Relation, Resource, ResourceTerm, TeamId, TreatyKind } from './types';
@@ -283,6 +284,14 @@ export function buildQuickTradeRows(
         canOpenDeal: false,
         replaces: null,
         joinWar: null,
+      };
+    }
+
+    // Limited wars: this Peace is about cities, so there is no Gold price to quote.
+    if (kind === 'Peace' && settlementFront(view, team)) {
+      return {
+        team, relation, action, status: 'unavailable', gold: null, reason: 'Make a deal to settle the occupied cities.', queuedOrder: undefined,
+        canQuickOffer: false, canOpenDeal: !view.finished, replaces: null, joinWar: null,
       };
     }
 

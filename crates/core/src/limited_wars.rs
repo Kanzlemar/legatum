@@ -263,15 +263,16 @@ pub fn check_settlement(
     terms(state, player, to, cities).map(|_| ())
 }
 
-/// The offer naming `cities` as `to` would receive it, to ask an AI about it before it is sent.
+/// The state with an offer naming `cities` open before `to`, in place of any other between the
+/// two, and that offer: what `to` would judge, to ask an AI before it is sent.
 pub fn draft_offer(
     state: &GameState,
     proposer: PlayerId,
     to: TeamId,
     cities: &[CityId],
-) -> Option<PeaceProposal> {
+) -> Option<(GameState, PeaceProposal)> {
     let from = state.team_of(proposer);
-    Some(PeaceProposal {
+    let mut offer = PeaceProposal {
         explanation: None,
         id: crate::diplomacy::ProposalId(u32::MAX),
         kind: TreatyKind::Peace,
@@ -287,9 +288,15 @@ pub fn draft_offer(
         resources: Vec::new(),
         consents: vec![from],
         settlement: Some(terms(state, proposer, to, cities).ok()?),
-        needs: Vec::new(),
+        needs: vec![to],
         required_teams: Vec::new(),
-    })
+    };
+    let mut state = state.clone();
+    let d = state.diplomacy.as_mut()?;
+    offer.relation_version = d.relation(from, to)?.version;
+    d.proposals.retain(|p| pair(p.from, p.to) != pair(from, to));
+    d.proposals.push(offer.clone());
+    Some((state, offer))
 }
 
 /// Whether an offer's terms still describe the map; `promised` are the cities other settlements
@@ -806,26 +813,30 @@ fn start_countdowns(state: &mut GameState, next_turn: u32, events: &mut Vec<Even
             tired: countdown.tired,
             ends_turn: countdown.ends_turn,
         });
-        for p in d
-            .proposals
-            .iter_mut()
-            .filter(|p| p.kind == TreatyKind::Peace && pair(p.from, p.to) == (t.a, t.b))
-        {
-            p.respond_by = p.respond_by.max(countdown.ends_turn);
+        let last = countdown.ends_turn;
+        // An offer made as Peace was announced says its new last day too.
+        let made = events.iter_mut().filter_map(|e| match e {
+            Event::ProposalCreated { proposal } => Some(proposal),
+            _ => None,
+        });
+        for p in d.proposals.iter_mut().chain(made) {
+            if p.kind == TreatyKind::Peace && pair(p.from, p.to) == (t.a, t.b) {
+                p.respond_by = last;
+            }
         }
         t.countdown = Some(countdown);
     }
 }
 
-/// How long an open Peace offer stands: in a War's last turns, until the War ends, so that it
-/// counts when the clock runs out (`kept_at_expiry`).
-pub(crate) fn open_until(d: &DiplomacyState, p: &PeaceProposal, turn: u32) -> u32 {
+/// The last turn on which `p` can be answered. In a War's last turns that is the War's own last
+/// turn, however long the offer would stand otherwise: it still counts then (`kept_at_expiry`).
+pub(crate) fn answer_by(d: &DiplomacyState, p: &PeaceProposal, turn: u32) -> u32 {
     let last = d
         .limited
         .toll(p.from, p.to)
         .filter(|_| p.kind == TreatyKind::Peace)
         .and_then(|t| t.countdown.as_ref());
-    last.map_or(p.respond_by, |c| p.respond_by.max(c.ends_turn).max(turn))
+    last.map_or(p.respond_by, |c| c.ends_turn.max(turn))
 }
 
 /// Whether the War between `a` and `b` ends this turn, so a new offer could never be answered.

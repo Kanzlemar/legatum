@@ -50,6 +50,17 @@ it('prices Food against a connected AI teammate and keeps a fallback for diploma
   expect(aiDealTargetForTerms(view, 1, [])?.id).toBe(1);
 });
 
+it('Limited wars: quotes no Gold for a Peace that settles occupied cities', () => {
+  const view = makeView();
+  view.diplomacy.relations[0].state = 'War';
+  view.diplomacy.actions = [{ order: { type: 'ProposeTreaty', to: 1, kind: 'Peace' }, effective_turn: 11, cost: 0, blocked_reason: null }] as never;
+  const client = { suggestDealGold: () => ({ acceptable: true, gold: -42, affordable: true }) };
+  const row = () => buildQuickTradeRows(view, [], client, 'buy', 'Peace').find((r) => r.team === 1)!;
+  expect(row()).toMatchObject({ status: 'willing', gold: -42 });
+  view.diplomacy.limited = { target: 3, memory: 20, gold_percent: 0, wars: [{ enemy: 1, cities: [{ city: 9, name: 'Bern', legal: 1, holder: 0, points: 1 }] }] } as never;
+  expect(row()).toMatchObject({ status: 'unavailable', gold: null, reason: 'Make a deal to settle the occupied cities.', canOpenDeal: true });
+});
+
 it('asks the connected teammate for paid Alliance and Open Borders prices', () => {
   const view = makeView();
   view.players[2].team = 1;

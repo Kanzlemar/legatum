@@ -22,8 +22,10 @@ import type { DiplomaticAction, Order, PlayerView, TeamId } from './types';
 export function warFacts(view: PlayerView, team: TeamId): string[] {
   const relation = relationWith(view, team);
   const owns = (id: number, t: number) => view.players.find((p) => p.id === id)?.team === t;
-  const held = view.cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, view.team) && owns(c.founder, team));
-  const lost = view.cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, team) && owns(c.founder, view.team));
+  // Limited wars: an occupied city is still its owner's, and the peace table lists it.
+  const cities = view.cities.filter((c) => c.occupied_from == null);
+  const held = cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, view.team) && owns(c.founder, team));
+  const lost = cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, team) && owns(c.founder, view.team));
   const unmet = unmetTeam(view, team);
   const them = unmet ? 'An unknown empire' : empireTitle(view, team);
   const plural = !unmet && (empireMembers(view, team).length > 1 || pluralPeople(them));
