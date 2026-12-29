@@ -1334,6 +1334,7 @@ impl Collector {
                     })
                     .collect(),
             ),
+            machines_steel: None,
         }
     }
 }
@@ -1721,6 +1722,9 @@ pub struct GameTelemetry {
     /// individual null turns mean an observed empire never reached that milestone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openings: Option<BTreeMap<u8, EmpireOpening>>,
+    /// Temporary #3894 read-only Machines & Steel allocation diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines_steel: Option<crate::machines_steel_telemetry::MachinesSteelTelemetry>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
