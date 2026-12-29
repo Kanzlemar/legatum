@@ -13,6 +13,7 @@ import { pieceRise } from './tableMarks';
 import { visibleTimeout } from './visibleTimeout';
 import { attacksInMelee } from '../data';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { knownBounds } from './knownBounds';
 import { isReadOnlyObserver, useGame } from '../store';
 import type { Hex, Order, PlayerView, UnitView } from '../types';
 import { distance, hexEq, hexToPixel, tileIndex, within } from '../hex';
@@ -280,7 +281,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     if (tok) cameraDriver.cancelIf(tok);
     clearPointerGesture();
   };
-  const [hover, setHover] = useState<Hover | null>(null);
+  const [pointed, setHover] = useState<Hover | null>(null);
   // Where the mouse last was on the map: a move of the camera puts another tile under it without a pointer event.
   const mouseAt = useRef<Point>({ x: 0, y: 0 });
   const [dragTarget, setDragTarget] = useState<Hex | null>(null);
@@ -301,7 +302,6 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     previewTap.current = nextTap;
     useMapTouch.setState({ tapPreview: nextPreview, touchInfo: nextInfo });
   };
-  const tileHoverReady = useHoverReady(hover?.hex);
   const inspectorRef = useRef<HTMLElement>(null);
 
   const views = useGame((s) => s.views);
@@ -393,6 +393,9 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   const paintNow = useRef<(() => void) | null>(null);
   const recordingGround = useRef<(() => void) | null>(null);
   const retired3d = useRef(false);
+  // Passive pointing must not trace the edge of the board through the fog.
+  const hover = pointed && view?.tiles[tileIndex(pointed.hex, view.width, view.height)]?.explored ? pointed : null;
+  const tileHoverReady = useHoverReady(hover?.hex);
   const viewer = view?.me;
   // Omniscient and player zero can share the same seat and PlayerView.me.
   const perspective = useGame(s => s.observer.active ? 'observe:' + s.observer.perspective
@@ -736,6 +739,9 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     }
     return next;
   }, [view, orders, orderErrors]);
+  const bounds = useMemo(() => drawnView && knownBounds(drawnView, readOnly, livePings), [drawnView, readOnly, livePings]);
+  const navigation = useRef(bounds);
+  navigation.current = bounds;
   const confirmTargets = useMemo(
     () => (view ? queuedConfirmTargets(orders, orderErrors, (h) => !!enemyAt(view, h)) : []),
     [view, orders, orderErrors],
@@ -1349,11 +1355,11 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   // Panel rects are updated when panels mount, resize, or toggle rather than polled on an interval.
   const placeCompass = () => {
     const el = compassRef.current;
-    const v = frame.current.view;
-    if (!el || !v) return;
+    const bounds = navigation.current;
+    if (!el || !bounds) return;
     // The phone shell's Turn medallion and notices hold the corner: the rose may step up past them a short way (#2131).
     const shell = !!el.closest('.game')?.querySelector('.m-shell');
-    const { x, y, covered } = compassPlace(worldBounds(v), visibleCamera(), size.current.w, size.current.h, [...panels.current, ...labels.current], undefined, shell ? COMPASS_CLIMB : 0);
+    const { x, y, covered } = compassPlace(bounds, visibleCamera(), size.current.w, size.current.h, [...panels.current, ...labels.current], undefined, shell ? COMPASS_CLIMB : 0);
     const rose = visibleCamera().table && !compassCovered(x, y, panels.current) ? { x: x - COMPASS_R, y: y - COMPASS_R, w: 2 * COMPASS_R, h: 2 * COMPASS_R } : undefined, was = compassFace.current;
     if (taken.current.panels !== panelFaces.current || rose?.x !== was?.x || rose?.y !== was?.y) {
       compassFace.current = rose;
@@ -1597,7 +1603,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
       lastHoverBoxes = hoverNow;
       hoverDirty.current = false;
       dirty.current = false;
-      clampCamera(cam.current, worldBounds(f.view), size.current);
+      if (navigation.current) clampCamera(cam.current, navigation.current, size.current);
       let unitPos = new Map<number, { x: number; y: number }>();
       let unitShift: Map<number, { x: number; y: number }> | undefined;
       let unitMotion: Map<number, FxUnitMotion> | undefined;
@@ -2108,6 +2114,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
     }
     // Placing a wonder or buying a tile, an aircraft's target, a selected city's improvable tile.
     if (pickerClick(h, shell)) return;
+    if (!v.tiles[tileIndex(h, v.width, v.height)]?.explored) return;
     const here = v.units.filter((u) => hexEq(u.pos, h));
     const lockedOwn = here.find((u) => u.owner === v.me && u.occupation_lock != null);
     // Cycle: selectable own units on the tile, then the city (a foreign city's card before its garrison), then other units.
@@ -2325,7 +2332,7 @@ export function MapCanvas({ inspectRequest, shell = false }: { inspectRequest?: 
   const updateMouseHover = (point: Point) => {
     mouseAt.current = point;
     const h = hoverAtScreen(point.x, point.y);
-    if (!hover || !hexEq(hover.hex, h)) setHover({ hex: h });
+    if (!pointed || !hexEq(pointed.hex, h)) setHover({ hex: h });
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
