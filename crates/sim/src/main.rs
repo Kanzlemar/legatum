@@ -686,9 +686,11 @@ fn run(cli: &Cli, threads: usize) -> Result<ExitCode, String> {
     {
         return Err("assigned diversity checks require --strategies or --strategy-matchups".into());
     }
-    let mut rule_experiments = legatum_core::experiments::RuleExperiments::default();
     // Every game plays mission trees, as the lobby sets up.
-    rule_experiments.missions = true;
+    let mut rule_experiments = legatum_core::experiments::RuleExperiments {
+        missions: true,
+        ..Default::default()
+    };
     for flag in &cli.rules_experiment {
         rule_experiments.apply(flag)?;
     }
