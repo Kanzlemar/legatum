@@ -5,6 +5,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { listedGameName } from './listedName';
 import { setMapSeed } from './mapSeed';
+import { stageOldScoring } from './vpStage';
 import type { GameWindow } from './tour/helpers';
 import { withWorldAges } from '../src/test/vpV2Fixture';
 
@@ -35,14 +36,6 @@ async function stageVp(page: Page) {
   const base = await page.evaluate(() => { const s = (window as unknown as GameWindow).legatum.getState(); return structuredClone(s.views![s.seat]!); });
   await page.evaluate((v) => { const s = (window as unknown as GameWindow).legatum.getState(); s.set({ views: s.views!.map((x, i) => (i === s.seat ? v : x)) }); }, withWorldAges(base));
   return base;
-}
-
-/** Put the live view under the old scoring, as in a game started before missions were the standard. Render only. */
-async function stageOldScoring(page: Page) {
-  await page.evaluate(() => {
-    const s = (window as unknown as GameWindow).legatum.getState();
-    s.set({ views: s.views!.map((x, i) => (i === s.seat ? { ...x, missions: undefined, rule_experiments: { ...x.rule_experiments, missions: undefined } } as typeof x : x)) });
-  });
 }
 
 /** The control at a point is the one we mean to tap (nothing covers it). */
@@ -227,15 +220,8 @@ for (const size of SIZES) test.describe(`Turn and menu leftovers at ${size.width
   test('the faction goal is a This turn row, and its confirm is a plate with one filled button', async ({ page }) => {
     test.setTimeout(150_000);
     await startGame(page, 'Egypt');
-    await stageOldScoring(page);
-    // The tomb such a game offers from turn 1 (a missions game offers it once a mission asks for it).
-    await page.evaluate(() => {
-      const s = (window as unknown as GameWindow).legatum.getState();
-      s.set({ views: s.views!.map((x, i) => (i !== s.seat ? x : {
-        ...x, actions: { ...x.actions, tomb: { working: false, turns: 0, target: 15, site: x.cities.find((c) => c.owner === x.me)!.id, tomb: null, blocker: null } },
-        faction_goal: { value: 0, target: 15, label: '15 turns of work, not started', live: false, done: false },
-      } as typeof x)) });
-    });
+    // The tomb a game under the old scoring offers from turn 1 (a missions game offers it once a mission asks for it).
+    await stageOldScoring(page, { value: 0, target: 15, label: '15 turns of work, not started', live: false, done: false }, true);
     await page.locator('.m-turn').tap();
     const sheet = page.getByTestId('this-turn-sheet');
     const row = sheet.getByTestId('goal-row');
